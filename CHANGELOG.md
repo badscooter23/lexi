@@ -28,6 +28,7 @@ go under **Unreleased**; at release time that heading becomes the version
 - Lexi 0.3.0 ignores named keys and reads only a key saved before names existed.
 
 ### Desktop app
+- **Dragging works.** Drag a tab to reorder the tabs, and drag a provider chip in Chat or Images to reorder the providers (their responses and results follow). Both are remembered. A click is still a click: a drag starts once the pointer moves.
 - **Plainer names for where keys are kept:** messages and screens now say "macOS Keychain", "Windows Credential Manager" and "desktop keyring" (no "the" or "your").
 - **The environment variable in the key list.** When `$OPENAI_API_KEY` (or the provider's own) is set, it's the first row of API Keys, marked **▶ Used**: a request that names no key uses it, ahead of the ★ default, whose badge says "(after $OPENAI_API_KEY)". You can show, copy and test it there like a key; it has no default, edit or delete, since Lexi doesn't own it.
 - **Key and provider status say how far you've got.** A key is **Found** (Lexi can read it), **Tested ✓** (the provider accepted it), **Rejected** (it refused it) or **Failed** (the test got no answer), with when; a test is remembered until the key changes, and `lexi providers keys list` shows it too. On the Providers tab, a provider is **Verified** (one of its keys passed a test), **Ready** (set up: a request that names no key has a key, and the provider has its URL and a default model), or **Not ready** with what's needed, such as "Add an API key" or "Choose a default key".
