@@ -158,7 +158,8 @@
       color: var(--text);
       background: var(--card);
     }
-    .tab.dragging { opacity: 0.5; }
+    .tab.dragging, .pick-chip.dragging { opacity: 0.5; }
+    body.reordering, body.reordering * { cursor: grabbing !important; user-select: none !important; }
     .tab-add {
       align-self: center;
       margin-left: 2px;
@@ -7358,7 +7359,6 @@
     tabEls().forEach((t) => {
       const tip = TAB_TIPS[t.dataset.tab];
       t.dataset.tip = `${tip ? `${tip}. ` : ''}Right-click to hide or move it; drag to reorder.`;
-      t.draggable = true;
     });
 
     // Put the tabs in `order` (any not in it keep their place after those
@@ -7496,29 +7496,57 @@
       r.left, r.bottom + 4);
     });
 
-    // Drag a tab to reorder: it goes before or after the tab it's dropped on.
-    let draggedTab = null;
-    tabBarEl.addEventListener('dragstart', (e) => {
-      const t = e.target.closest('.tab');
-      if (!t) return;
-      draggedTab = t;
-      t.classList.add('dragging');
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', t.dataset.tab);
-    });
-    tabBarEl.addEventListener('dragover', (e) => {
-      const t = e.target.closest('.tab');
-      if (!draggedTab || !t || t === draggedTab) return;
-      e.preventDefault();
-      const r = t.getBoundingClientRect();
-      tabBarEl.insertBefore(draggedTab, e.clientX < r.left + r.width / 2 ? t : t.nextSibling);
-    });
-    tabBarEl.addEventListener('dragend', () => {
-      if (!draggedTab) return;
-      draggedTab.classList.remove('dragging');
-      draggedTab = null;
+    // Drag to reorder, with the mouse: the pointer, not HTML drag-and-drop
+    // (the app's web view keeps drag events for dropping files on the
+    // window, so `draggable` never fires there). An item of `selector` in
+    // `container` moves as the pointer passes the middle of another; a drag
+    // starts only after the pointer has moved a few pixels, so a click is
+    // still a click (the click that ends a drag is swallowed). `onDrop()`
+    // after a move: the elements are in their new order.
+    function makeReorderable(container, selector, onDrop) {
+      let drag = null;
+      container.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        const el = e.target.closest(selector);
+        if (!el || !container.contains(el)) return;
+        drag = { el, x: e.clientX, y: e.clientY, active: false };
+      });
+      document.addEventListener('pointermove', (e) => {
+        if (!drag) return;
+        if (!drag.active) {
+          if (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) < 6) return;
+          drag.active = true;
+          drag.el.classList.add('dragging');
+          document.body.classList.add('reordering');
+        }
+        e.preventDefault();
+        const over = document.elementFromPoint(e.clientX, e.clientY);
+        const target = over && over.closest(selector);
+        if (!target || target === drag.el || !container.contains(target)) return;
+        const r = target.getBoundingClientRect();
+        container.insertBefore(drag.el, e.clientX < r.left + r.width / 2 ? target : target.nextSibling);
+      });
+      const end = () => {
+        if (!drag) return;
+        const { el, active } = drag;
+        drag = null;
+        if (!active) return;
+        el.classList.remove('dragging');
+        document.body.classList.remove('reordering');
+        // The click this pointerup makes isn't a click on what was dragged.
+        const swallow = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+        window.addEventListener('click', swallow, { capture: true, once: true });
+        setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
+        onDrop();
+      };
+      document.addEventListener('pointerup', end);
+      document.addEventListener('pointercancel', end);
+    }
+
+    makeReorderable(tabBarEl, '.tab', () => {
       applyTabLayout();
       saveTabLayout();
+      setStatus('Moved the tab.', 'success');
     });
 
     // Your saved layout (the default hides the APIs tab).
@@ -7644,11 +7672,13 @@
 
     // The chips and +, in `el`; `onChange` after a change (re-render the tab).
     function renderPicks(kind, el, onChange) {
+      wirePickDrag(kind, el, onChange);
       el.innerHTML = '<span class="muted" style="font-size:0.95rem;">Providers:</span>';
       const ids = pickIds(kind);
       PICKS[kind].forEach((p, i) => {
         const chip = document.createElement('span');
         chip.className = `pick-chip${p.on ? ' on' : ' off'}${p.problem ? ' bad' : ''}`;
+        chip.dataset.pick = String(i);
         const toggle = document.createElement('button');
         toggle.type = 'button';
         toggle.className = 'pick-toggle';
@@ -7657,7 +7687,7 @@
         toggle.dataset.tip = p.problem
           ? `Won't be sent: ${p.problem}. Remove it with ×, or fix it on the Providers or Models tab.`
           : p.on
-            ? `${pickSpec(p)}${p.key === null || p.key === undefined ? ' (its default key)' : ''}, ${p.model ? `model ${p.model}` : 'its default model'}. Click to leave it out for now (it stays here)`
+            ? `${pickSpec(p)}${p.key === null || p.key === undefined ? ' (its default key)' : ''}, ${p.model ? `model ${p.model}` : 'its default model'}. Click to leave it out for now (it stays here); drag to reorder`
             : 'Left out for now. Click to include it again';
         toggle.setAttribute('aria-pressed', String(!!p.on));
         toggle.addEventListener('click', () => {
@@ -7696,6 +7726,20 @@
       if (!PICKS[kind].length && choices.length) {
         el.insertAdjacentHTML('beforeend', '<span class="muted" style="font-size:0.9rem;">add a provider with +</span>');
       }
+    }
+
+    // Drag a chip to reorder a tab's picks (the response tabs and results
+    // follow the order). Wired once per container; the chips are redrawn.
+    const pickDragWired = new Set();
+    function wirePickDrag(kind, el, onChange) {
+      if (pickDragWired.has(el)) return;
+      pickDragWired.add(el);
+      makeReorderable(el, '.pick-chip', () => {
+        const order = Array.from(el.querySelectorAll('.pick-chip')).map((c) => Number(c.dataset.pick));
+        PICKS[kind] = order.map((i) => PICKS[kind][i]).filter(Boolean);
+        savePicks(kind);
+        onChange();
+      });
     }
 
     // + : choose a provider, and optionally a key and a model.
