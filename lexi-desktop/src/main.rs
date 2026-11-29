@@ -75,6 +75,23 @@ async fn session_send(
     cancellable(request_id, backend::session_send(id, message, on_event)).await
 }
 
+/// The Chat tab: judge or synthesize a turn of a session, streaming its
+/// events; returns the judgement or the synthesis.
+#[tauri::command]
+async fn session_review(
+    id: String,
+    kind: String,
+    turn: Option<usize>,
+    on_event: tauri::ipc::Channel<String>,
+    request_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    cancellable(
+        request_id,
+        backend::session_review(id, kind, turn, on_event),
+    )
+    .await
+}
+
 /// The CLI tab: run one `lexi` command line, streaming its events (see
 /// [`console`]) through `on_event`. Stop cancels it like any request.
 #[tauri::command]
@@ -128,6 +145,7 @@ fn main() {
             api,
             api_stream,
             session_send,
+            session_review,
             cancel_request,
             cli_run,
             cli_input,

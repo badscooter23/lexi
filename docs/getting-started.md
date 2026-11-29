@@ -218,6 +218,9 @@ session continue --turn 1 --with p2          # carry p2's first reply into the c
 session list                                 # newest first
 session show                                 # the transcript, with stats
 session edit --add nvidia --set p1:max_tokens=800 --title "Cat names"
+session edit --judge openai:gpt-4o --auto-judge on   # rank every turn's replies (blind), with reasons and scores
+session synthesize --turn 2                  # one answer written from turn 2's replies (the judge writes it, or --synthesizer)
+session edit --keep carried                  # keep only the reply the conversation continues from
 session rm 20261128-153012-4f2a
 ```
 

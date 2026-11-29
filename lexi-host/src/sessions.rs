@@ -3,8 +3,10 @@
 //! and that API's own settings) and turns; each turn goes to every
 //! participant at once, and each reply keeps its stats. Every participant
 //! sees one shared thread: for each earlier turn, the **carried reply** —
-//! the one you chose, else (once judging and synthesis exist) theirs, else
-//! the participant's own reply (§3.1).
+//! the one you chose, else the synthesis, else the judge's pick, else the
+//! participant's own reply (§3.1). A judge model can rank a turn's replies
+//! and a synthesizer write one answer from them (§4, §5), on request or
+//! after every turn.
 //!
 //! Stored as `sessions/<id>/session.json` in the Lexi home; files a reply
 //! produces (images) go beside it. API keys are never stored, only a key's
@@ -176,7 +178,7 @@ pub fn new_session(spec: &Value) -> Result<Value, HostError> {
         participants.push(complete_participant(p.clone(), &taken)?);
     }
     let now = now_iso();
-    let s = json!({
+    let mut s = json!({
         "version": SESSION_VERSION,
         "id": new_id(),
         "title": spec.get("title").and_then(Value::as_str).unwrap_or(""),
@@ -184,10 +186,52 @@ pub fn new_session(spec: &Value) -> Result<Value, HostError> {
         "updated": now,
         "system": spec.get("system").cloned().unwrap_or(Value::Null),
         "participants": participants,
+        "judge": null,
+        "synthesizer": null,
+        "auto_judge": false,
+        "auto_synthesize": false,
+        "keep": "all",
         "turns": [],
     });
+    apply_review_settings(&mut s, spec)?;
     write_session(&s)?;
     Ok(s)
+}
+
+/// `judge`, `synthesizer` (a participant spec, or null), `auto_judge`,
+/// `auto_synthesize` (booleans) and `keep` (`all` | `carried`) from `patch`.
+fn apply_review_settings(s: &mut Value, patch: &Value) -> Result<(), HostError> {
+    for (k, id) in [("judge", "judge"), ("synthesizer", "synthesizer")] {
+        match patch.get(k) {
+            None => {}
+            Some(Value::Null) => s[k] = Value::Null,
+            Some(p) => {
+                let mut p = p.clone();
+                p["id"] = Value::from(id);
+                p["settings"] = p.get("settings").cloned().unwrap_or_else(|| json!({}));
+                s[k] = complete_participant(p, &[])?;
+            }
+        }
+    }
+    for k in ["auto_judge", "auto_synthesize"] {
+        if let Some(v) = patch.get(k) {
+            s[k] = Value::Bool(
+                v.as_bool()
+                    .ok_or_else(|| HostError::Invalid(format!("{k} is true or false")))?,
+            );
+        }
+    }
+    if let Some(v) = patch.get("keep") {
+        match v.as_str() {
+            Some("all") | Some("carried") => s["keep"] = v.clone(),
+            _ => {
+                return Err(HostError::Invalid(
+                    "keep is \"all\" (every reply) or \"carried\" (only the carried reply, once judged or synthesized)".into(),
+                ))
+            }
+        }
+    }
+    Ok(())
 }
 
 /// One session, as saved.
@@ -244,7 +288,8 @@ pub fn latest_session_id() -> Result<Option<String>, HostError> {
 
 /// Change a session: `patch` is `{title?, system?, add?: [participant…],
 /// remove?: [participant id or label…], settings?: {participant: {path:
-/// value | null}}}` (null removes a setting). Later turns use the changes;
+/// value | null}}, judge?, synthesizer?, auto_judge?, auto_synthesize?,
+/// keep?}` (null removes a setting, the judge or the synthesizer). Later turns use the changes;
 /// earlier replies keep what they were sent with. Returns the session.
 pub fn update_session(id: &str, patch: &Value) -> Result<Value, HostError> {
     let mut s = read_session(id)?;
@@ -254,6 +299,7 @@ pub fn update_session(id: &str, patch: &Value) -> Result<Value, HostError> {
     if let Some(sys) = patch.get("system") {
         s["system"] = sys.clone();
     }
+    apply_review_settings(&mut s, patch)?;
     let find = |s: &Value, who: &str| -> Option<usize> {
         s["participants"]
             .as_array()?
@@ -324,7 +370,7 @@ pub fn remove_session(id: &str) -> Result<(), HostError> {
 }
 
 /// Choose turn `turn`'s carried reply (1-based): a participant's id or
-/// label, or `null` to clear the choice. What later turns are sent changes;
+/// label, or `synthesis`, or `null` to clear the choice. What later turns are sent changes;
 /// earlier replies aren't re-run.
 pub fn choose_reply(id: &str, turn: usize, who: Option<&str>) -> Result<Value, HostError> {
     let mut s = read_session(id)?;
@@ -339,6 +385,14 @@ pub fn choose_reply(id: &str, turn: usize, who: Option<&str>) -> Result<Value, H
     match who {
         None => {
             t["carried"] = Value::Null;
+        }
+        Some("synthesis") => {
+            if t["synthesis"]["status"] != "done" {
+                return Err(HostError::Invalid(format!(
+                    "turn {turn} has no synthesis to carry"
+                )));
+            }
+            t["carried"] = json!({ "participant": "synthesis" });
         }
         Some(who) => {
             let r = t["replies"]
@@ -358,20 +412,38 @@ pub fn choose_reply(id: &str, turn: usize, who: Option<&str>) -> Result<Value, H
             t["carried"] = json!({ "participant": pid });
         }
     }
+    let i = turn - 1;
+    apply_keep(&mut s, i);
     s["updated"] = Value::from(now_iso());
     write_session(&s)?;
     Ok(s)
 }
 
 /// The text a turn carries into the thread for participant `pid`: the reply
-/// you chose, else that participant's own, else the first that finished.
-/// None when no reply finished (the turn is left out of the thread).
+/// you chose (or the synthesis), else the synthesis, else the judge's best,
+/// else that participant's own, else the first that finished. None when no
+/// reply finished (the turn is left out of the thread).
 fn carried_text(turn: &Value, pid: &str) -> Option<String> {
-    let replies = turn["replies"].as_array()?;
-    let done = |r: &&Value| r["status"] == "done";
+    let text = |r: &Value| r["text"].as_str().unwrap_or("").to_string();
+    let synthesis = (turn["synthesis"]["status"] == "done").then(|| text(&turn["synthesis"]));
     let chosen = turn["carried"]["participant"].as_str();
-    chosen
-        .and_then(|c| replies.iter().filter(done).find(|r| r["participant"] == c))
+    if chosen == Some("synthesis") {
+        if let Some(t) = synthesis.clone() {
+            return Some(t);
+        }
+    }
+    let replies = turn["replies"].as_array()?;
+    let done = |r: &&Value| r["status"] == "done" && r["text"].is_string();
+    if let Some(r) =
+        chosen.and_then(|c| replies.iter().filter(done).find(|r| r["participant"] == c))
+    {
+        return Some(text(r));
+    }
+    if let Some(t) = synthesis {
+        return Some(t);
+    }
+    let best = turn["judgement"]["best"].as_str();
+    best.and_then(|b| replies.iter().filter(done).find(|r| r["participant"] == b))
         .or_else(|| {
             replies
                 .iter()
@@ -379,7 +451,56 @@ fn carried_text(turn: &Value, pid: &str) -> Option<String> {
                 .find(|r| r["participant"] == pid)
         })
         .or_else(|| replies.iter().find(done))
-        .map(|r| r["text"].as_str().unwrap_or("").to_string())
+        .map(text)
+}
+
+/// Which reply a turn carries, as shown: `{participant, why}` — `chosen`,
+/// `synthesis`, `judge` — or null when each participant carries its own.
+pub fn carried_reply(turn: &Value) -> Value {
+    if let Some(c) = turn["carried"]["participant"].as_str() {
+        return json!({ "participant": c, "why": "chosen" });
+    }
+    if turn["synthesis"]["status"] == "done" {
+        return json!({ "participant": "synthesis", "why": "synthesis" });
+    }
+    if let Some(b) = turn["judgement"]["best"].as_str() {
+        return json!({ "participant": b, "why": "judge" });
+    }
+    Value::Null
+}
+
+/// With `keep: carried`, a turn whose carried reply is settled (chosen,
+/// synthesized or judged) drops the other replies' text, files and request
+/// (their stats stay, for the scoreboard); `dropped: true` marks them.
+fn apply_keep(s: &mut Value, i: usize) {
+    if s["keep"] != "carried" {
+        return;
+    }
+    let dir = session_dir(s["id"].as_str().unwrap_or_default()).ok();
+    let t = &mut s["turns"][i];
+    let carried = carried_reply(t);
+    let Some(keep) = carried["participant"].as_str().map(String::from) else {
+        return;
+    };
+    for r in t["replies"].as_array_mut().into_iter().flatten() {
+        if r["participant"] == keep.as_str() || r["dropped"] == true {
+            continue;
+        }
+        for a in r["artifacts"].as_array().into_iter().flatten() {
+            if let (Some(d), Some(p)) = (&dir, a["path"].as_str()) {
+                // Only files inside this session's folder.
+                if std::path::Path::new(p).starts_with(d) {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+        if let Some(o) = r.as_object_mut() {
+            o.remove("text");
+            o.remove("artifacts");
+            o.remove("request");
+            o.insert("dropped".into(), Value::Bool(true));
+        }
+    }
 }
 
 /// The thread participant `pid` is sent for a new message: the system
@@ -410,6 +531,10 @@ pub enum SessionEvent {
     Delta { participant: String, text: String },
     /// A participant's reply finished (or failed): the reply as saved.
     Done { reply: Value },
+    /// A turn was judged (or the judge failed): the judgement as saved.
+    Judged { turn: usize, judgement: Value },
+    /// A turn was synthesized (or that failed): the synthesis as saved.
+    Synthesized { turn: usize, synthesis: Value },
 }
 
 /// A request's settings as `--set` paths.
@@ -427,6 +552,18 @@ async fn run_participant<F: FnMut(SessionEvent)>(
     s: &Value,
     p: &Value,
     message: &Value,
+    files: &Path,
+    on_event: &Mutex<F>,
+) -> Value {
+    let pid = p["id"].as_str().unwrap_or_default().to_string();
+    run_request(p, session_thread(s, &pid, message), files, on_event).await
+}
+
+/// Send `thread` to participant `p` (a participant, the judge or the
+/// synthesizer), timing it: the reply-shaped result, failures included.
+async fn run_request<F: FnMut(SessionEvent)>(
+    p: &Value,
+    thread: Value,
     files: &Path,
     on_event: &Mutex<F>,
 ) -> Value {
@@ -455,7 +592,7 @@ async fn run_participant<F: FnMut(SessionEvent)>(
     });
     let req = crate::ChatRequest {
         prompt: json!({ "prompt": "" }),
-        thread: Some(session_thread(s, &pid, message)),
+        thread: Some(thread),
         model: p["model"].as_str().map(String::from),
         set_paths: settings_paths(&p["settings"]),
         ..Default::default()
@@ -592,6 +729,7 @@ pub async fn send_turn<F: FnMut(SessionEvent)>(
         }
         replies.push(r);
     }
+    drop(pending);
     // Saved in the participants' order.
     let order: Vec<&Value> = participants.iter().map(|p| &p["id"]).collect();
     replies.sort_by_key(|r| order.iter().position(|id| **id == r["participant"]));
@@ -609,7 +747,309 @@ pub async fn send_turn<F: FnMut(SessionEvent)>(
     s["turns"].as_array_mut().unwrap().push(turn.clone());
     s["updated"] = Value::from(now_iso());
     write_session(&s)?;
-    Ok(turn)
+    // Judging and synthesis after every turn, when the session says so (a
+    // failure is kept on the turn, not raised).
+    let done = turn["replies"]
+        .as_array()
+        .map_or(0, |r| r.iter().filter(|x| x["status"] == "done").count());
+    let mut on_event = events.into_inner().unwrap_or_else(|p| p.into_inner());
+    if done >= 2 {
+        if s["auto_judge"] == true && s["judge"].is_object() {
+            let _ = judge_turn(id, Some(n), &mut on_event).await;
+        }
+        if s["auto_synthesize"] == true && (s["synthesizer"].is_object() || s["judge"].is_object())
+        {
+            let _ = synthesize_turn(id, Some(n), &mut on_event).await;
+        }
+    }
+    Ok(read_session(id)?["turns"][n - 1].clone())
+}
+
+// ---------------------------------------------------------------------------
+// Judging and synthesis (§4, §5).
+// ---------------------------------------------------------------------------
+
+/// The judge's or synthesizer's instructions: `session-templates/<name>.md`
+/// in the Lexi home when you've written one, else the shipped one.
+fn review_template(name: &str) -> String {
+    let mine = config::lexi_home()
+        .join("session-templates")
+        .join(format!("{name}.md"));
+    if let Ok(t) = std::fs::read_to_string(&mine) {
+        if !t.trim().is_empty() {
+            return t;
+        }
+    }
+    match name {
+        "judge" => include_str!("../../lexi-core/sessions/judge.md").to_string(),
+        _ => include_str!("../../lexi-core/sessions/synthesize.md").to_string(),
+    }
+}
+
+/// A small pseudo-random order for `n` items (Fisher–Yates on a xorshift
+/// seeded from the clock): the labels shouldn't follow the participants.
+fn shuffled(n: usize) -> Vec<usize> {
+    let mut x = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9E37_79B9)
+        | 1;
+    let mut next = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let mut v: Vec<usize> = (0..n).collect();
+    for i in (1..n).rev() {
+        let j = (next() % (i as u64 + 1)) as usize;
+        v.swap(i, j);
+    }
+    v
+}
+
+fn message_text(m: &Value) -> String {
+    lexi_core::message_ir::text_of(&lexi_core::message_from_dict(m))
+}
+
+/// What the judge and the synthesizer read for turn `i`: the conversation
+/// before it (with its carried replies), its message, and its finished
+/// replies labelled A, B, … in a shuffled order. Returns the text and the
+/// labels (`label → participant`).
+fn review_input(s: &Value, i: usize) -> Result<(String, Vec<(String, String)>), HostError> {
+    let t = &s["turns"][i];
+    let done: Vec<&Value> = t["replies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["status"] == "done" && r["text"].is_string())
+        .collect();
+    if done.len() < 2 {
+        return Err(HostError::Invalid(format!(
+            "turn {} needs at least two finished replies to compare",
+            i + 1
+        )));
+    }
+    let mut out = String::from("<conversation>\n");
+    if let Some(sys) = s["system"].as_str().filter(|x| !x.trim().is_empty()) {
+        out.push_str(&format!("System prompt: {sys}\n\n"));
+    }
+    for earlier in s["turns"].as_array().into_iter().flatten().take(i) {
+        out.push_str(&format!("User: {}\n\n", message_text(&earlier["message"])));
+        if let Some(a) = carried_text(earlier, "") {
+            out.push_str(&format!("Assistant: {a}\n\n"));
+        }
+    }
+    out.push_str("</conversation>\n\n<message>\n");
+    out.push_str(&message_text(&t["message"]));
+    out.push_str("\n</message>\n");
+    let mut labels = Vec::new();
+    for (k, idx) in shuffled(done.len()).into_iter().enumerate() {
+        let label = ((b'A' + k as u8) as char).to_string();
+        let r = done[idx];
+        out.push_str(&format!(
+            "\n<answer label=\"{label}\">\n{}\n</answer>\n",
+            r["text"].as_str().unwrap_or("")
+        ));
+        labels.push((label, r["participant"].as_str().unwrap_or("").to_string()));
+    }
+    Ok((out, labels))
+}
+
+/// The judge's JSON verdict, wherever it sits in its reply (a code fence,
+/// or text around it), mapped from labels to participants.
+pub(crate) fn parse_judgement(text: &str, labels: &[(String, String)]) -> Result<Value, String> {
+    let start = text.find('{').ok_or("there's no JSON object in it")?;
+    let end = text.rfind('}').ok_or("there's no JSON object in it")?;
+    let v: Value = serde_json::from_str(&text[start..=end])
+        .map_err(|e| format!("its JSON doesn't parse: {e}"))?;
+    let who = |label: &str| -> Option<String> {
+        labels
+            .iter()
+            .find(|(l, _)| l.eq_ignore_ascii_case(label.trim()))
+            .map(|(_, p)| p.clone())
+    };
+    let ranking: Vec<Value> = v["ranking"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| l.as_str().and_then(who))
+        .map(Value::from)
+        .collect();
+    let best = v["best"]
+        .as_str()
+        .and_then(who)
+        .or_else(|| ranking.first().and_then(|x| x.as_str().map(String::from)))
+        .ok_or("it names no best answer")?;
+    let per = |key: &str| -> Map<String, Value> {
+        v[key]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(l, x)| who(l).map(|p| (p, x.clone())))
+            .collect()
+    };
+    Ok(json!({
+        "ranking": ranking,
+        "best": best,
+        "reasons": per("reasons"),
+        "scores": per("scores"),
+    }))
+}
+
+/// The session `id` and the index of turn `turn` (1-based; default the last).
+fn turn_index(s: &Value, turn: Option<usize>) -> Result<usize, HostError> {
+    let n = s["turns"].as_array().map_or(0, Vec::len);
+    match turn.unwrap_or(n) {
+        0 => Err(HostError::Invalid("this session has no turns yet".into())),
+        k if k > n => Err(HostError::Invalid(format!("this session has {n} turns"))),
+        k => Ok(k - 1),
+    }
+}
+
+fn reviewer(p: &Value, id: &str, what: &str) -> Value {
+    let mut r = p.clone();
+    r["id"] = Value::from(id);
+    r["settings"] = p.get("settings").cloned().unwrap_or_else(|| json!({}));
+    r["label"] = Value::from(format!("{what} · {}", p["label"].as_str().unwrap_or("")));
+    r
+}
+
+/// Judge turn `turn` (default the last) with the session's judge: it ranks
+/// the finished replies (blind, shuffled labels) and says why. The
+/// judgement — `{status, judge, model, at, labels: {A: participant},
+/// ranking: [participant…], best, reasons: {participant: text}, scores:
+/// {participant: 1–10}, stats}`, or `{status: error, error, text?}` — is
+/// saved on the turn (replacing an earlier one) and returned.
+pub async fn judge_turn<F: FnMut(SessionEvent)>(
+    id: &str,
+    turn: Option<usize>,
+    on_event: F,
+) -> Result<Value, HostError> {
+    let s = read_session(id)?;
+    let i = turn_index(&s, turn)?;
+    let judge = s["judge"]
+        .as_object()
+        .map(|_| reviewer(&s["judge"], "judge", "Judge"))
+        .ok_or_else(|| HostError::Invalid("pick a judge first (a provider and model)".into()))?;
+    let (input, labels) = review_input(&s, i)?;
+    let thread = json!({
+        "system": review_template("judge"),
+        "messages": [{ "role": "user", "content": input }],
+    });
+    let events = Mutex::new(on_event);
+    let r = run_request(&judge, thread, &session_dir(id)?.join("files"), &events).await;
+    let mut judgement = json!({
+        "judge": s["judge"]["label"],
+        "model": r["model"],
+        "at": now_iso(),
+        "labels": labels.iter().map(|(l, p)| (l.clone(), Value::from(p.clone()))).collect::<Map<_, _>>(),
+        "stats": r["stats"],
+    });
+    if r["status"] != "done" {
+        judgement["status"] = Value::from("error");
+        judgement["error"] = r["error"].clone();
+    } else {
+        let text = r["text"].as_str().unwrap_or("");
+        match parse_judgement(text, &labels) {
+            Ok(v) => {
+                judgement["status"] = Value::from("done");
+                for (k, x) in v.as_object().unwrap() {
+                    judgement[k] = x.clone();
+                }
+            }
+            Err(e) => {
+                judgement["status"] = Value::from("error");
+                judgement["error"] = Value::from(format!(
+                    "the judge's answer wasn't the verdict asked for: {e}"
+                ));
+                judgement["text"] = Value::from(text);
+            }
+        }
+    }
+    let mut s = read_session(id)?;
+    s["turns"][i]["judgement"] = judgement.clone();
+    apply_keep(&mut s, i);
+    s["updated"] = Value::from(now_iso());
+    write_session(&s)?;
+    if let Ok(mut f) = events.lock() {
+        f(SessionEvent::Judged {
+            turn: i + 1,
+            judgement: judgement.clone(),
+        });
+    }
+    Ok(judgement)
+}
+
+/// Synthesize turn `turn` (default the last) with the session's synthesizer
+/// (else its judge): one answer written from the finished replies (and the
+/// judge's notes, when it was judged). Streamed as participant
+/// `synthesis`. The synthesis — reply-shaped, `participant: "synthesis"` —
+/// is saved on the turn (replacing an earlier one) and returned; it's the
+/// reply the turn carries unless you chose another.
+pub async fn synthesize_turn<F: FnMut(SessionEvent)>(
+    id: &str,
+    turn: Option<usize>,
+    on_event: F,
+) -> Result<Value, HostError> {
+    let s = read_session(id)?;
+    let i = turn_index(&s, turn)?;
+    let who = if s["synthesizer"].is_object() {
+        &s["synthesizer"]
+    } else {
+        &s["judge"]
+    };
+    if !who.is_object() {
+        return Err(HostError::Invalid(
+            "pick a synthesizer (or a judge) first: a provider and model".into(),
+        ));
+    }
+    let synth = reviewer(who, "synthesis", "Synthesis");
+    let (mut input, labels) = review_input(&s, i)?;
+    let j = &s["turns"][i]["judgement"];
+    if j["status"] == "done" {
+        // The judge's notes, under the labels this input uses.
+        let notes: Vec<String> = labels
+            .iter()
+            .filter_map(|(l, p)| {
+                j["reasons"][p.as_str()].as_str().map(|why| {
+                    let score = j["scores"][p.as_str()]
+                        .as_u64()
+                        .map(|n| format!(" ({n}/10)"))
+                        .unwrap_or_default();
+                    format!("{l}{score}: {why}")
+                })
+            })
+            .collect();
+        if !notes.is_empty() {
+            input.push_str(&format!(
+                "\n<judgement>\n{}\n</judgement>\n",
+                notes.join("\n")
+            ));
+        }
+    }
+    let thread = json!({
+        "system": review_template("synthesize"),
+        "messages": [{ "role": "user", "content": input }],
+    });
+    let events = Mutex::new(on_event);
+    let mut r = run_request(&synth, thread, &session_dir(id)?.join("files"), &events).await;
+    r["by"] = who["label"].clone();
+    if let Some(o) = r.as_object_mut() {
+        o.remove("request");
+    }
+    let mut s = read_session(id)?;
+    s["turns"][i]["synthesis"] = r.clone();
+    apply_keep(&mut s, i);
+    s["updated"] = Value::from(now_iso());
+    write_session(&s)?;
+    if let Ok(mut f) = events.lock() {
+        f(SessionEvent::Synthesized {
+            turn: i + 1,
+            synthesis: r.clone(),
+        });
+    }
+    Ok(r)
 }
 
 #[cfg(test)]
@@ -666,6 +1106,46 @@ mod tests {
             Value::Null,
         );
         assert_eq!(carried_text(&t, "p1"), None);
+    }
+
+    #[test]
+    fn the_synthesis_then_the_judges_pick_are_carried() {
+        let replies = json!([
+            { "participant": "p1", "status": "done", "text": "one" },
+            { "participant": "p2", "status": "done", "text": "two" }
+        ]);
+        let mut t = turn(replies, Value::Null);
+        t["judgement"] = json!({ "status": "done", "best": "p2" });
+        assert_eq!(carried_text(&t, "p1").as_deref(), Some("two"));
+        t["synthesis"] = json!({ "participant": "synthesis", "status": "done", "text": "both" });
+        assert_eq!(carried_text(&t, "p1").as_deref(), Some("both"));
+        assert_eq!(carried_reply(&t)["why"], "synthesis");
+        t["carried"] = json!({ "participant": "p1" });
+        assert_eq!(carried_text(&t, "p2").as_deref(), Some("one"));
+    }
+
+    #[test]
+    fn a_verdict_is_read_from_the_judges_reply() {
+        let labels = vec![
+            ("A".to_string(), "p2".to_string()),
+            ("B".to_string(), "p1".to_string()),
+        ];
+        let text = "Here you go:\n```json\n{\"ranking\": [\"B\", \"A\"], \"best\": \"B\", \"reasons\": {\"A\": \"thin\", \"B\": \"right\"}, \"scores\": {\"A\": 5, \"B\": 9}}\n```";
+        let v = parse_judgement(text, &labels).unwrap();
+        assert_eq!(v["best"], "p1");
+        assert_eq!(v["ranking"], json!(["p1", "p2"]));
+        assert_eq!(v["scores"], json!({ "p2": 5, "p1": 9 }));
+        assert_eq!(v["reasons"]["p1"], "right");
+        assert!(parse_judgement("no verdict", &labels).is_err());
+        assert!(parse_judgement("{\"ranking\": []}", &labels).is_err());
+    }
+
+    #[test]
+    fn shuffles_are_permutations() {
+        let mut v = shuffled(5);
+        v.sort();
+        assert_eq!(v, vec![0, 1, 2, 3, 4]);
+        assert!(shuffled(0).is_empty());
     }
 
     #[test]

@@ -50,6 +50,8 @@ API keys are never included in any result except `providers api-key show`
 | `options list` | `[{"name", "type", "description", "flag", "alias"?, "for", "control", "minimum"?, "maximum"?, "enum"?, "apis": {api: field \| null}}]` |
 | `session new` · `session edit` · `session continue` · `session show [ID]` | the session `{"version", "id", "title", "created", "updated", "system", "participants": [{"id", "provider", "key", "model", "settings", "label"}], "turns": [turn…]}` (`continue`: the turn) |
 | `session send` | one line `{"session", "turn": {"n", "at", "message", "replies": [{"participant", "label", "provider", "key", "model", "api", "settings", "status", "text"?, "error"?, "artifacts"?, "stats": {"first_token_ms"?, "total_ms", "input_tokens"?, "output_tokens"?, "tokens_per_sec"?}, "started", "finished", "request"?}], "carried"}}`; exit 1 only when no reply finished |
+| `session judge` | the judgement `{"status", "judge", "model", "at", "labels": {"A": participant}, "ranking": [participant…], "best", "reasons": {participant: text}, "scores": {participant: 1–10}, "stats"}`; on failure `{"status": "error", "error", "text"?}` (exit 1) |
+| `session synthesize` | the synthesis: a reply (`participant: "synthesis"`, `by`, `text`, `stats`, `status`) |
 | `session list` | `[{"id", "title", "created", "updated", "turns", "participants": [label…]}]`, the most recently used first |
 | `session rm` | `{"removed": [id…]}` |
 | `options show` | `--api API`: `{"api", "options": [...]}` (the same entries, for the definition alone); else `{"provider", "model", "api", "options": [{"name", "sent_as": field \| null, "as"?, "minimum"?, "maximum"?, "default"?, "enum"?, "from": {…}, …}]}` |

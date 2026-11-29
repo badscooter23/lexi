@@ -2,7 +2,10 @@
 
 Each turn goes to every participant; every participant sees one shared
 thread — for each earlier turn, the reply you chose with :func:`carry`, else
-its own. Sessions are kept in your Lexi home (``sessions/``); API keys are
+the synthesis, else the judge's pick, else its own. A judge model can rank a
+turn's replies (:func:`judge`) and a synthesizer write one answer from them
+(:func:`synthesize`), on request or after every turn (``auto_judge``,
+``auto_synthesize``). Sessions are kept in your Lexi home (``sessions/``); API keys are
 never stored, only a key's name.
 
     s = lexi.sessions.new(["anthropic", "openai#work:gpt-4o"], system="Be brief.")
@@ -27,17 +30,37 @@ def _participant(p: Participant) -> Dict[str, Any]:
     return dict(p)
 
 
+def _review(judge, synthesizer, auto_judge, auto_synthesize, keep) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for k, v in (("judge", judge), ("synthesizer", synthesizer)):
+        if v is not None:
+            out[k] = None if v in ("", "none") else _participant(v)
+    for k, v in (("auto_judge", auto_judge), ("auto_synthesize", auto_synthesize), ("keep", keep)):
+        if v is not None:
+            out[k] = v
+    return out
+
+
 def new(
     participants: Iterable[Participant],
     *,
     title: Optional[str] = None,
     system: Optional[str] = None,
+    judge: Optional[Participant] = None,
+    synthesizer: Optional[Participant] = None,
+    auto_judge: bool = False,
+    auto_synthesize: bool = False,
+    keep: str = "all",
 ) -> Dict[str, Any]:
     """Start a session. ``participants`` are ``"PROVIDER[#KEY][:MODEL]"``
     strings or ``{provider, key?, model?, settings?}`` (``settings``: that
     API's own fields, ``{"temperature": 0.2}``). Their ids are ``p1``, ``p2``,
-    … in order. Returns the session."""
+    … in order. ``judge`` and ``synthesizer`` are participants too (the
+    synthesizer defaults to the judge); ``auto_judge`` / ``auto_synthesize``
+    run them after every turn; ``keep="carried"`` keeps only the carried reply
+    of a judged or synthesized turn. Returns the session."""
     spec = {"participants": [_participant(p) for p in participants], "title": title, "system": system}
+    spec.update(_review(judge, synthesizer, auto_judge, auto_synthesize, keep))
     return call("sessions.new", spec=spec)
 
 
@@ -70,11 +93,17 @@ def update(
     add: Iterable[Participant] = (),
     remove: Iterable[str] = (),
     settings: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    judge: Optional[Participant] = None,
+    synthesizer: Optional[Participant] = None,
+    auto_judge: Optional[bool] = None,
+    auto_synthesize: Optional[bool] = None,
+    keep: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Change a session: its title or system prompt (``""`` removes it), add
     or remove participants (by id or label), or change their settings
-    (``{"p1": {"temperature": 0.2, "top_p": None}}``; ``None`` removes one).
-    Later turns use the changes. Returns the session."""
+    (``{"p1": {"temperature": 0.2, "top_p": None}}``; ``None`` removes one),
+    the judge or synthesizer (``"none"`` removes it), the auto switches and
+    ``keep``. Later turns use the changes. Returns the session."""
     patch: Dict[str, Any] = {}
     if title is not None:
         patch["title"] = title
@@ -88,13 +117,31 @@ def update(
         patch["remove"] = removes
     if settings:
         patch["settings"] = {k: dict(v) for k, v in settings.items()}
+    patch.update(_review(judge, synthesizer, auto_judge, auto_synthesize, keep))
     return call("sessions.update", id=id, patch=patch)
+
+
+def judge(turn: Optional[int] = None, id: Optional[str] = None) -> Dict[str, Any]:
+    """Have the session's judge rank turn ``turn``'s replies (default: the
+    last turn), blind: ``{status, judge, ranking: [participant…], best,
+    reasons: {participant: text}, scores: {participant: 1–10}, labels,
+    stats}`` (``status: "error"`` with ``error`` when it failed). Saved on
+    the turn."""
+    return _lexi._session_review(id, "judge", turn)
+
+
+def synthesize(turn: Optional[int] = None, id: Optional[str] = None) -> Dict[str, Any]:
+    """Have the session's synthesizer (else its judge) write one answer from
+    turn ``turn``'s replies (default: the last turn): reply-shaped, with
+    ``participant: "synthesis"``. Saved on the turn; it's what the turn
+    carries unless you chose another."""
+    return _lexi._session_review(id, "synthesize", turn)
 
 
 def carry(turn: int, participant: Optional[str], id: Optional[str] = None) -> Dict[str, Any]:
     """Choose the reply turn ``turn`` (1, 2, …) carries into the conversation —
-    a participant's id or label — or ``None`` to clear the choice. Returns
-    the session."""
+    a participant's id or label, or ``"synthesis"`` — or ``None`` to clear
+    the choice. Returns the session."""
     return call("sessions.carry", id=id, turn=turn, participant=participant)
 
 

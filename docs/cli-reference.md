@@ -311,6 +311,33 @@ lexi session new [OPTIONS] --with <PROVIDER[#KEY][:MODEL]>
 - `--title` — The session's title (default: its first message)
 - `--system` — The system prompt every participant gets
 - `--set` — A participant's setting, in its API's own field names: P:path=value, P a participant id (p1) or provider (repeatable)
+- `--judge` — The model that judges replies: PROVIDER[#KEY][:MODEL]
+- `--synthesizer` — The model that writes one answer from the replies (default: the judge)
+- `--auto-judge` — Judge every turn once its replies are in
+- `--auto-synthesize` — Synthesize every turn once its replies are in (after judging)
+- `--keep` — Keep every reply (all), or only the carried one once a turn is judged or synthesized (carried); dropped replies keep their stats
+
+#### `session judge`
+
+Have the judge rank a turn's replies (default: the last turn)
+
+```
+lexi session judge [OPTIONS]
+```
+
+- `-s, --session` — The session (default: the latest)
+- `--turn` — The turn (1, 2, …)
+
+#### `session synthesize`
+
+Have the synthesizer write one answer from a turn's replies
+
+```
+lexi session synthesize [OPTIONS]
+```
+
+- `-s, --session` — The session (default: the latest)
+- `--turn` — The turn (1, 2, …)
 
 #### `session send`
 
@@ -360,6 +387,11 @@ lexi session edit [OPTIONS] [ID]
 - `--remove` — Remove a participant: its id (p2) or label (repeatable)
 - `--set` — Set a participant's setting: P:path=value (repeatable)
 - `--unset` — Remove a participant's setting: P:path (repeatable)
+- `--judge` — The judge: PROVIDER[#KEY][:MODEL], or `none`
+- `--synthesizer` — The synthesizer: PROVIDER[#KEY][:MODEL], or `none` (the judge)
+- `--auto-judge` — Judge every turn: on or off
+- `--auto-synthesize` — Synthesize every turn: on or off
+- `--keep` — Keep all replies, or only the carried one: all or carried
 
 #### `session continue`
 
@@ -371,7 +403,7 @@ lexi session continue [OPTIONS] --turn <TURN>
 
 - `-s, --session` — The session (default: the latest)
 - `--turn` — The turn (1, 2, …)
-- `--with` — The participant whose reply to carry: its id (p1) or label
+- `--with` — The participant whose reply to carry: its id (p1) or label, or `synthesis`
 
 #### `session rm`
 

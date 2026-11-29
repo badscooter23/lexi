@@ -138,6 +138,12 @@ def test_a_session_sends_each_turn_and_keeps_the_thread(mock):
     assert lexi.sessions.list()[0]["turns"] == 2
     s = lexi.sessions.update(title="Renamed", settings={"p1": {"temperature": 0.3}})
     assert s["title"] == "Renamed" and s["participants"][0]["settings"] == {"temperature": 0.3}
+    with pytest.raises(lexi.LexiError, match="pick a judge first"):
+        lexi.sessions.judge()
+    s = lexi.sessions.update(judge="p", auto_judge=True, keep="carried")
+    assert s["judge"]["label"] == "p" and s["auto_judge"] is True and s["keep"] == "carried"
+    with pytest.raises(lexi.LexiError, match="at least two"):
+        lexi.sessions.judge(1)
     lexi.sessions.carry(1, "p1")
     assert lexi.sessions.get()["turns"][0]["carried"] == {"participant": "p1"}
     lexi.sessions.remove(s["id"])

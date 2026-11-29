@@ -360,6 +360,21 @@
     .reply-foot .reply-actions { margin-left: auto; display: flex; gap: 6px; }
     .reply-foot .btn { padding: 3px 10px; font-size: 0.8rem; }
     .session-composer { border-top: 1px solid var(--border); padding-top: 8px; margin-top: 6px; }
+    .session-review { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-bottom: 8px; font-size: 0.86rem; }
+    .session-review .rv { display: inline-flex; align-items: center; gap: 5px; }
+    .session-review .rv-pick { font: inherit; background: var(--input-bg); border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; color: var(--text); cursor: pointer; }
+    .session-review .rv-pick.none { color: var(--muted); }
+    .session-review label { margin: 0; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+    .session-review select { margin: 0; padding: 2px 6px; font-size: 0.86rem; }
+    .turn-review { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; font-size: 0.85rem; }
+    .turn-review .btn { padding: 3px 10px; font-size: 0.8rem; }
+    .judgement { margin-top: 8px; border: 1px solid var(--border); border-radius: 10px; padding: 6px 10px; font-size: 0.88rem; }
+    .judgement summary { cursor: pointer; }
+    .judgement ol { margin: 6px 0 2px; padding-left: 20px; }
+    .judgement li { margin: 2px 0; }
+    .judgement .score { color: var(--muted); margin-left: 4px; }
+    .judgement.failed { color: var(--danger); }
+    .reply-tab .st.best { color: var(--warning, #f59e0b); }
     .session-composer textarea { width: 100%; resize: vertical; min-height: 60px; margin: 0; }
     .session-composer-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 6px; }
     .session-composer-actions #sessionComposerNote { margin-right: auto; font-size: 0.82rem; }
@@ -2510,6 +2525,7 @@
             <div class="session-participants" id="sessionParticipants"></div>
             <div class="session-transcript" id="sessionTranscript"></div>
             <div class="session-composer">
+              <div class="session-review" id="sessionReview"></div>
               <textarea id="sessionInput" rows="3" placeholder="Message every participant… (⌘↩ sends)"></textarea>
               <div class="session-composer-actions">
                 <span class="muted" id="sessionComposerNote"></span>
@@ -5455,6 +5471,22 @@
         cli: [cliLine('session continue', currentSession ? `--session ${currentSession.id}` : '', `--turn ${el.dataset.turn}`, `--with ${el.dataset.p}`)],
         py: [pyCall('sessions.carry', [Number(el.dataset.turn), el.dataset.p], { id: currentSession ? currentSession.id : undefined })],
       }),
+      'session-judge': (el) => ({
+        cli: [cliLine('session judge', currentSession ? `--session ${currentSession.id}` : '', `--turn ${el.dataset.turn}`)],
+        py: [pyCall('sessions.judge', [Number(el.dataset.turn)], { id: currentSession ? currentSession.id : undefined })],
+      }),
+      'session-synthesize': (el) => ({
+        cli: [cliLine('session synthesize', currentSession ? `--session ${currentSession.id}` : '', `--turn ${el.dataset.turn}`)],
+        py: [pyCall('sessions.synthesize', [Number(el.dataset.turn)], { id: currentSession ? currentSession.id : undefined })],
+      }),
+      'session-pick-judge': () => ({
+        cli: [cliLine('session edit', currentSession ? currentSession.id : 'ID', '--judge PROVIDER[#KEY][:MODEL]', '--auto-judge on')],
+        py: [pyCall('sessions.update', [currentSession ? currentSession.id : { ph: 'ID' }], { judge: { ph: '"PROVIDER"' }, auto_judge: true })],
+      }),
+      'session-pick-synthesizer': () => ({
+        cli: [cliLine('session edit', currentSession ? currentSession.id : 'ID', '--synthesizer PROVIDER[#KEY][:MODEL]', '--auto-synthesize on')],
+        py: [pyCall('sessions.update', [currentSession ? currentSession.id : { ph: 'ID' }], { synthesizer: { ph: '"PROVIDER"' }, auto_synthesize: true })],
+      }),
       'session-show': (el) => ({ cli: [cliLine('session show', el.dataset.id)], py: [pyCall('sessions.get', [el.dataset.id])] }),
       'session-delete': (el) => ({ cli: [cliLine('session rm', el.dataset.id)], py: [pyCall('sessions.remove', [el.dataset.id])] }),
       'prompt-new': () => promptSave({ ph: 'NAME' }, ''),
@@ -6722,6 +6754,7 @@
       if (!s) return;
       sessionTitleEl.value = s.title || '';
       renderParticipants();
+      renderReviewRow();
       renderTranscript();
       renderSessionList();
       updateSessionComposer();
@@ -6777,13 +6810,30 @@
       return parts.join(' · ');
     }
 
-    // The reply a turn carries: the chosen one, else (shown) the first that finished.
-    const carriedOf = (t) => (t.carried && t.carried.participant) || null;
+    // The reply a turn carries, and why: chosen, else the synthesis, else the
+    // judge's pick (null: each participant carries its own).
+    function carriedOf(t) {
+      if (t.carried && t.carried.participant) return t.carried.participant;
+      if (t.synthesis && t.synthesis.status === 'done') return 'synthesis';
+      if (t.judgement && t.judgement.status === 'done' && t.judgement.best) return t.judgement.best;
+      return null;
+    }
+    function carriedWhy(t) {
+      if (t.carried && t.carried.participant) return 'your choice';
+      if (t.synthesis && t.synthesis.status === 'done') return 'the synthesis';
+      if (t.judgement && t.judgement.status === 'done' && t.judgement.best) return "the judge's pick";
+      return '';
+    }
+    // A turn's tabs: each reply, then the synthesis.
+    const turnTabs = (t) => [...(t.replies || []), ...(t.synthesis ? [t.synthesis] : [])];
+    const doneReplies = (t) => (t.replies || []).filter((r) => r.status === 'done' && typeof r.text === 'string');
 
     function replyPanelHtml(t, r) {
       let body;
-      if (!r.status || r.status === 'running') {
-        body = r.text ? '' : '<div class="muted">Waiting for the reply…</div>';
+      if (r.dropped) {
+        body = '<div class="muted">Not kept: this session keeps only the carried reply once a turn is judged or synthesized. Its stats are still counted.</div>';
+      } else if (!r.status || r.status === 'running') {
+        body = r.text ? '' : `<div class="muted">${r.participant === 'synthesis' ? 'Writing one answer from the replies…' : 'Waiting for the reply…'}</div>`;
       } else if (r.status !== 'done') {
         body = `<div class="reply-error">${esc(r.error || r.status)}</div>`;
       } else {
@@ -6792,34 +6842,66 @@
       // Files the reply made (images are shown here in a later step).
       const imgs = (r.artifacts || []).map((a) => `<div class="muted" style="font-size:0.85rem;">Saved ${esc(a.type || 'file')}: ${esc(a.path)}</div>`).join('');
       const carried = carriedOf(t) === r.participant;
-      const actions = r.status === 'done' && t.n
+      const actions = r.status === 'done' && t.n && !r.dropped
         ? `<span class="reply-actions">
-             ${carried ? '<span class="st carried">★ carried into the conversation</span>' : `<button type="button" class="btn btn-ghost" data-act="carry" data-turn="${t.n}" data-p="${esc(r.participant)}" data-cmd="session-carry" data-tip="Every participant sees this reply as the answer to this turn from now on">Continue with this</button>`}
+             ${carried ? `<span class="st carried">↪ carried into the conversation (${esc(carriedWhy(t))})</span>` : `<button type="button" class="btn btn-ghost" data-act="carry" data-turn="${t.n}" data-p="${esc(r.participant)}" data-cmd="session-carry" data-tip="Every participant sees this reply as the answer to this turn from now on">Continue with this</button>`}
              <button type="button" class="btn btn-ghost" data-act="copy" data-turn="${t.n}" data-p="${esc(r.participant)}" data-cmd="none" data-tip="Copy the reply">Copy</button>
            </span>`
         : '';
+      const by = r.participant === 'synthesis' && r.by ? `by ${r.by}` : '';
       return `<div class="reply-body" data-p="${esc(r.participant)}">${body}</div>${imgs ? `<div class="reply-images">${imgs}</div>` : ''}
-        <div class="reply-foot"><span>${esc(r.model || '')}</span><span>${esc(sessionStats(r.stats))}</span>${actions}</div>`;
+        <div class="reply-foot"><span>${esc(by || r.model || '')}</span><span>${esc(sessionStats(r.stats))}</span>${actions}</div>`;
+    }
+
+    function judgementHtml(t) {
+      const j = t.judgement;
+      if (t.judging) return '<div class="judgement muted">⚖ The judge is reading the replies…</div>';
+      if (!j) return '';
+      const name = (pid) => ((t.replies || []).find((r) => r.participant === pid) || {}).label || pid;
+      if (j.status !== 'done') {
+        return `<div class="judgement failed">⚖ Judging failed (${esc(j.judge || '')}): ${esc(j.error || 'no verdict')}</div>`;
+      }
+      const best = j.best;
+      const items = (j.ranking || []).map((pid) => {
+        const score = j.scores && j.scores[pid] !== undefined ? `<span class="score">${esc(j.scores[pid])}/10</span>` : '';
+        const why = j.reasons && j.reasons[pid] ? ` — ${esc(j.reasons[pid])}` : '';
+        return `<li>${pid === best ? '★ ' : ''}<strong>${esc(name(pid))}</strong>${score}${why}</li>`;
+      }).join('');
+      const bestScore = j.scores && j.scores[best] !== undefined ? ` (${j.scores[best]}/10)` : '';
+      return `<details class="judgement"><summary>⚖ Best: <strong>${esc(name(best))}</strong>${esc(bestScore)} · judged by ${esc(j.judge || '')}${j.stats ? ` · ${esc(sessionStats(j.stats))}` : ''}</summary><ol>${items}</ol></details>`;
     }
 
     function turnHtml(t) {
       const key = `${currentSession.id}:${t.n || 'running'}`;
-      const replies = t.replies || [];
-      const shownP = replyTabShown[key] || carriedOf(t) || (replies.find((r) => r.status === 'done') || replies[0] || {}).participant;
+      const tabsOf = turnTabs(t);
+      const shownP = replyTabShown[key] || carriedOf(t) || (tabsOf.find((r) => r.status === 'done') || tabsOf[0] || {}).participant;
       const msg = typeof t.message.content === 'string' ? t.message.content
         : (t.message.content || []).filter((x) => x.type === 'text').map((x) => x.text).join('\n');
-      const tabs = replies.map((r) => {
-        const st = !r.status || r.status === 'running' ? '<span class="st">…</span>'
-          : r.status !== 'done' ? '<span class="st error">!</span>'
-          : carriedOf(t) === r.participant ? '<span class="st carried">★</span>' : '';
-        return `<button type="button" class="reply-tab${r.participant === shownP ? ' active' : ''}" data-act="tab" data-key="${esc(key)}" data-p="${esc(r.participant)}" data-cmd="none" data-tip="${esc(r.label)}${r.model ? ` (${esc(r.model)})` : ''}">${esc(r.label)}${st}</button>`;
+      const best = t.judgement && t.judgement.status === 'done' ? t.judgement.best : null;
+      const carried = carriedOf(t);
+      const tabs = tabsOf.map((r) => {
+        const marks = (!r.status || r.status === 'running' ? '<span class="st">…</span>' : '')
+          + (r.status === 'error' ? '<span class="st error">!</span>' : '')
+          + (best === r.participant ? '<span class="st best" title="The judge\'s pick">★</span>' : '')
+          + (carried === r.participant ? '<span class="st carried" title="Carried into the conversation">↪</span>' : '');
+        const label = r.participant === 'synthesis' ? 'Synthesis' : r.label;
+        return `<button type="button" class="reply-tab${r.participant === shownP ? ' active' : ''}" data-act="tab" data-key="${esc(key)}" data-p="${esc(r.participant)}" data-cmd="none" data-tip="${esc(r.label)}${r.model ? ` (${esc(r.model)})` : ''}">${esc(label)}${marks}</button>`;
       }).join('');
-      const shown = replies.find((r) => r.participant === shownP);
+      const shown = tabsOf.find((r) => r.participant === shownP);
+      const canReview = t.n && !sessionRunning && doneReplies(t).length >= 2;
+      const review = canReview
+        ? `<div class="turn-review">
+             <button type="button" class="btn btn-ghost" data-act="judge" data-turn="${t.n}" data-cmd="session-judge" data-tip="${t.judgement ? 'Judge this turn again' : 'Have the judge rank these replies and say why'}">${t.judgement ? 'Judge again' : 'Judge'}</button>
+             <button type="button" class="btn btn-ghost" data-act="synthesize" data-turn="${t.n}" data-cmd="session-synthesize" data-tip="${t.synthesis ? 'Write the combined answer again' : 'Have a model write one answer from these replies'}">${t.synthesis ? 'Synthesize again' : 'Synthesize'}</button>
+           </div>`
+        : '';
       return `<div class="session-turn" data-n="${t.n || ''}">
           <div class="session-user-meta">You${t.n ? ` · turn ${t.n}` : ''}${t.at ? ` · ${esc(when(t.at))}` : ''}</div>
           <div class="session-user">${esc(msg)}</div>
           <div class="reply-tabs">${tabs}</div>
           <div class="reply-panel">${shown ? replyPanelHtml(t, shown) : ''}</div>
+          ${judgementHtml(t)}
+          ${review}
         </div>`;
     }
 
@@ -6829,14 +6911,37 @@
         const t = turns.find((x) => String(x.n || '') === el.dataset.n);
         const body = el.querySelector('.reply-body');
         if (!t || !body) return;
-        const r = (t.replies || []).find((x) => x.participant === body.dataset.p);
-        if (r && r.text) { body.innerHTML = ''; body.appendChild(renderMarkdown(r.text)); }
+        const r = turnTabs(t).find((x) => x.participant === body.dataset.p);
+        if (r && r.text && !r.dropped) { body.innerHTML = ''; body.appendChild(renderMarkdown(r.text)); }
       });
     }
 
-    function sessionTurnsShown() {
+    // Judge, synthesizer, the auto switches and Keep, above the message box.
+    function renderReviewRow() {
+      const el = document.getElementById('sessionReview');
+      if (!currentSession) { el.innerHTML = ''; return; }
+      const s = currentSession;
+      const judge = s.judge ? s.judge.label : null;
+      const synth = s.synthesizer ? s.synthesizer.label : null;
+      el.innerHTML = `
+        <span class="rv">⚖ Judge
+          <button type="button" class="rv-pick${judge ? '' : ' none'}" data-act="pick-judge" data-cmd="session-pick-judge" data-tip="The model that ranks a turn's replies and says why (it sees them without names)">${esc(judge || 'none: pick one')}</button>
+          ${judge ? '<button type="button" class="icon-btn" data-act="clear-judge" data-cmd="none" aria-label="No judge" data-tip="No judge">×</button>' : ''}
+        </span>
+        <label data-tip="Judge every turn once its replies are in (one more request per turn)"><input type="checkbox" data-act="auto-judge" ${s.auto_judge ? 'checked' : ''} ${judge ? '' : 'disabled'}> Auto-judge</label>
+        <span class="rv">✦ Synthesizer
+          <button type="button" class="rv-pick${synth ? '' : ' none'}" data-act="pick-synth" data-cmd="session-pick-synthesizer" data-tip="The model that writes one answer from a turn's replies">${esc(synth || (judge ? 'the judge' : 'none: pick one'))}</button>
+          ${synth ? '<button type="button" class="icon-btn" data-act="clear-synth" data-cmd="none" aria-label="Use the judge" data-tip="Use the judge to synthesize">×</button>' : ''}
+        </span>
+        <label data-tip="Write one answer from every turn's replies once they're in (after judging; one more request per turn)"><input type="checkbox" data-act="auto-synth" ${s.auto_synthesize ? 'checked' : ''} ${judge || synth ? '' : 'disabled'}> Auto-synthesize</label>
+        <label data-tip="Keep every reply, or only the carried one once a turn is judged or synthesized (the others' text is dropped; their stats stay)">Keep
+          <select data-act="keep"><option value="all"${s.keep !== 'carried' ? ' selected' : ''}>every reply</option><option value="carried"${s.keep === 'carried' ? ' selected' : ''}>only the carried reply</option></select>
+        </label>`;
+    }
+
+        function sessionTurnsShown() {
       const turns = [...(currentSession.turns || [])];
-      if (sessionRunning) turns.push(sessionRunning.turn);
+      if (sessionRunning && !sessionRunning.review) turns.push(sessionRunning.turn);
       return turns;
     }
 
@@ -6856,8 +6961,9 @@
       sessionStopBtn.hidden = !running;
       sessionInputEl.disabled = running;
       const sys = currentSession && currentSession.system;
-      sessionNoteEl.textContent = running ? 'Waiting for the replies…'
+      sessionNoteEl.textContent = running ? (sessionRunning.review ? 'Working on it…' : 'Waiting for the replies…')
         : sys ? `System prompt: ${sys.length > 60 ? `${sys.slice(0, 60)}…` : sys}` : '';
+      document.querySelectorAll('#sessionReview input, #sessionReview select, #sessionReview button').forEach((x) => { x.disabled = running || x.disabled; });
     }
 
     async function newSession() {
@@ -6869,7 +6975,11 @@
         participants = [{ provider: pick.provider, key: pick.key, model: pick.model }];
       }
       try {
-        const s = await api('/api/sessions/new', { method: 'POST', body: JSON.stringify({ participants, system: currentSession ? currentSession.system : null }) });
+        const c = currentSession;
+        const spec = { participants, system: c ? c.system : null };
+        if (c) Object.assign(spec, { judge: c.judge, synthesizer: c.synthesizer, auto_judge: c.auto_judge, auto_synthesize: c.auto_synthesize, keep: c.keep });
+        for (const k of ['judge', 'synthesizer']) if (spec[k]) spec[k] = { provider: spec[k].provider, key: spec[k].key, model: spec[k].model };
+        const s = await api('/api/sessions/new', { method: 'POST', body: JSON.stringify(spec) });
         await loadSessionListQuietly();
         showSession(s);
         sessionInputEl.focus();
@@ -6905,15 +7015,7 @@
           if (atEnd) sessionTranscriptEl.scrollTop = sessionTranscriptEl.scrollHeight;
         });
       };
-      channel.onmessage = (raw) => {
-        let ev;
-        try { ev = JSON.parse(raw); } catch { return; }
-        const r = turn.replies.find((x) => x.participant === (ev.participant || (ev.reply && ev.reply.participant)));
-        if (!r) return;
-        if (ev.event === 'delta') r.text += ev.text;
-        else if (ev.event === 'done') Object.assign(r, ev.reply);
-        redraw();
-      };
+      channel.onmessage = (raw) => { if (applySessionEvent(turn, raw)) redraw(); };
       try {
         await window.__TAURI__.core.invoke('session_send', { id: currentSession.id, message: { role: 'user', content: text }, onEvent: channel, requestId });
         sessionInputEl.value = '';
@@ -6931,6 +7033,57 @@
       sessionTranscriptEl.scrollTop = sessionTranscriptEl.scrollHeight;
       loadSessionListQuietly();
       sessionInputEl.focus();
+    }
+
+    // One event of a running turn or review onto `turn`; true when it changed.
+    function applySessionEvent(turn, raw) {
+      let ev;
+      try { ev = JSON.parse(raw); } catch { return false; }
+      const who = ev.participant || (ev.reply && ev.reply.participant);
+      if (who === 'judge') {
+        if (ev.event === 'started') turn.judging = true;
+        return ev.event === 'started';
+      }
+      if (who === 'synthesis') {
+        if (ev.event === 'started') turn.synthesis = { participant: 'synthesis', label: 'Synthesis', status: 'running', text: '' };
+        else if (ev.event === 'delta' && turn.synthesis) turn.synthesis.text += ev.text;
+        return true;
+      }
+      if (ev.event === 'judged') { turn.judging = false; turn.judgement = ev.judgement; return true; }
+      if (ev.event === 'synthesized') { turn.synthesis = ev.synthesis; return true; }
+      const r = (turn.replies || []).find((x) => x.participant === who);
+      if (!r) return false;
+      if (ev.event === 'delta') r.text += ev.text;
+      else if (ev.event === 'done') Object.assign(r, ev.reply);
+      return true;
+    }
+
+    // Judge or synthesize turn `n` on request, streaming into the transcript.
+    async function reviewTurn(kind, n) {
+      if (!currentSession || sessionRunning) return;
+      const turn = (currentSession.turns || []).find((x) => x.n === n);
+      if (!turn) return;
+      const requestId = `review-${Date.now()}`;
+      sessionRunning = { requestId, turn, review: true };
+      updateSessionComposer();
+      if (kind === 'judge') turn.judging = true;
+      renderTranscript();
+      setStatus(kind === 'judge' ? `Judging turn ${n}…` : `Synthesizing turn ${n}…`, 'busy');
+      const channel = new window.__TAURI__.core.Channel();
+      channel.onmessage = (raw) => { if (applySessionEvent(turn, raw)) renderTranscript(); };
+      try {
+        const r = await window.__TAURI__.core.invoke('session_review', { id: currentSession.id, kind, turn: n, onEvent: channel, requestId });
+        if (r.status === 'done') setStatus(kind === 'judge' ? `Judged turn ${n}.` : `Wrote one answer for turn ${n}.`, 'success');
+        else setStatus(r.error || 'It failed.', 'error');
+      } catch (e) {
+        const msg = (e && e.message) || String(e);
+        setStatus(msg === 'stopped' ? 'Stopped.' : msg, msg === 'stopped' ? 'muted' : 'error');
+      }
+      sessionRunning = null;
+      updateSessionComposer();
+      try {
+        showSession(await api('/api/sessions/get', { method: 'POST', body: JSON.stringify({ id: currentSession.id }) }));
+      } catch { renderTranscript(); }
     }
 
     async function editParticipantSettings(pid) {
@@ -7020,11 +7173,39 @@
           showSession(s);
           setStatus(`Turn ${btn.dataset.turn} now carries this reply into the conversation for everyone.`, 'success');
         } catch (err) { setStatus(err.message, 'error'); }
+      } else if (btn.dataset.act === 'judge' || btn.dataset.act === 'synthesize') {
+        const s = currentSession;
+        if (btn.dataset.act === 'judge' && !s.judge) { setStatus('Pick a judge first (above the message box).', 'error'); return; }
+        if (btn.dataset.act === 'synthesize' && !s.synthesizer && !s.judge) { setStatus('Pick a synthesizer (or a judge) first, above the message box.', 'error'); return; }
+        reviewTurn(btn.dataset.act, Number(btn.dataset.turn));
       } else if (btn.dataset.act === 'copy') {
         const t = (currentSession.turns || []).find((x) => String(x.n) === btn.dataset.turn);
-        const r = t && t.replies.find((x) => x.participant === btn.dataset.p);
+        const r = t && turnTabs(t).find((x) => x.participant === btn.dataset.p);
         if (r) { await navigator.clipboard.writeText(r.text || ''); setStatus('Copied the reply.', 'success'); }
       }
+    });
+    const sessionReviewEl = document.getElementById('sessionReview');
+    sessionReviewEl.addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn || !currentSession) return;
+      const act = btn.dataset.act;
+      if (act === 'pick-judge' || act === 'pick-synth') {
+        const pick = await choosePick('chat', [], act === 'pick-judge' ? 'Pick the judge' : 'Pick the synthesizer');
+        if (!pick) return;
+        const who = { provider: pick.provider, key: pick.key, model: pick.model };
+        sessionUpdate(act === 'pick-judge' ? { judge: who } : { synthesizer: who }, `${pickLabel(pick)} ${act === 'pick-judge' ? 'judges' : 'synthesizes'} this session.`);
+      } else if (act === 'clear-judge') {
+        sessionUpdate({ judge: null, auto_judge: false }, 'No judge for this session.');
+      } else if (act === 'clear-synth') {
+        sessionUpdate({ synthesizer: null }, 'The judge synthesizes this session.');
+      }
+    });
+    sessionReviewEl.addEventListener('change', (e) => {
+      const el = e.target;
+      if (!currentSession || !el.dataset.act) return;
+      if (el.dataset.act === 'auto-judge') sessionUpdate({ auto_judge: el.checked }, el.checked ? 'Every turn will be judged.' : 'Turns are judged when you ask.');
+      if (el.dataset.act === 'auto-synth') sessionUpdate({ auto_synthesize: el.checked }, el.checked ? 'Every turn will get one combined answer.' : 'Turns are synthesized when you ask.');
+      if (el.dataset.act === 'keep') sessionUpdate({ keep: el.value }, el.value === 'carried' ? 'Keeping only the carried reply of judged or synthesized turns.' : 'Keeping every reply.');
     });
     sessionTitleEl.addEventListener('change', () => {
       if (currentSession && sessionTitleEl.value.trim() !== (currentSession.title || '')) sessionUpdate({ title: sessionTitleEl.value.trim() }, 'Renamed the session.');

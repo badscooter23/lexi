@@ -15,7 +15,26 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
             title,
             system,
             set,
-        } => new(io, &with, title, system, &set),
+            judge,
+            synthesizer,
+            auto_judge,
+            auto_synthesize,
+            keep,
+        } => {
+            let review = match review_patch(
+                judge.as_deref(),
+                synthesizer.as_deref(),
+                auto_judge.then_some("on"),
+                auto_synthesize.then_some("on"),
+                keep.as_deref(),
+            ) {
+                Ok(r) => r,
+                Err(e) => return io.fail(e),
+            };
+            new(io, &with, title, system, &set, review)
+        }
+        SessionCmd::Judge { session, turn } => review(io, session, turn, false).await,
+        SessionCmd::Synthesize { session, turn } => review(io, session, turn, true).await,
         SessionCmd::Send {
             session,
             prompt,
@@ -31,7 +50,24 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
             remove,
             set,
             unset,
-        } => edit(io, id, title, system, &add, &remove, &set, &unset),
+            judge,
+            synthesizer,
+            auto_judge,
+            auto_synthesize,
+            keep,
+        } => {
+            let review = match review_patch(
+                judge.as_deref(),
+                synthesizer.as_deref(),
+                auto_judge.as_deref(),
+                auto_synthesize.as_deref(),
+                keep.as_deref(),
+            ) {
+                Ok(r) => r,
+                Err(e) => return io.fail(e),
+            };
+            edit(io, id, title, system, &add, &remove, &set, &unset, review)
+        }
         SessionCmd::Continue {
             session,
             turn,
@@ -82,6 +118,53 @@ fn participant_id(participants: &[Value], who: &str) -> Result<String, String> {
     }
 }
 
+/// The judge, synthesizer, auto switches and keep as a session patch.
+fn review_patch(
+    judge: Option<&str>,
+    synthesizer: Option<&str>,
+    auto_judge: Option<&str>,
+    auto_synthesize: Option<&str>,
+    keep: Option<&str>,
+) -> Result<Map<String, Value>, String> {
+    let mut out = Map::new();
+    for (k, v) in [("judge", judge), ("synthesizer", synthesizer)] {
+        match v {
+            None => {}
+            Some("none") | Some("") => {
+                out.insert(k.into(), Value::Null);
+            }
+            Some(spec) => {
+                out.insert(
+                    k.into(),
+                    sessions::parse_participant(spec).map_err(|e| e.to_string())?,
+                );
+            }
+        }
+    }
+    for (k, v) in [
+        ("auto_judge", auto_judge),
+        ("auto_synthesize", auto_synthesize),
+    ] {
+        if let Some(v) = v {
+            let on = match v {
+                "on" | "true" | "yes" | "1" => true,
+                "off" | "false" | "no" | "0" => false,
+                other => {
+                    return Err(format!(
+                        "--{} is on or off, not {other:?}",
+                        k.replace('_', "-")
+                    ))
+                }
+            };
+            out.insert(k.into(), Value::Bool(on));
+        }
+    }
+    if let Some(k) = keep {
+        out.insert("keep".into(), Value::from(k));
+    }
+    Ok(out)
+}
+
 /// `P:path=value` settings as `{participant id: {path: value}}`.
 fn settings_patch(
     participants: &[Value],
@@ -113,6 +196,7 @@ fn new(
     title: Option<String>,
     system: Option<String>,
     set: &[String],
+    review: Map<String, Value>,
 ) -> u8 {
     let mut participants = Vec::new();
     for spec in with {
@@ -121,9 +205,11 @@ fn new(
             Err(e) => return io.fail(e),
         }
     }
-    let s = match sessions::new_session(
-        &json!({ "title": title, "system": system, "participants": participants }),
-    ) {
+    let mut spec = json!({ "title": title, "system": system, "participants": participants });
+    for (k, v) in review {
+        spec[k] = v;
+    }
+    let s = match sessions::new_session(&spec) {
         Ok(s) => s,
         Err(e) => return io.fail(e),
     };
@@ -159,6 +245,115 @@ fn participants_text(s: &Value) -> String {
         .map(|p| format!("{} ({})", scalar(p.get("label")), scalar(p.get("id"))))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Participant id → label, from the session's participants and its replies
+/// (a participant since removed is still named).
+fn labels_of(s: &Value) -> Map<String, Value> {
+    let mut m = Map::new();
+    for t in s["turns"].as_array().into_iter().flatten() {
+        for r in t["replies"].as_array().into_iter().flatten() {
+            if let Some(p) = r["participant"].as_str() {
+                m.insert(p.to_string(), r["label"].clone());
+            }
+        }
+    }
+    for p in s["participants"].as_array().into_iter().flatten() {
+        if let Some(id) = p["id"].as_str() {
+            m.insert(id.to_string(), p["label"].clone());
+        }
+    }
+    m
+}
+
+/// A judgement as lines: the judge and its stats, then each reply, best
+/// first, with its score and reason (★ the best).
+fn judgement_text(j: &Value, labels: &Map<String, Value>) -> String {
+    let judge = scalar(j.get("judge"));
+    if j["status"] != "done" {
+        return format!(
+            "── Judge · {judge}  failed\nerror: {}",
+            scalar(j.get("error"))
+        );
+    }
+    let mut lines = vec![format!("── Judge · {judge}  {}", stats_line(&j["stats"]))];
+    for pid in j["ranking"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        let star = if j["best"] == pid { "★" } else { " " };
+        let label = labels
+            .get(pid)
+            .map(|l| scalar(Some(l)))
+            .unwrap_or_else(|| pid.to_string());
+        let score = j["scores"][pid]
+            .as_u64()
+            .map(|n| format!("  {n}/10"))
+            .unwrap_or_default();
+        let why = j["reasons"][pid]
+            .as_str()
+            .map(|w| format!(" — {w}"))
+            .unwrap_or_default();
+        lines.push(format!("{star} {pid} {label}{score}{why}"));
+    }
+    lines.join("\n")
+}
+
+/// A synthesis as a heading and its text.
+fn synthesis_text(r: &Value) -> String {
+    let by = scalar(r.get("by"));
+    if r["status"] == "done" {
+        format!(
+            "── Synthesis · {by}  {}\n{}",
+            stats_line(&r["stats"]),
+            r["text"].as_str().unwrap_or("")
+        )
+    } else {
+        format!(
+            "── Synthesis · {by}  failed\nerror: {}",
+            scalar(r.get("error"))
+        )
+    }
+}
+
+/// `session judge` / `session synthesize`: run one on a turn and print it.
+async fn review(
+    io: &mut Io<'_>,
+    session: Option<String>,
+    turn: Option<usize>,
+    synthesize: bool,
+) -> u8 {
+    let id = match which(session) {
+        Ok(id) => id,
+        Err(e) => return io.fail(e),
+    };
+    let labels = sessions::get_session(&id)
+        .map(|s| labels_of(&s))
+        .unwrap_or_default();
+    let r = if synthesize {
+        sessions::synthesize_turn(&id, turn, |_| {}).await
+    } else {
+        sessions::judge_turn(&id, turn, |_| {}).await
+    };
+    match r {
+        Ok(v) => {
+            let human = if synthesize {
+                synthesis_text(&v)
+            } else {
+                judgement_text(&v, &labels)
+            };
+            let failed = v["status"] != "done";
+            let code = io.result(human, v);
+            if failed {
+                EXIT_FAILURE
+            } else {
+                code
+            }
+        }
+        Err(e) => io.fail(e),
+    }
 }
 
 /// `1.2 s to first token · 8.4 s · 640 tokens · 76 tok/s`.
@@ -240,9 +435,14 @@ async fn send(
     if text.trim().is_empty() {
         return io.fail("give a message to send (or --prompt NAME)");
     }
-    let single = sessions::get_session(&id)
-        .map(|s| s["participants"].as_array().map_or(0, Vec::len) == 1)
-        .unwrap_or(false);
+    let (single, labels) = sessions::get_session(&id)
+        .map(|s| {
+            (
+                s["participants"].as_array().map_or(0, Vec::len) == 1,
+                labels_of(&s),
+            )
+        })
+        .unwrap_or_default();
     let json_mode = io.json;
     let color = io.color;
     let result = {
@@ -253,6 +453,17 @@ async fn send(
                 return;
             }
             match ev {
+                SessionEvent::Judged { judgement, .. } => {
+                    let _ = writeln!(out, "{}\n", judgement_text(&judgement, &labels));
+                    let _ = out.flush();
+                }
+                SessionEvent::Synthesized { synthesis, .. } => {
+                    let _ = writeln!(out, "{}\n", synthesis_text(&synthesis));
+                    let _ = out.flush();
+                }
+                SessionEvent::Started { participant, .. }
+                | SessionEvent::Delta { participant, .. }
+                    if participant == "judge" || participant == "synthesis" => {}
                 SessionEvent::Started { label, .. } if single => {
                     let _ = writeln!(err, "{}", crate::output::dim(&format!("── {label}"), color));
                 }
@@ -356,6 +567,7 @@ fn show(io: &mut Io<'_>, id: Option<String>, turn: Option<usize>) -> u8 {
         Err(e) => return io.fail(e),
     };
     let turns = s["turns"].as_array().cloned().unwrap_or_default();
+    let labels = labels_of(&s);
     if let Some(n) = turn {
         if n == 0 || n > turns.len() {
             return io.fail(format_args!("this session has {} turns", turns.len()));
@@ -382,14 +594,35 @@ fn show(io: &mut Io<'_>, id: Option<String>, turn: Option<usize>) -> u8 {
         }
         let msg = lexi_core::message_ir::text_of(&lexi_core::message_from_dict(&t["message"]));
         lines.push(format!("\n━━ Turn {n} · you\n{msg}"));
-        let chosen = t["carried"]["participant"].as_str();
+        let carried = sessions::carried_reply(t);
+        let chosen = carried["participant"].as_str();
+        let why = match carried["why"].as_str() {
+            Some("judge") => "  (carried: the judge's pick)",
+            Some("chosen") => "  (carried)",
+            _ => "",
+        };
         for r in t["replies"].as_array().into_iter().flatten() {
             let mark = if chosen.is_some_and(|c| r["participant"] == c) {
+                why
+            } else {
+                ""
+            };
+            if r["dropped"] == true {
+                lines.push(format!("{}{mark}\n(not kept)", reply_head(r)));
+            } else {
+                lines.push(format!("{}{mark}\n{}", reply_head(r), reply_body(r)));
+            }
+        }
+        if t["judgement"].is_object() {
+            lines.push(judgement_text(&t["judgement"], &labels));
+        }
+        if t["synthesis"].is_object() {
+            let mark = if chosen == Some("synthesis") {
                 "  (carried)"
             } else {
                 ""
             };
-            lines.push(format!("{}{mark}\n{}", reply_head(r), reply_body(r)));
+            lines.push(format!("{}{mark}", synthesis_text(&t["synthesis"])));
         }
     }
     let data = match turn {
@@ -409,6 +642,7 @@ fn edit(
     remove: &[String],
     set: &[String],
     unset: &[String],
+    review: Map<String, Value>,
 ) -> u8 {
     let id = match which(id) {
         Ok(id) => id,
@@ -461,9 +695,12 @@ fn edit(
             Err(e) => return io.fail(e),
         }
     }
+    patch.extend(review);
     if patch.is_empty() {
-        return io
-            .fail("nothing to change: give --title, --system, --add, --remove, --set or --unset");
+        return io.fail(
+            "nothing to change: give --title, --system, --add, --remove, --set, --unset, \
+             --judge, --synthesizer, --auto-judge, --auto-synthesize or --keep",
+        );
     }
     match sessions::update_session(&id, &Value::Object(patch)) {
         Ok(s) => io.result(
