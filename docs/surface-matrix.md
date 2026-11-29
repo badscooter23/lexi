@@ -69,7 +69,7 @@ not enforced). The wheel's engine functions (`lexi.compose_request_body`, …) w
 | Compress a session (summarize its oldest turns; the summary is sent instead) | `compress_session` | `session compress` | `lexi.sessions.compress` | Chat |
 | Leave a session's oldest turns out of what's sent | `prune_session` | `session prune` | `lexi.sessions.prune` | Chat |
 | Start a new session from a summary of another | `new_session_from_summary` | `session new` (--from ID) | `lexi.sessions.new_from` | Chat |
-| How full the session store is (against `sessions_keep` / `sessions_max_size`) | `sessions_space` | `session list` | `lexi.sessions.space` | Chat |
+| Show or change the session limits (how many, how much space, when the tools show) | `sessions_space`, `set_session_limits` | `session limits`, `session list` | `lexi.sessions.limits` | Chat, Configure |
 | Delete chat sessions (several, or the unpinned ones older than a date) | `remove_session`, `remove_sessions` | `session rm` | `lexi.sessions.remove` | Chat |
 | List prompts | `load_prompts`, `prompt_summaries` | `prompts list` | `lexi.prompts.list`, `lexi.prompts.get` | Prompts |
 | Save / remove / activate prompts | `save_prompt`, `delete_prompt`, `set_active_prompt`, `update_prompt` | `prompts set`, `prompts rm`, `prompts activate` | `lexi.prompts.save`, `lexi.prompts.remove`, `lexi.prompts.activate` | Prompts |

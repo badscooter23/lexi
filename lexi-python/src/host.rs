@@ -968,7 +968,9 @@ fn _admin<'py>(py: Python<'py>, op: &str, args: &Bound<'py, PyAny>) -> PyResult<
             lexi_host::sessions::new_session(&Value::Object(a.map("spec"))).map_err(e)?
         }
         "sessions.list" => json!(lexi_host::sessions::list_sessions().map_err(e)?),
-        "sessions.space" => lexi_host::sessions::sessions_space().map_err(e)?,
+        "sessions.limits" => {
+            lexi_host::sessions::set_session_limits(&Value::Object(a.map("limits"))).map_err(e)?
+        }
         "sessions.get" => lexi_host::sessions::get_session(&session_id(&a)?).map_err(e)?,
         "sessions.update" => {
             lexi_host::sessions::update_session(&session_id(&a)?, &Value::Object(a.map("patch")))

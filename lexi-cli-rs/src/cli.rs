@@ -357,8 +357,27 @@ pub enum SessionCmd {
         #[arg(long, value_name = "recent|size", default_value = "recent")]
         sort: String,
     },
-    /// Pin a session: it's never removed to keep the last `sessions_keep`
-    /// (config.json, default 100) or by `session rm --older-than`.
+    /// Show or change the session limits: how many unpinned sessions to
+    /// keep and how much disk space all of them may use (starting a session
+    /// past either removes the oldest unpinned ones), and the share of each
+    /// at which the Chat tab offers its cleanup tools.
+    Limits {
+        /// How many unpinned sessions to keep (0 = all; default 100).
+        #[arg(long, value_name = "N")]
+        keep: Option<String>,
+        /// The disk space all sessions may use: 500MB, 2GB, … (0 = no
+        /// limit; default 1GB).
+        #[arg(long, value_name = "SIZE")]
+        max_size: Option<String>,
+        /// Percent of --keep at which the cleanup tools show (default 80).
+        #[arg(long, value_name = "PCT")]
+        keep_threshold: Option<String>,
+        /// Percent of --max-size at which the cleanup tools show (default 80).
+        #[arg(long, value_name = "PCT")]
+        size_threshold: Option<String>,
+    },
+    /// Pin a session: it's never removed to stay within the limits
+    /// (`session limits`) or by `session rm --older-than`.
     Pin {
         /// The session (default: the latest).
         id: Option<String>,

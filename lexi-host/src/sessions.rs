@@ -528,6 +528,41 @@ pub fn sessions_space() -> Result<Value, HostError> {
     Ok(space_of(&list_sessions()?))
 }
 
+/// The session limits' config.json keys, by the names `set_session_limits`
+/// takes.
+const LIMIT_KEYS: [(&str, &str); 4] = [
+    ("keep", "sessions_keep"),
+    ("max_size", "sessions_max_size"),
+    ("keep_threshold", "sessions_keep_threshold"),
+    ("size_threshold", "sessions_size_threshold"),
+];
+
+/// Change the session limits: `patch` is `{keep?, max_size?,
+/// keep_threshold?, size_threshold?}` (how many unpinned sessions to keep,
+/// 0 = all; all sessions' disk space, `2 GB` or bytes, 0 = no limit; the
+/// percent of each limit at which the session list offers its tools).
+/// Saved in config.json (`sessions_keep`, `sessions_max_size`,
+/// `sessions_keep_threshold`, `sessions_size_threshold`); nothing is
+/// removed until the next session starts. Returns [`sessions_space`].
+pub fn set_session_limits(patch: &Value) -> Result<Value, HostError> {
+    let o = patch
+        .as_object()
+        .ok_or_else(|| HostError::Invalid("the limits are an object".into()))?;
+    if let Some(k) = o.keys().find(|k| !LIMIT_KEYS.iter().any(|(n, _)| n == k)) {
+        return Err(HostError::Invalid(format!(
+            "no session limit {k:?} (keep, max_size, keep_threshold, size_threshold)"
+        )));
+    }
+    let updates: serde_json::Map<String, Value> = LIMIT_KEYS
+        .iter()
+        .filter_map(|(name, key)| o.get(*name).map(|v| (key.to_string(), v.clone())))
+        .collect();
+    if !updates.is_empty() {
+        config::set_config(&updates)?;
+    }
+    sessions_space()
+}
+
 /// Remove the least recently used unpinned sessions past `sessions_keep`,
 /// then more while all of them together are over `sessions_max_size`,
 /// never `except` (the one just started). Returns the ids removed. A

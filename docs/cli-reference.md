@@ -366,9 +366,22 @@ lexi session list [OPTIONS]
 
 - `--sort` — The order: recent (the most recently used first) or size (the largest first)
 
+#### `session limits`
+
+Show or change the session limits: how many unpinned sessions to keep and how much disk space all of them may use (starting a session past either removes the oldest unpinned ones), and the share of each at which the Chat tab offers its cleanup tools
+
+```
+lexi session limits [OPTIONS]
+```
+
+- `--keep` — How many unpinned sessions to keep (0 = all; default 100)
+- `--max-size` — The disk space all sessions may use: 500MB, 2GB, … (0 = no limit; default 1GB)
+- `--keep-threshold` — Percent of --keep at which the cleanup tools show (default 80)
+- `--size-threshold` — Percent of --max-size at which the cleanup tools show (default 80)
+
 #### `session pin`
 
-Pin a session: it's never removed to keep the last `sessions_keep` (config.json, default 100) or by `session rm --older-than`
+Pin a session: it's never removed to stay within the limits (`session limits`) or by `session rm --older-than`
 
 ```
 lexi session pin [ID]

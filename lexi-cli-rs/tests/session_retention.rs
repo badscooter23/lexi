@@ -233,3 +233,55 @@ fn the_space_limit_and_the_thresholds() {
     assert!(out.contains("2 sessions, no limit"), "{out}");
     assert!(!out.contains("Near"), "{out}");
 }
+
+#[test]
+fn session_limits_shows_and_changes_the_limits() {
+    let home = seeded_home();
+    let h = home.path();
+    new_session(h, "one");
+    let sp = ok(h, &["session", "limits"]);
+    assert_eq!(sp["keep"], 100);
+    assert_eq!(sp["max_size"], 1_000_000_000u64);
+    assert_eq!(sp["keep_threshold"], 80);
+    assert_eq!(sp["unpinned"], 1);
+    let out = stdout(&lexi_out(h, &["session", "limits"]));
+    assert!(
+        out.contains("Session limits") && out.contains("1.0 GB") && out.contains("80%"),
+        "{out}"
+    );
+
+    let sp = ok(
+        h,
+        &[
+            "session",
+            "limits",
+            "--keep",
+            "2",
+            "--max-size",
+            "2GB",
+            "--keep-threshold",
+            "50",
+        ],
+    );
+    assert_eq!(sp["keep"], 2);
+    assert_eq!(sp["max_size"], 2_000_000_000u64);
+    assert_eq!(sp["near_keep"], true);
+    // Saved in config.json, where `config` sees them too.
+    let cfg = ok(h, &["config", "list"]);
+    assert_eq!(cfg["sessions_keep"], 2);
+    assert_eq!(cfg["sessions_max_size"], "2GB");
+    assert!(stdout(&lexi_out(h, &["session", "list"])).contains("1 of 2 sessions"));
+
+    // A bad value changes nothing.
+    let o = lexi_out(
+        h,
+        &["session", "limits", "--keep", "5", "--size-threshold", "0"],
+    );
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("sessions_size_threshold"),
+        "{}",
+        stderr(&o)
+    );
+    assert_eq!(ok(h, &["session", "limits"])["keep"], 2);
+}

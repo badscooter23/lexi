@@ -52,6 +52,12 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
             text,
         } => send(io, session, prompt, &text).await,
         SessionCmd::List { sort } => list(io, &sort),
+        SessionCmd::Limits {
+            keep,
+            max_size,
+            keep_threshold,
+            size_threshold,
+        } => limits(io, keep, max_size, keep_threshold, size_threshold),
         SessionCmd::Pin { id } => pin(io, id, true),
         SessionCmd::Unpin { id } => pin(io, id, false),
         SessionCmd::Show { id, turn } => show(io, id, turn),
@@ -879,7 +885,7 @@ fn space_line(sp: &Value) -> String {
     let mut line = format!("{count} · {size}.");
     if sp["near"] == true {
         line.push_str(&format!(
-            " Near the limit{}: starting a session removes the oldest unpinned ones. Pin the ones to keep, or see `lexi session rm --older-than 30d --dry-run`.",
+            " Near the limit{}: starting a session removes the oldest unpinned ones. Pin the ones to keep, see `lexi session rm --older-than 30d --dry-run`, or change the limits with `lexi session limits`.",
             match (sp["near_keep"] == true, sp["near_size"] == true) {
                 (true, true) => " (sessions and space)",
                 (true, false) => " (sessions)",
@@ -888,6 +894,67 @@ fn space_line(sp: &Value) -> String {
         ));
     }
     line
+}
+
+fn limits(
+    io: &mut Io<'_>,
+    keep: Option<String>,
+    max_size: Option<String>,
+    keep_threshold: Option<String>,
+    size_threshold: Option<String>,
+) -> u8 {
+    let mut patch = Map::new();
+    for (k, v) in [
+        ("keep", keep),
+        ("max_size", max_size),
+        ("keep_threshold", keep_threshold),
+        ("size_threshold", size_threshold),
+    ] {
+        if let Some(v) = v {
+            patch.insert(k.into(), Value::from(v));
+        }
+    }
+    let changed = !patch.is_empty();
+    let sp = match sessions::set_session_limits(&Value::Object(patch)) {
+        Ok(sp) => sp,
+        Err(e) => return io.fail(e),
+    };
+    let n = |k: &str| sp[k].as_u64().unwrap_or(0);
+    let limit = |v: u64, text: String| if v == 0 { "no limit".to_string() } else { text };
+    let rows = vec![
+        vec![
+            "Sessions (unpinned)".to_string(),
+            n("unpinned").to_string(),
+            limit(n("keep"), n("keep").to_string()),
+            format!("{}%", n("keep_threshold")),
+            if sp["near_keep"] == true { "near" } else { "" }.to_string(),
+        ],
+        vec![
+            "Disk space (all)".to_string(),
+            size_text(n("size")),
+            limit(n("max_size"), size_text(n("max_size"))),
+            format!("{}%", n("size_threshold")),
+            if sp["near_size"] == true { "near" } else { "" }.to_string(),
+        ],
+    ];
+    let mut human = table(
+        "Session limits",
+        &["", "Now", "Limit", "Tools at", ""],
+        rows,
+    );
+    if n("pinned") > 0 {
+        human.push_str(&format!(
+            "\n{} pinned session{} (never removed; counted in the space).",
+            n("pinned"),
+            if n("pinned") == 1 { "" } else { "s" }
+        ));
+    }
+    if changed {
+        human.push_str(
+            "\nSaved. Starting a session removes the oldest unpinned sessions past a limit.",
+        );
+    }
+    io.result(human, sp)
 }
 
 /// Say which old sessions starting `s` removed (`removed_sessions`).
@@ -910,7 +977,7 @@ fn removed_note(io: &mut Io<'_>, s: &Value) {
         })
         .unwrap_or_default();
     io.warn(format_args!(
-        "removed {n} old session{} to stay within {limits} ({}); pin a session to keep it, or change `sessions_keep` / `sessions_max_size` with `lexi config set`",
+        "removed {n} old session{} to stay within {limits} ({}); pin a session to keep it, or change the limits with `lexi session limits`",
         if n == 1 { "" } else { "s" },
         ids.iter().map(|v| scalar(Some(v))).collect::<Vec<_>>().join(", ")
     ));

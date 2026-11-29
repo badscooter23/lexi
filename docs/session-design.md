@@ -301,7 +301,10 @@ ones that are kept, by `updated`, and the one just started is never
 removed. A second limit, `sessions_max_size` (default 1 GB; `500 MB`,
 `2GB` or bytes; powers of 1000), covers all sessions' space: past it,
 the oldest unpinned ones are removed until they fit (pinned ones count
-toward the space but are never removed). `sessions_space()` says how full
+toward the space but are never removed). `set_session_limits({keep?, max_size?, keep_threshold?,
+size_threshold?})` saves them (config.json; CLI `session limits`, Python
+`lexi.sessions.limits()`, the Configure tab's **Chat sessions**, the
+status line's dialog) and, like `sessions_space()`, says how full
 the store is (`{count, pinned, unpinned, size, keep, max_size,
 keep_threshold, size_threshold, near_keep, near_size, near}`); `near_*` is
 at or past `sessions_keep_threshold` / `sessions_size_threshold` (a percent
@@ -322,7 +325,9 @@ near. Desktop: each row's size, a pin button and a pin mark; under the
 list's divider, one status line (sessions and space against the limits,
 the near one in the warning colour; a click opens **Session limits**: the
 two limits and their thresholds, and deleting the unpinned sessions not
-used for some days, previewed with a dry run). Only when either is near
+used for some days, previewed with a dry run). The list, and so the line,
+is reloaded on opening the Chat tab and when the window comes back into
+focus, so limits changed elsewhere show. Only when either is near
 do the tools show below it: **Recent/Largest**, **Select** (tick rows,
 **Delete N**) and **Clean up…**.
 

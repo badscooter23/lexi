@@ -168,9 +168,14 @@ def test_a_session_sends_each_turn_and_keeps_the_thread(mock):
     listed = {x["id"]: x for x in lexi.sessions.list()}
     assert listed[s["id"]]["pinned"] is True and listed[s["id"]]["size"] > 0
     assert lexi.sessions.list()[0]["id"] == n["id"]  # pinning didn't move it up
-    sp = lexi.sessions.space()
+    sp = lexi.sessions.limits()
     assert sp["count"] == 2 and sp["pinned"] == 1 and sp["unpinned"] == 1
     assert sp["keep"] == 100 and sp["max_size"] == 1_000_000_000 and sp["near"] is False
+    sp = lexi.sessions.limits(keep=2, max_size="2 GB", keep_threshold=50)
+    assert sp["keep"] == 2 and sp["max_size"] == 2_000_000_000 and sp["near_keep"] is True
+    with pytest.raises(lexi.LexiError, match="sessions_size_threshold"):
+        lexi.sessions.limits(size_threshold=0)
+    lexi.sessions.limits(keep=100, max_size="1 GB", keep_threshold=80)
     r = lexi.sessions.remove(older_than="2000-01-01", dry_run=True)
     assert r["removed"] == [] and r["dry_run"] is True
     with pytest.raises(ValueError):

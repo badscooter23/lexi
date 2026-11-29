@@ -1081,6 +1081,7 @@ fn session_op(path: &str, body: Value) -> Result<Value, String> {
             let turns = body.get("turns").and_then(Value::as_u64).unwrap_or(0) as usize;
             sessions::prune_session(&id()?, turns)
         }
+        "limits" => sessions::set_session_limits(&body),
         "file" => return session_file(&id()?, &body),
         other => return Err(format!("unknown sessions operation {other:?}")),
     };
@@ -1957,6 +1958,20 @@ pub(crate) mod tests {
         assert_eq!(r["removed"], d["id"]);
         let list = super::handle("GET", "/api/sessions", None).await.unwrap();
         assert!(list["sessions"].as_array().unwrap().is_empty());
+        // The limits: shown with `{}`, changed with values.
+        let sp = post("/api/sessions/limits", json!({})).await.unwrap();
+        assert_eq!(sp["keep"], 2);
+        let sp = post(
+            "/api/sessions/limits",
+            json!({ "keep": 10, "max_size": "500 MB" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sp["keep"], 10);
+        assert_eq!(sp["max_size"], 500_000_000u64);
+        assert!(post("/api/sessions/limits", json!({ "nope": 1 }))
+            .await
+            .is_err());
     }
 
     #[tokio::test]

@@ -76,21 +76,30 @@ def list() -> List[Dict[str, Any]]:
     return call("sessions.list")
 
 
-def space() -> Dict[str, Any]:
-    """How full the session store is: ``{count, pinned, unpinned, size, keep,
-    max_size, keep_threshold, size_threshold, near_keep, near_size, near}``.
-    ``keep`` (``sessions_keep``, default 100) limits the unpinned sessions
-    and ``max_size`` (``sessions_max_size``, default 1 GB, in bytes) all of
-    them; starting a session past either removes the least recently used
-    unpinned ones. ``near`` is past a threshold (``sessions_keep_threshold``
-    / ``sessions_size_threshold``, a percent of the limit, default 80)."""
-    return call("sessions.space")
+def limits(
+    *,
+    keep: Optional[int] = None,
+    max_size: Union[int, str, None] = None,
+    keep_threshold: Optional[int] = None,
+    size_threshold: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Show or change the session limits. ``keep``: how many unpinned
+    sessions to keep (0 = all; default 100); ``max_size``: the disk space all
+    sessions may use (``"2 GB"`` or bytes; 0 = no limit; default 1 GB);
+    starting a session past either removes the least recently used unpinned
+    ones. ``keep_threshold`` / ``size_threshold``: the percent of each limit
+    at which the Chat tab offers its cleanup tools (default 80). Returns how
+    full the store is: ``{count, pinned, unpinned, size, keep, max_size,
+    keep_threshold, size_threshold, near_keep, near_size, near}`` (sizes in
+    bytes)."""
+    given = {"keep": keep, "max_size": max_size, "keep_threshold": keep_threshold, "size_threshold": size_threshold}
+    return call("sessions.limits", limits={k: v for k, v in given.items() if v is not None})
 
 
 def pin(id: Optional[str] = None, pinned: bool = True) -> Dict[str, Any]:
     """Pin session ``id`` (default: the latest), or unpin it with
     ``pinned=False``. A pinned session is never removed to stay within the
-    limits (see ``space()``) or by ``remove(older_than=)``.
+    limits (see ``limits()``) or by ``remove(older_than=)``.
     Pinning doesn't move it up the list. Returns the session."""
     return call("sessions.update", id=id, patch={"pinned": bool(pinned)})
 
