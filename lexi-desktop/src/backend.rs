@@ -31,7 +31,9 @@ pub async fn handle(method: &str, path: &str, body: Option<Value>) -> Result<Val
         ("GET", "/api/sessions") => lexi_host::sessions::list_sessions()
             .map(|s| json!({ "sessions": s }))
             .map_err(|e| e.to_string()),
-        ("POST", p) if p.starts_with("/api/sessions/") => session_op(p, body.unwrap_or(Value::Null)),
+        ("POST", p) if p.starts_with("/api/sessions/") => {
+            session_op(p, body.unwrap_or(Value::Null))
+        }
         ("GET", "/api/options") => lexi_host::options::list_options(None)
             .map(|o| json!({ "options": o }))
             .map_err(|e| e.to_string()),
@@ -1048,7 +1050,11 @@ fn session_op(path: &str, body: Value) -> Result<Value, String> {
         }
         "carry" => {
             let turn = body.get("turn").and_then(Value::as_u64).unwrap_or(0) as usize;
-            sessions::choose_reply(&id()?, turn, body.get("participant").and_then(Value::as_str))
+            sessions::choose_reply(
+                &id()?,
+                turn,
+                body.get("participant").and_then(Value::as_str),
+            )
         }
         other => return Err(format!("unknown sessions operation {other:?}")),
     };
