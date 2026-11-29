@@ -1,13 +1,15 @@
 # Chat Sessions, Judging and Synthesis — Design
 
-**Status:** proposed · 2026-11-28
+**Status:** accepted · 2026-11-28 · decisions settled (§13); not implemented
 **Scope:** multi-turn, multi-model chat sessions: the session record, what
 each model sees, judging and synthesizing replies, per-reply stats and a
 scoreboard — in the runtime (`lexi-host`), the CLI, the Python library and
 the desktop app.
-**Changes:** the desktop Chat tab (one prompt at a time) becomes a session
-view. Prompts stay as named text (and later attachments) without parameters;
-per-model settings move to the session's participants (§11).
+**Changes:** the desktop's **Chat** tab becomes the session chat, multimodal
+(text and image replies). Today's Chat tab — one prompt, text answers side by
+side — is renamed **Text**, beside **Images** (one prompt, images). Prompts
+stay as named text (and later attachments) without parameters; per-model
+settings move to the session's participants (§11).
 
 ## 1. Goal
 
@@ -22,13 +24,15 @@ chat client that does that over a **conversation**:
 - a session is kept: you can start new ones, see the list of old ones, and go
   back to any of them and carry on;
 - over time, a **scoreboard** shows which models do best for you, how fast and
-  how often they fail.
+  how often they fail;
+- it's **multimodal**: a reply can be text, images or both, and a message can
+  carry images (and later other files).
 
 A session's transcript just accumulates and scrolls.
 
 **Non-goals (for now):** tool use inside sessions; sharing sessions between
 machines; pricing data (cost is shown only where Lexi knows the price);
-provider-side conversation state (§3.3).
+provider-side conversation state (§3.5).
 
 ## 2. Concepts
 
@@ -63,29 +67,75 @@ The carried reply of a turn is, in order:
 The other replies are kept, shown, and can be picked later (which changes
 what later turns see from then on; earlier turns aren't re-run).
 
-### 3.2 The system prompt
+### 3.2 Keeping replies
+
+A session keeps **every reply** by default. Its **Keep** setting can instead
+keep **only the carried reply** once a turn has one from the judge or the
+synthesis: the other replies' text and files are dropped (saving room), but
+their stats stay, so the scoreboard still counts them, and the turn says how
+many were dropped. A turn nobody chose an answer for keeps all its replies.
+Switching Keep back to all applies to turns from then on.
+
+### 3.3 Image replies
+
+A participant can be a model that makes images — an image model (through its
+provider's image API) or a chat model that makes images as well as text. A
+reply is text, images or both; images are saved in the session's folder and
+shown in the reply.
+
+- An image API takes no conversation: it gets the turn's message (and the
+  system prompt where it has one), not the thread.
+- When an image reply is the carried reply, later turns send it to each model
+  as an image part if the model takes images (`in:image`), else as a short
+  text note (`[image: <the model's revised prompt, or "an image">]`).
+- Judging or synthesizing a turn with image replies needs a judge that takes
+  images; Lexi says so when the chosen one doesn't (`in:image`).
+
+### 3.4 The system prompt
 
 A session has one optional system prompt (instructions), sent to every
 participant in its API's own form (`system`, `instructions`, a first system
 message). This is structural, like the user's text: the message format
 carries it and each API definition says how to send it (§9).
 
-### 3.3 Lexi keeps the thread
+### 3.5 Lexi keeps the thread
 
 Lexi sends the whole thread with each turn, rather than relying on a
 provider's own conversation features (OpenAI's `previous_response_id`,
 Anthropic's message threads): that works the same on every API and keeps
 the session readable and portable. Long threads cost more input tokens;
-prompt caching (where the API has it) offsets much of that, and a session can
-be trimmed or summarized later (§13).
+prompt caching (where the API has it) offsets much of that.
+
+### 3.6 Nearing a model's limit
+
+Lexi never trims a thread on its own. Before each turn it estimates what each
+participant would be sent (the last reply's reported input tokens, plus the
+new message) against that model's context window (from its catalog entry or
+configured model, when known). When the thread passes 80% of the smallest
+window among the participants, the session shows a notice —
+"This session is near claude-x's limit: about 165k of 200k tokens" — with
+choices:
+
+- **Compress:** a model (the synthesizer's, by default) summarizes the oldest
+  turns into one summary turn; the summary is what's sent from then on, and
+  the original turns stay in the transcript, marked "summarized".
+- **Prune:** leave out the oldest turns from what's sent (pick how many); they
+  stay in the transcript, marked "not sent".
+- **New session from a summary:** start a fresh session whose first turn is a
+  summary of this one.
+- **Continue anyway:** send as it is (the provider may refuse it; its error is
+  shown on that reply).
+
+A participant whose limit Lexi doesn't know isn't counted, and the notice
+says which ones those are.
 
 ## 4. Judging
 
 - **When:** a session setting **Auto-judge** (after every turn, once all
   replies are in), and a **Judge** button on any turn. Judging a turn again
   replaces its judgement.
-- **Who:** the session's judge model — any provider and model you have,
-  chosen per session (default: the last one you used). It can be one of the
+- **Who:** the session's judge — any provider, key and model you have, picked
+  in the session (default: the last one you picked). It can be one of the
   participants; the judge doesn't see which model wrote which reply (below),
   but a model may still recognise its own style.
 - **What it sees:** the system prompt, the thread up to this turn (with the
@@ -109,7 +159,8 @@ the criteria can change without code.
 
 - **When:** **Auto-synthesize** (after every turn; after judging, when that's
   on too), and a **Synthesize** button on any turn.
-- **Who:** the session's synthesizer model (default: the judge's).
+- **Who:** the session's synthesizer, picked like the judge (default: the
+  judge).
 - **What it sees:** the same as the judge (blind labels), plus the judgement
   when there is one, asked to write the single best answer to your message —
   keeping what's right in each reply, dropping what's wrong, and saying where
@@ -157,9 +208,15 @@ judges they came from.
   judgements and syntheses, the participants and their settings, and the
   exact request body sent for each reply (for provenance and debugging).
   **API keys are never stored** — only the key's name (`openai#work`).
-- Sessions are on by default — they are the chat — and can be deleted one by
-  one or all at once; `sessions_keep_days` in `config.json` can expire old
-  ones (default: keep).
+- **Retention:** the last **N** sessions are kept (`sessions_keep` in
+  `config.json`, default 100; 0 keeps all). Starting a session past N removes
+  the oldest, never one you've pinned and never the open one.
+- **Space:** the index records each session's size on disk (its JSON and
+  files). The session list shows each size and the total, and can sort by
+  size.
+- **Deleting:** one at a time, or several: tick sessions in the list and
+  delete them, or delete those older than a date; pinned ones are skipped
+  unless ticked.
 
 ## 8. Participants and settings
 
@@ -196,24 +253,30 @@ parts. That's v0.3 of the format:
 
 ### 10.1 Desktop
 
-The Chat tab becomes **Sessions**:
+The **Chat** tab is the session chat. (Today's Chat tab — one prompt, text
+answers side by side — is renamed **Text**; **Images** stays as it is.)
 
-- **Left: the session list** — newest first, with title, date and turn count,
-  a filter, and icon buttons to rename and delete; **+ New Session** at the
-  top. Clicking a session opens it. A draggable divider (`makeSplit`) shares
+- **Left: the session list** — newest first, with title, date, turn count and
+  size, a filter, and icon buttons to pin, rename and delete; tick boxes to
+  delete several; the total space used; **+ New Session** at the top. Clicking a session opens it. A draggable divider (`makeSplit`) shares
   the room, as on the Prompts tab.
 - **Right: the transcript**, which scrolls and grows:
   - your message (with its attachments);
-  - the replies side by side (one column each, or tabs when the window is
-    narrow), each with its model, a stats line (`1.2 s to first token · 8.4 s
-    · 640 tokens · 76 tok/s`), its status, and **Continue with this**;
+  - the replies in **tabbed panels**, one tab per participant (and one for
+    the synthesis), the judge's winner marked ★; each panel shows the reply
+    (text and images), a stats line (`1.2 s to first token · 8.4 s · 640
+    tokens · 76 tok/s`), its status, and **Continue with this**. The carried
+    reply's tab is the one shown;
   - the judgement (★ best, ranking, reasons) and the synthesis, when there are
     any, with **Judge** and **Synthesize** buttons on every turn.
 - **Bottom: the composer** — the text box, attach (later), the participant
   chips (today's picks, each with its settings behind a click), the
   **Auto-judge** and **Auto-synthesize** switches with the judge and
-  synthesizer models, and Send. Replies stream in as they arrive; judging and
+  synthesizer pickers, the **Keep** setting (all replies, or only the
+  carried one), and Send. Replies stream in as they arrive; judging and
   synthesis start when the last reply is in.
+- **The limit notice** (§3.6) appears above the composer when a thread nears a
+  model's limit.
 - **Scoreboard** — a panel or tab: the table of §6.1, sortable.
 
 ### 10.2 CLI
@@ -222,7 +285,9 @@ The Chat tab becomes **Sessions**:
 lexi session new [--title T] [--with PROVIDER[#KEY][:MODEL]]… [--judge P[:M]]
                  [--auto-judge] [--auto-synthesize] [--system TEXT]
 lexi session send [ID] TEXT…            # a turn (default: the latest session)
-lexi session list | show ID | rename ID TITLE | rm ID
+lexi session list [--size] | show ID | rename ID TITLE | pin|unpin ID
+lexi session rm ID… | rm --older-than DATE
+lexi session compress [ID] [--turns N] | prune [ID] --turns N
 lexi session judge [ID] [--turn N]      # judge a turn (default: the last)
 lexi session synthesize [ID] [--turn N]
 lexi session continue [ID] --turn N --with LABEL   # choose the carried reply
@@ -260,23 +325,35 @@ by the same `lexi-host` code.
 3. **The desktop Sessions tab:** the list, the transcript, the composer.
 4. **Judging and synthesis:** the templates, blind labels, structured output,
    the switches and buttons.
-5. **The scoreboard.**
-6. **Attachments in turns** (with prompt-design step 2).
+5. **Image replies** (§3.3), and the near-the-limit notice with compress and
+   prune (§3.6).
+6. **Retention and space** (§7): keep N, pin, delete several, sizes.
+7. **The scoreboard.**
+8. **Attachments in turns** (with prompt-design step 2).
+9. **Rename the old Chat tab to Text** (at step 3, when the new Chat tab
+   lands).
 
-## 13. Open questions
+## 13. Decisions
 
-1. **The carried reply** (§3.1): is "your choice, else synthesis, else the
-   judge's pick, else each model's own" right?
-2. **Judge and synthesizer defaults:** one model for both, chosen per session
-   (default: the last one used)?
-3. **Replies side by side** (columns) or **one at a time** (tabs) by default?
-4. **Long threads:** trim the oldest turns, or summarize them, when a thread
-   nears a model's context limit — or just report the provider's error at
-   first?
-5. **Retention:** keep sessions until deleted (with an optional
-   `sessions_keep_days`)?
-6. **The Chat tab:** replace it with Sessions, or keep it beside Sessions for
-   one-off prompts?
+Settled 2026-11-28:
+
+1. **One shared thread** (§3.1), with the carried reply: your choice, else the
+   synthesis, else the judge's pick, else each model's own.
+2. **Every reply is kept by default;** a session can keep only the carried
+   reply once the judge or the synthesis gives one (§3.2), keeping the
+   dropped replies' stats.
+3. **You pick the judge** (any provider, key and model) per session; the
+   synthesizer is picked the same way and defaults to the judge (§4, §5).
+4. **Replies in tabbed panels**, one tab per participant plus the synthesis
+   (§10.1).
+5. **Near a model's limit, you're told and choose:** compress, prune, start a
+   new session from a summary, or continue (§3.6). Lexi never trims on its own.
+6. **Keep the last N sessions** (configurable), delete them selectively, and
+   show the space they use (§7).
+7. **The session chat replaces the Chat tab;** today's Chat tab becomes
+   **Text** (one prompt → text), beside **Images** (one prompt → images).
+8. **Sessions are multimodal:** text and image replies, and images in
+   messages (§3.3).
 
 ## 14. Rejected alternatives
 
