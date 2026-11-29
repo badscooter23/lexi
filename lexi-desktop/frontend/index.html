@@ -418,7 +418,7 @@
     .icon-btn.session-act.on { color: var(--accent); }
     .session-cleanup p { margin: 0 0 8px; }
     .session-cleanup .row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
-    .session-cleanup .row input { width: 80px; margin: 0; }
+    .session-cleanup .row input { width: 80px; margin: 0; padding: 6px 10px; text-align: right; }
     .session-cleanup .row label { min-width: 150px; margin: 0; }
     .session-cleanup hr { border: 0; border-top: 1px solid var(--border); margin: 12px 0; }
     .prompt-list-head {
@@ -1174,6 +1174,13 @@
       font-weight: 600;
       font-size: 0.9rem;
     }
+    /* A compact settings form: a label, a small box and its unit per row. */
+    .config-grid { display: grid; grid-template-columns: max-content max-content; align-items: center; gap: 10px 14px; }
+    .config-grid > label { margin: 0; font-weight: 600; }
+    .config-grid .field { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--muted); }
+    .config-grid input[type="text"] { width: 90px; padding: 6px 10px; font-size: 0.95rem; text-align: right; margin: 0; }
+    .config-grid .config-actions { grid-column: 1 / -1; margin-top: 4px; align-items: center; }
+    .config-grid .config-actions .panel-hint { margin: 0; }
     .config-form label {
       margin-top: 14px;
     }
@@ -2793,9 +2800,9 @@
       <div class="subtab-panel" id="subtab-requests">
         <section class="panel">
           <h2>Requests</h2>
-          <div class="config-form">
-            <label for="cfgRequestTimeout">Time limit (seconds)</label>
-            <input id="cfgRequestTimeout" type="number" min="0" step="1" placeholder="300" data-tip="How long Lexi waits for a provider before giving up; 0 means no limit">
+          <div class="config-grid">
+            <label for="cfgRequestTimeout">Time limit</label>
+            <span class="field"><input id="cfgRequestTimeout" type="text" inputmode="numeric" spellcheck="false" placeholder="300" data-tip="How long Lexi waits for a provider before giving up; 0 means no limit"> seconds</span>
             <div class="config-actions">
               <button class="btn btn-primary" id="cfgTimeoutSaveBtn" data-cmd="config-timeout" type="button" data-tip="Save the time limit">Save</button>
             </div>
@@ -2806,20 +2813,19 @@
       <div class="subtab-panel" id="subtab-sessions">
         <section class="panel">
           <h2>Chat sessions</h2>
-          <div class="config-form">
-            <label for="cfgSessKeep">Keep the last (unpinned sessions)</label>
-            <input id="cfgSessKeep" type="number" min="0" step="1" placeholder="100" data-tip="How many unpinned sessions to keep; starting one past this removes the oldest. 0 keeps them all">
-            <label for="cfgSessMax">Disk space for all sessions</label>
-            <input id="cfgSessMax" type="text" spellcheck="false" placeholder="1 GB" data-tip="How much disk space all sessions may use, like 500 MB or 2 GB; starting one past this removes the oldest unpinned ones. 0 is no limit">
-            <label for="cfgSessKeepAt">Show the cleanup tools at (% of the sessions)</label>
-            <input id="cfgSessKeepAt" type="number" min="1" max="100" step="1" placeholder="80" data-tip="The Chat tab shows its cleanup tools once the unpinned sessions reach this percent of the limit">
-            <label for="cfgSessSizeAt">Show the cleanup tools at (% of the space)</label>
-            <input id="cfgSessSizeAt" type="number" min="1" max="100" step="1" placeholder="80" data-tip="The Chat tab shows its cleanup tools once the sessions' disk space reaches this percent of the limit">
+          <div class="config-grid">
+            <label for="cfgSessKeep">Keep the last</label>
+            <span class="field"><input id="cfgSessKeep" type="text" inputmode="numeric" spellcheck="false" placeholder="100" data-tip="How many unpinned sessions to keep; starting one past this removes the oldest. 0 keeps them all"> unpinned sessions</span>
+            <label for="cfgSessMax">Disk space limit</label>
+            <span class="field"><input id="cfgSessMax" type="text" spellcheck="false" placeholder="1 GB" data-tip="How much disk space all sessions may use, like 500 MB or 2 GB; starting one past this removes the oldest unpinned ones. 0 is no limit"> for all sessions (500 MB, 2 GB; 0 = none)</span>
+            <label for="cfgSessKeepAt">Show the cleanup tools at</label>
+            <span class="field"><input id="cfgSessKeepAt" type="text" inputmode="numeric" spellcheck="false" placeholder="80" data-tip="The Chat tab shows its cleanup tools once the unpinned sessions reach this percent of the limit">% of the sessions, or
+              <input id="cfgSessSizeAt" type="text" inputmode="numeric" spellcheck="false" placeholder="80" aria-label="Show the cleanup tools at this percent of the space" data-tip="The Chat tab shows its cleanup tools once the sessions' disk space reaches this percent of the limit">% of the space</span>
             <div class="config-actions">
               <button class="btn btn-primary" id="cfgSessSaveBtn" data-cmd="config-sessions" type="button" data-tip="Save the session limits">Save</button>
+              <p class="panel-hint" id="cfgSessNow"></p>
             </div>
           </div>
-          <p class="panel-hint" id="cfgSessNow"></p>
           <p class="panel-hint">Starting a session removes the least recently used unpinned sessions past either limit; pinned sessions are never removed, and don't count toward the number (their space does). Under the Chat tab's session list, a line shows how close you are; at the thresholds it offers tools to sort by size, delete several and clean up. The command line and Python use the same settings: <code>lexi session limits --keep 50 --max-size 2GB</code>, <code>lexi.sessions.limits(keep=50)</code>.</p>
         </section>
       </div>
@@ -7000,13 +7006,13 @@
       body.className = 'session-cleanup';
       body.innerHTML = `
         <p>Starting a session removes the oldest unpinned sessions past these limits. Pinned sessions are never removed, and don't count toward the number. 0 is no limit.</p>
-        <div class="row"><label for="scKeep">Keep the last</label><input id="scKeep" type="number" min="0" step="1" value="${esc(String(sp.keep ?? 100))}"><span>unpinned sessions</span></div>
+        <div class="row"><label for="scKeep">Keep the last</label><input id="scKeep" type="text" inputmode="numeric" spellcheck="false" value="${esc(String(sp.keep ?? 100))}"><span>unpinned sessions</span></div>
         <div class="row"><label for="scMax">Use at most</label><input id="scMax" type="text" spellcheck="false" value="${esc(sp.max_size ? sizeText(sp.max_size) : '0')}"><span>of disk space (500 MB, 2 GB)</span></div>
-        <div class="row"><label for="scKeepAt">Show the tools at</label><input id="scKeepAt" type="number" min="1" max="100" step="1" value="${esc(String(sp.keep_threshold ?? 80))}"><span>% of the sessions,</span>
-          <input id="scSizeAt" type="number" min="1" max="100" step="1" value="${esc(String(sp.size_threshold ?? 80))}" aria-label="Show the tools at this percent of the space"><span>% of the space</span></div>
+        <div class="row"><label for="scKeepAt">Show the tools at</label><input id="scKeepAt" type="text" inputmode="numeric" spellcheck="false" value="${esc(String(sp.keep_threshold ?? 80))}"><span>% of the sessions,</span>
+          <input id="scSizeAt" type="text" inputmode="numeric" spellcheck="false" value="${esc(String(sp.size_threshold ?? 80))}" aria-label="Show the tools at this percent of the space"><span>% of the space</span></div>
         <hr>
         <p>Delete the unpinned sessions you haven't used for</p>
-        <div class="row"><input id="scDays" type="number" min="0" step="1" value="30"><span>days</span>
+        <div class="row"><input id="scDays" type="text" inputmode="numeric" spellcheck="false" value="30"><span>days</span>
           <button type="button" class="btn btn-danger" id="scDelete" data-cmd="session-cleanup" data-tip="Delete those sessions (pinned ones are kept)" disabled>Delete</button></div>
         <p class="muted" id="scPreview">…</p>`;
       const daysEl = body.querySelector('#scDays');
