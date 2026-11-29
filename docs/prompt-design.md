@@ -1,6 +1,6 @@
 # Prompts: Inputs and Options — Design
 
-**Status:** proposed · 2026-11-28
+**Status:** accepted · 2026-11-28 · decisions settled (§12); not implemented
 **Scope:** what a saved prompt can hold (text, images, documents, audio,
 video, other files) and how a prompt's options reach each API: the engine
 (`lexi-core`), the runtime (`lexi-host`), the CLI, the Python library and the
@@ -63,8 +63,7 @@ five problems:
   the one used.
 - Adding a modality, an option or an API means editing YAML, with no
   format change and, usually, no code.
-- Existing prompts keep working, and nothing changes behaviour without a
-  notice.
+- Existing prompts keep working: their text is kept (§9).
 
 **Non-goals:** turning one modality into another (transcribing audio so a
 text-only model can take it, rendering a PDF's pages as images). Lexi refuses
@@ -108,7 +107,7 @@ Every field except `messages` is optional:
 | `options` | Common options (§5.1). |
 | `by_api` | API-specific body fields, keyed by API name: `{api: {path: value}}`, the same paths as `--set` (§5.4). |
 | `variables` | `{{name}}` placeholders in text parts, each with an optional `default` and `description` (§7). |
-| `tools` | Tool presets, as `--tool` (applied where the API has them; elsewhere a note). |
+| `tools` | Tool presets, as `--tool` (applied where the API has them; elsewhere ignored). |
 
 **Storage:**
 - A prompt with no files stays one file, `prompts/<name>.json`.
@@ -280,7 +279,7 @@ the option's **generic spec**: what the value *is*, independent of any API.
 | `unit` | `tokens`, `seconds`, `pixels`…, for display |
 | `over_maximum` | what happens when a value that came from a default or a saved prompt is above a pick's maximum: `refuse` (the default) or `lower` (lower it to the maximum, with a note). An explicit value is always refused |
 | `for` | the kinds of model it applies to (`chat`, `image-generation`, …) |
-| `flag`, `alias` | the CLI flag, and other names it is read as (version-1 prompts, `--set`) |
+| `flag`, `alias` | the CLI flag, and other spellings of it |
 | `control` | a hint for the desktop: `number`, `slider` (with `step`), `select`, `text` |
 | `description` | shown in help, `options list` and hover help |
 
@@ -292,7 +291,7 @@ max_output_tokens:
   over_maximum: lower              # today's behaviour for token caps
   for: [chat]
   flag: --max-tokens
-  alias: [-m, max_tokens]
+  alias: [-m]
   control: number
   description: "The most tokens the reply may use."
 temperature:
@@ -433,7 +432,8 @@ request:
 
 A model can also **drop** an option it refuses. Some reasoning models reject
 `temperature`: their override sets `temperature: { x-option: null }`, and a
-prompt's `temperature` is then left out with a note, not sent and refused.
+prompt's `temperature` is then ignored for that model, rather than sent and
+refused.
 Because this is a definition override, a tag rule can apply it to every model
 with `feature:thinking`.
 
@@ -451,10 +451,11 @@ range: "anthropic: temperature 1.5 is above messages' maximum (1); set it per
 API with by_api.messages.temperature". One option that differs per API goes
 in `by_api` (§5.4), which wins over the common one.
 
-**An option the chosen API doesn't carry** (no property marked for it) is left
-out with a note: "seed: messages has no seed; not sent". It isn't an error,
-because a prompt sent to three providers shouldn't fail on the one that lacks
-a setting. A name that isn't in the vocabulary *is* an error when you save
+**An option the chosen API doesn't carry** (no property marked for it) is
+**ignored**: not sent, and not an error, because a prompt sent to three
+providers shouldn't fail on the one that lacks a setting. Nothing is printed
+when you send. `-v` lists the ignored options per pick, and `options show` and
+the desktop's pick chips show which options a pick carries. A name that isn't in the vocabulary *is* an error when you save
 the prompt (a typo would otherwise be silently ignored); `by_api` is the
 place for anything else.
 
@@ -616,8 +617,8 @@ The results use the CLI's `--json` shapes, built in `lexi-host`.
   panel shows the common options and, collapsed, the `by_api` fields per API.
 - **Chat:**
   - an attach button next to the prompt box;
-  - a pick that can't take a part, or carry an option, shows the note on its
-    chip before you send (from the same check as §4.3 step 2, through a
+  - a pick that can't take a part says so on its chip before you send, and
+    one that doesn't carry an option shows that option as not used (from the same check as §4.3 step 2, through a
     `/api/prompts/check` call);
   - the common options are one row for every pick. The per-pick settings
     stay, as Images has them now.
@@ -627,30 +628,23 @@ All three follow the surface rule (`docs/surface-matrix.md`): each new
 
 ## 9. Migration and compatibility
 
-- **Version-1 prompts read as version 2:**
-  - `prompt` becomes one user text part;
-  - `role` becomes the message's role;
-  - `max_tokens` becomes `options.max_output_tokens`;
-  - `temperature` becomes `options.temperature`;
-  - any other field becomes `by_api` for every API whose body has that
-    property, which keeps today's match-by-name behaviour for hand-written
-    fields.
-
-  The file is rewritten as version 2 only when it is next saved.
-- **The old defaults:** values exactly equal to the old defaults
-  (`max_tokens: 256`, `temperature: 0.7`, which `prompt_defaults` wrote into
-  every prompt) are dropped on upgrade, with a notice. This is the same rule
-  `providers upgrade` uses for values equal to the shipped defaults. New
-  prompts get no options. This changes what's sent:
-  - Anthropic replies go from 256 tokens to the API's 4096;
-  - Responses requests stop sending `temperature: 0.7`;
-  - Responses requests still get no token cap, because one was never sent.
-
-  The notice names each prompt and says how to keep the old values
-  (`prompts set NAME --max-tokens 256`). See decision 3.
-- **The Responses bug** (§1.2) is fixed by `x-option`. A prompt that *chose*
-  a `max_tokens` (one not equal to the old default) is capped on Responses
-  for the first time. This is in the notice and the release notes.
+- **Version-1 prompts keep only their text.** `prompt` becomes one user
+  text part. Every other field (`max_tokens`, `temperature`, `role`, and
+  anything added by hand) is ignored. Those values were nearly always the
+  defaults `prompt_defaults` wrote into every prompt (`max_tokens: 256`,
+  `temperature: 0.7`), and they are poor defaults. The file is rewritten as
+  version 2 only when it is next saved, and the ignored fields are dropped
+  then. There is no notice per prompt; the release notes say it.
+- **New prompts get no options.** Each provider's own defaults apply until
+  you set one.
+- **What this changes:**
+  - Anthropic and NVIDIA replies from an old prompt are no longer capped at
+    256 tokens (Anthropic's default is 4096), and no longer sent
+    `temperature: 0.7`;
+  - OpenAI Responses requests stop sending `temperature: 0.7`. They were
+    never capped, because of the bug in §1.2.
+- **The Responses bug** (§1.2) is fixed by `x-option`. A version-2 prompt's
+  `max_output_tokens` reaches every API.
 - `models::OUTPUT_TOKEN_KEYS` is replaced by the `x-option` lookup, with the
   same behaviour for the three shipped names.
 - Message format v0.1's flat image parts still read. Version 0.1 fixtures stay
@@ -677,7 +671,7 @@ All three follow the surface rule (`docs/surface-matrix.md`): each new
   - the upload record, including re-upload on an unknown id;
   - per-pick refusals;
   - the text-document fallback;
-  - version-1 to version-2 reading and the old-defaults notice.
+  - reading a version-1 prompt (only its text kept).
 - **CLI:** `prompts set --attach` (copy, unique names, folder form),
   `respond --attach`, `--var`, `options list`, and one `--max-tokens` across
   the three chat APIs.
@@ -694,7 +688,7 @@ Each step is its own PR, and useful on its own:
    - the marks on the 6 shipped definitions;
    - `by_api`, the precedence and the common flags;
    - `options list` and `options show`;
-   - the version-2 reader, and the old-defaults migration.
+   - the version-2 reader (a version-1 prompt keeps only its text).
 
    This fixes problems 2–4 with no new media.
 2. **Saved images and files:**
@@ -710,21 +704,18 @@ Each step is its own PR, and useful on its own:
 
 ## 12. Decisions
 
-To settle before step 1:
+Settled 2026-11-28:
 
-1. **Attachments are copied into the prompt by default**, and linked in
-   place with `--link`. *(Recommended: copy.)*
-2. **An option the chosen API doesn't carry gives a note** rather than an
-   error. A name not in the vocabulary is an error when you save.
-   *(Recommended.)*
-3. **Old default values are dropped on upgrade**, with a notice, rather than
-   kept. *(Recommended: drop. They were written by Lexi, not chosen. Keeping
-   them would also start capping Responses at 256 tokens.)*
-4. **Prompt files stay JSON**, rather than moving to YAML, which reads better
-   for long text. *(Recommended: JSON. The CLI and app write them, and they
-   match `--json`. Reading `prompt.yaml` too could come later.)*
-5. **Common option names:** `max_output_tokens` (with `max_tokens` read as an
-   alias) and `reasoning: none|low|medium|high`. *(Recommended.)*
+1. **Attachments are copied into the prompt** by default, and linked in place
+   only with `--link`.
+2. **An option the chosen API doesn't carry is ignored**: not sent, and not an
+   error (§5.2). A name that isn't in the vocabulary is still an error when
+   you save, since it is a typo.
+3. **Old prompt files keep only their text** (§9). Their options and role are
+   ignored, because they were nearly always Lexi's poor defaults.
+4. **Prompt files stay JSON.**
+5. **The common names are `max_output_tokens` and `reasoning`**
+   (`none|low|medium|high`). The CLI flag stays `--max-tokens` / `-m`.
 
 ## 13. Rejected alternatives
 
@@ -738,7 +729,8 @@ To settle before step 1:
 - **Rescaling values between APIs** (temperature 0–1 to 0–2). Providers'
   scales don't correspond, so it would look portable without being so.
 - **Sending every option to every API.** Unknown fields are a 400 on some
-  APIs and silently ignored on others. Both are worse than a note.
+  APIs and silently ignored on others. Lexi knowing which it is, and not
+  sending, is better.
 - **One prompt per provider.** That defeats sending one prompt to several
   picks side by side.
 - **Converting modalities** to fit a model (transcribe, rasterize). Useful,
