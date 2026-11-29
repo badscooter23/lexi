@@ -264,6 +264,9 @@ pub enum OptionsCmd {
         /// Only this API definition.
         #[arg(long)]
         api: Option<String>,
+        /// Render as a table: one column per API (those that carry any option).
+        #[arg(short, long)]
+        table: bool,
     },
     /// What each option is for a provider's model — the field it's sent as,
     /// its default and range, and where they come from — or, with `--api`,

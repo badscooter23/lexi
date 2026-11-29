@@ -9,7 +9,7 @@ use crate::output::{scalar, table, Io};
 
 pub(crate) fn run(io: &mut Io<'_>, cmd: OptionsCmd) -> u8 {
     match cmd {
-        OptionsCmd::List { api } => list(io, api.as_deref()),
+        OptionsCmd::List { api, table } => list(io, api.as_deref(), table),
         OptionsCmd::Show {
             provider,
             api,
@@ -88,8 +88,8 @@ pub(crate) fn set_option(
     Ok(())
 }
 
-/// `options list [--api API]`.
-fn list(io: &mut Io<'_>, api: Option<&str>) -> u8 {
+/// `options list [--api API] [-t]`.
+fn list(io: &mut Io<'_>, api: Option<&str>, as_table: bool) -> u8 {
     let opts = match lexi_host::options::list_options(api) {
         Ok(v) => v,
         Err(e) => return io.fail(e),
@@ -114,6 +114,34 @@ fn list(io: &mut Io<'_>, api: Option<&str>) -> u8 {
             &["Option", "Flag", "Sent as"],
             rows,
         )
+    } else if as_table {
+        // One column per API that carries any option; the rest are named below.
+        let mut apis: Vec<String> = items
+            .first()
+            .and_then(|o| o["apis"].as_object())
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default();
+        let carries = |a: &str| items.iter().any(|o| o["apis"][a].is_string());
+        let none: Vec<String> = apis.iter().filter(|a| !carries(a)).cloned().collect();
+        apis.retain(|a| carries(a));
+        let mut headers = vec!["Option", "Flag"];
+        headers.extend(apis.iter().map(String::as_str));
+        let rows = items
+            .iter()
+            .map(|o| {
+                let mut row = vec![scalar(o.get("name")), scalar(o.get("flag"))];
+                row.extend(apis.iter().map(|a| match o["apis"][a.as_str()].as_str() {
+                    Some(f) => f.to_string(),
+                    None => "—".into(),
+                }));
+                row
+            })
+            .collect();
+        let mut out = table("Common options (— : not sent by that API)", &headers, rows);
+        if !none.is_empty() {
+            out.push_str(&format!("\nNo common options in: {}", none.join(", ")));
+        }
+        out
     } else {
         let mut lines = Vec::new();
         for o in &items {

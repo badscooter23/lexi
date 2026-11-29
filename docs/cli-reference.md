@@ -141,6 +141,7 @@ lexi options list [OPTIONS]
 ```
 
 - `--api` — Only this API definition
+- `-t, --table` — Render as a table: one column per API (those that carry any option)
 
 #### `options show`
 

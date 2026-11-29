@@ -263,6 +263,20 @@ async fn options_show_says_what_each_option_is_for_a_provider() {
     let o = lexi_run(home.path(), &["options", "show", "--api", "nope"]).await;
     assert!(!o.status.success());
 
+    // -t: a table, one column per API that carries an option.
+    let o = lexi_run(home.path(), &["options", "list", "-t"]).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    let t = stdout(&o);
+    assert!(t.starts_with("Common options"), "{t}");
+    assert!(
+        t.contains("output_config.effort") && t.contains("reasoning_effort"),
+        "{t}"
+    );
+    assert!(
+        t.contains("No common options in: embeddings, image-generations"),
+        "{t}"
+    );
+
     let o = lexi_run(home.path(), &["--json", "options", "list"]).await;
     let v: Value = serde_json::from_str(&stdout(&o)).unwrap();
     let mot = v
