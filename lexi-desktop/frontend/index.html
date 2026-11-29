@@ -2777,15 +2777,19 @@
 
     <div class="content" id="tab-configure">
       <div class="subtabs" id="configureSubtabs">
-        <div class="subtab active" data-subtab="gui">Lexi GUI</div>
+        <div class="subtab active" data-subtab="appearance">Appearance</div>
+        <div class="subtab" data-subtab="requests">Requests</div>
+        <div class="subtab" data-subtab="sessions">Chat sessions</div>
         <div class="subtab" data-subtab="cli">Lexi CLI</div>
       </div>
-      <div class="subtab-panel active" id="subtab-gui">
+      <div class="subtab-panel active" id="subtab-appearance">
         <section class="panel">
-          <h2>Theme / Appearance</h2>
+          <h2>Theme</h2>
           <div class="theme-grid" id="themeGrid"></div>
           <p class="hint" id="themeFileHint"></p>
         </section>
+      </div>
+      <div class="subtab-panel" id="subtab-requests">
         <section class="panel">
           <h2>Requests</h2>
           <div class="config-form">
@@ -2797,6 +2801,8 @@
           </div>
           <p class="panel-hint">How long Lexi waits for a provider before it stops and says so. Without <em>Stream</em>, the whole answer must arrive within this time. With <em>Stream</em>, it's the longest Lexi waits with nothing arriving (before the answer starts, or between its pieces), so a long answer that keeps coming is never cut off. 0 means no limit; the default is 300 (5 minutes). The <code>lexi</code> command line and the Python library use the same setting (<code>lexi config set request_timeout 120</code>).</p>
         </section>
+      </div>
+      <div class="subtab-panel" id="subtab-sessions">
         <section class="panel">
           <h2>Chat sessions</h2>
           <div class="config-form">
@@ -9625,16 +9631,24 @@
       if (imgProviders.length) refreshImagesTab();
     });
 
+    // Configure's subtabs (Appearance, Requests, Chat sessions, Lexi CLI);
+    // the last one shown is remembered on this machine.
     (function wireConfigureSubtabs() {
       const subtabs = document.querySelectorAll('#configureSubtabs .subtab');
       const panels = document.querySelectorAll('#tab-configure .subtab-panel');
+      const show = (target) => {
+        if (![...subtabs].some((t) => t.getAttribute('data-subtab') === target)) return;
+        subtabs.forEach((t) => t.classList.toggle('active', t.getAttribute('data-subtab') === target));
+        panels.forEach((p) => p.classList.toggle('active', p.id === `subtab-${target}`));
+      };
       subtabs.forEach((st) => {
         st.addEventListener('click', () => {
           const target = st.getAttribute('data-subtab');
-          subtabs.forEach((t) => t.classList.toggle('active', t === st));
-          panels.forEach((p) => p.classList.toggle('active', p.id === `subtab-${target}`));
+          show(target);
+          try { localStorage.setItem('lexi.configureSubtab', target); } catch { /* not kept */ }
         });
       });
+      try { const saved = localStorage.getItem('lexi.configureSubtab'); if (saved) show(saved); } catch { /* the first one */ }
     })();
 
     loadPrompts();
