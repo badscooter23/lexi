@@ -264,6 +264,24 @@ data itself) is the streamed response's raw response: `response.metadata`,
 `response.annotations` and `response.activity` are read from it, as for a
 buffered response.
 
+`collect` (optional) is for a stream with no final object that carries the
+metadata: `{event_name: [{from: <path in its data>, to: <path in the raw
+response>}…]}`. The host sets each value it finds on the raw response (an
+empty one when there's no final object), so the usual `response.metadata`
+paths read it. Anthropic's messages stream reports its model and input
+tokens in `message_start`, and its output tokens and stop reason in
+`message_delta`:
+
+```yaml
+  collect:
+    message_start:
+      - { from: message.model, to: model }
+      - { from: message.usage.input_tokens, to: usage.input_tokens }
+    message_delta:
+      - { from: usage.output_tokens, to: usage.output_tokens }
+      - { from: delta.stop_reason, to: stop_reason }
+```
+
 **Classification (v0.1).** The host splits the SSE byte stream into event blocks;
 `parse_sse_block` reads each into `{ event, data }` (one optional leading space
 stripped from `data:` lines, multi-`data:` joined with `\n`). `classify_event`

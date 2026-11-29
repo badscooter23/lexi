@@ -206,6 +206,23 @@ The common options are `--max-tokens` (`max_output_tokens`), `--temperature`, `-
 
 Prompts saved by earlier versions of Lexi keep only their text: their `max_tokens`, `temperature` and `role` were nearly always the old defaults, and are ignored.
 
+## Chat Sessions
+
+A session is a conversation with several models at once. Each message goes to every participant, and each reply comes back with its stats (time to the first token, total time, tokens, tokens per second). Every participant sees the same conversation: for each earlier turn, its own reply, or the one you choose to carry on with.
+
+```bash
+session new --with anthropic --with openai#work:gpt-4o --system "Be brief."
+session send "Suggest a name for a cat."     # to the latest session
+session send "Shorter, please."              # each sees the conversation so far
+session continue --turn 1 --with p2          # carry p2's first reply into the conversation for everyone
+session list                                 # newest first
+session show                                 # the transcript, with stats
+session edit --add nvidia --set p1:max_tokens=800 --title "Cat names"
+session rm 20261128-153012-4f2a
+```
+
+Participants are `PROVIDER[#KEY][:MODEL]`; their ids are `p1`, `p2`, … in order. A participant's settings use its API's own field names (`api show <api>` lists them). Sessions are kept in `~/.lexi-cli/sessions/`; API keys aren't stored in them, only a key's name.
+
 ## Sending Prompts to Providers
 
 The `respond` command sends a prompt to a provider — the words you give, else a saved prompt (`--prompt NAME`), else the active one — and prints the reply. Images in the reply are saved to disk.

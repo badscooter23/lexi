@@ -51,6 +51,7 @@ __all__ = [
     "models",
     "prompts",
     "options",
+    "sessions",
     "config",
     "apis",
 ] + [n for n in dir(_lexi) if not n.startswith("_") and n not in ("LexiError", "ChatStream")]
@@ -363,4 +364,4 @@ def upload(
 
 # The admin namespaces (``lexi providers`` / ``models`` / ``prompts`` /
 # ``config`` / ``api``) and background jobs.
-from . import apis, config, jobs, models, options, prompts, providers  # noqa: E402
+from . import apis, config, jobs, models, options, prompts, providers, sessions  # noqa: E402

@@ -1,6 +1,6 @@
 # Chat Sessions, Judging and Synthesis — Design
 
-**Status:** accepted · 2026-11-28 · decisions settled (§13) · step 1 (the thread format) implemented
+**Status:** accepted · 2026-11-28 · decisions settled (§13) · steps 1 (the thread format) and 2 (sessions in the runtime, CLI and Python) implemented
 **Scope:** multi-turn, multi-model chat sessions: the session record, what
 each model sees, judging and synthesizing replies, per-reply stats and a
 scoreboard — in the runtime (`lexi-host`), the CLI, the Python library and
@@ -185,6 +185,13 @@ metadata:
 | `cost` | when Lexi knows the model's price (not in the first version) |
 
 Judging and synthesis record the same stats for their own requests.
+
+Token counts come from the response's usage. A streamed reply has them when
+its API reports them in the stream: OpenAI's Responses API does in its final
+event, Anthropic's in `message_start` and `message_delta` (the definition's
+`stream.collect`). Chat Completions streams report usage only when asked
+(`stream_options.include_usage`), which not every server accepts, so those
+replies have times but no token counts for now.
 
 ### 6.1 Scoreboard
 

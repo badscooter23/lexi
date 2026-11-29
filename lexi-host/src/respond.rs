@@ -277,6 +277,12 @@ async fn post_stream<F: FnMut(StreamEvent)>(
         .and_then(Value::as_str)
         .map(str::to_string);
 
+    // Values to keep from named events (`collect: {event: [{from, to}…]}`),
+    // for a stream with no final response event that carries them: Anthropic
+    // reports its model and usage in message_start and message_delta.
+    let collect = stream_cfg.get("collect").and_then(Value::as_object);
+    let mut collected: Vec<(String, Value)> = Vec::new();
+
     let mut buffer = String::new();
     let mut accumulated = String::new();
     let mut final_response = Value::Null;
@@ -310,6 +316,21 @@ async fn post_stream<F: FnMut(StreamEvent)>(
                         .unwrap_or(v);
                 }
             }
+            if let Some(rules) = event
+                .and_then(|e| collect.and_then(|c| c.get(e)))
+                .and_then(Value::as_array)
+            {
+                if let Ok(v) = serde_json::from_str::<Value>(data) {
+                    for r in rules {
+                        let (Some(from), Some(to)) = (r["from"].as_str(), r["to"].as_str()) else {
+                            continue;
+                        };
+                        if let Some(x) = lexi_core::get_path(&v, from).filter(|x| !x.is_null()) {
+                            collected.push((to.to_string(), x.clone()));
+                        }
+                    }
+                }
+            }
             let cls = lexi_core::classify_event(event, data, &stream_cfg);
             match cls["kind"].as_str() {
                 Some("delta") => {
@@ -325,6 +346,15 @@ async fn post_stream<F: FnMut(StreamEvent)>(
                 Some("done") => break 'outer,
                 _ => {}
             }
+        }
+    }
+
+    if !collected.is_empty() {
+        if !final_response.is_object() {
+            final_response = json!({});
+        }
+        for (to, v) in collected {
+            lexi_core::set_path(&mut final_response, &to, v);
         }
     }
 

@@ -195,6 +195,15 @@ response:
     delta_event: content_block_delta
     delta_path: delta.text
     done_event: message_stop
+    # There's no final response event: keep the model, usage and stop reason
+    # from the events that carry them (response.metadata reads these paths).
+    collect:
+      message_start:
+        - { from: message.model, to: model }
+        - { from: message.usage.input_tokens, to: usage.input_tokens }
+      message_delta:
+        - { from: usage.output_tokens, to: usage.output_tokens }
+        - { from: delta.stop_reason, to: stop_reason }
     # No activity_events: Anthropic surfaces tool use through generic
     # content_block_start events whose meaning depends on the data payload.
     # Template substitution from event data would unlock per-tool indicators

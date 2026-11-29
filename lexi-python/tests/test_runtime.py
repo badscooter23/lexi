@@ -120,6 +120,30 @@ def test_a_conversation_goes_in_the_apis_shape(mock):
     assert mock.requests == []
 
 
+def test_a_session_sends_each_turn_and_keeps_the_thread(mock):
+    # Sessions stream (to time the first token).
+    mock.routes[("POST", "/responses")] = lambda _b: (200, "text/event-stream", SSE.encode())
+    s = lexi.sessions.new(["p"], system="Be brief.")
+    assert s["participants"][0]["id"] == "p1"
+    turn = lexi.sessions.send("Hi")
+    assert turn["n"] == 1
+    r = turn["replies"][0]
+    assert r["status"] == "done" and r["text"] == "Answer."
+    assert "total_ms" in r["stats"] and "first_token_ms" in r["stats"]
+    assert r["stats"]["output_tokens"] == 1
+    lexi.sessions.send("And now?")
+    second = mock.bodies()[-1]
+    assert second["instructions"] == "Be brief."
+    assert [m["role"] for m in second["input"]] == ["user", "assistant", "user"]
+    assert lexi.sessions.list()[0]["turns"] == 2
+    s = lexi.sessions.update(title="Renamed", settings={"p1": {"temperature": 0.3}})
+    assert s["title"] == "Renamed" and s["participants"][0]["settings"] == {"temperature": 0.3}
+    lexi.sessions.carry(1, "p1")
+    assert lexi.sessions.get()["turns"][0]["carried"] == {"participant": "p1"}
+    lexi.sessions.remove(s["id"])
+    assert lexi.sessions.list() == []
+
+
 def test_prepare_composes_without_sending(mock):
     out = lexi.prepare("p", "hi", set=[("temperature", 0.5)], mode="stream")
     assert out["provider"] == "p" and out["model"] == "m"

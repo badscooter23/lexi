@@ -11,6 +11,7 @@ pub(crate) mod options;
 mod prompts;
 mod providers;
 mod respond;
+mod session;
 pub(crate) mod shell_cmds;
 
 use crate::cli::Cmd;
@@ -154,6 +155,7 @@ pub(crate) async fn dispatch(cmd: Cmd, io: &mut Io<'_>, opts: RunOptions) -> u8 
         Cmd::Sh { command } => shell_cmds::sh(io, &command.join(" "), opts),
         Cmd::Exit => crate::output::EXIT_OK,
         Cmd::Config { cmd } => config::run(io, cmd),
+        Cmd::Session { cmd } => Box::pin(session::run(io, cmd)).await,
         Cmd::Prompts { cmd } => prompts::run(io, cmd),
         Cmd::Providers { cmd } => Box::pin(providers::run(io, cmd)).await,
         Cmd::Models { cmd } => Box::pin(models::run(io, cmd)).await,
