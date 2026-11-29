@@ -1,6 +1,6 @@
 # Chat Sessions, Judging and Synthesis — Design
 
-**Status:** accepted · 2026-11-28 · decisions settled (§13) · steps 1 (the thread format), 2 (sessions in the runtime, CLI and Python) 3 (the desktop Chat tab), 4 (judging and synthesis) and tools (§3.7) implemented
+**Status:** accepted · 2026-11-28 · decisions settled (§13) · steps 1 (the thread format), 2 (sessions in the runtime, CLI and Python) 3 (the desktop Chat tab), 4 (judging and synthesis), tools (§3.7) and 5 (image replies, and the near-the-limit notice with compress and prune) implemented
 **Scope:** multi-turn, multi-model chat sessions: the session record, what
 each model sees, judging and synthesizing replies, per-reply stats and a
 scoreboard — in the runtime (`lexi-host`), the CLI, the Python library and
@@ -83,13 +83,22 @@ provider's image API) or a chat model that makes images as well as text. A
 reply is text, images or both; images are saved in the session's folder and
 shown in the reply.
 
-- An image API takes no conversation: it gets the turn's message (and the
-  system prompt where it has one), not the thread.
+- An image API takes no conversation: it gets the turn's message alone, not
+  the thread. A participant that names no model, on a provider whose APIs only
+  make images, uses that provider's image model.
+- A chat model makes images too when its API has an image tool (OpenAI's
+  Responses API, `image_generation`): turn it on for the participant (its
+  `tools`, the desktop's ⚙ **Makes images too**).
 - When an image reply is the carried reply, later turns send it to each model
-  as an image part if the model takes images (`in:image`), else as a short
-  text note (`[image: <the model's revised prompt, or "an image">]`).
-- Judging or synthesizing a turn with image replies needs a judge that takes
-  images; Lexi says so when the chosen one doesn't (`in:image`).
+  that takes images (`in:image`) as image parts at the **start of the next
+  user message**, with a note in the reply's text (`[image: <the revised
+  prompt, or "an image">] (attached to the next message)`): most APIs don't
+  accept images in an assistant message. A model that doesn't take images gets
+  the note alone (`[image: …]`). An image whose file is gone (a dropped reply)
+  is left out.
+- Judging or synthesizing a turn with image replies sends the images to the
+  judge (or synthesizer) inside their answers, and is refused when that model
+  doesn't take images (`in:image`), saying so.
 
 ### 3.4 The system prompt
 
@@ -128,6 +137,35 @@ choices:
 
 A participant whose limit Lexi doesn't know isn't counted, and the notice
 says which ones those are.
+
+As built (`session_usage`, `compress_session`, `prune_session`,
+`new_session_from_summary`):
+
+- **The estimate** is per participant: its last reply's reported
+  `input_tokens`, plus that turn's carried reply and the new message at four
+  characters a token (1,600 for an image) — `from: "reported"`; else, or right
+  after a compress or prune, or when the last reply used tools (a search's
+  results count as input), the whole thread at four characters a token
+  (`from: "estimate"`). The notice shows past 80% of a participant's window
+  (the worst one named). The window is the model's `context_window`: from its
+  catalog entry (Anthropic, NVIDIA), or `limits: {context_window: N}` on a
+  configured model (`configured-models.yaml`; it wins over the catalog's). An
+  image API takes no conversation and isn't counted.
+- **Compress** summarizes turns 1–N (default: all but the last two) with the
+  instructions in `lexi-core/sessions/compress.md` (overridable in
+  `session-templates/compress.md`), by the synthesizer, else the judge, else
+  the first participant (or one you name). It's saved as `summary: {through:
+  N, text, by, model, at, stats}`; the summary is sent as a text part leading
+  the first message sent after it. Compressing again summarizes the summary
+  and the turns after it. `summary: null` (`session compress --clear`) stops
+  sending it.
+- **Prune** saves `pruned: N`: turns 1–N aren't sent, and a summary of turns
+  up to N or fewer isn't either. `0` undoes it.
+- **A new session from a summary** has the same participants, settings,
+  judge, synthesizer and switches, the title "<title> (continued)", and
+  `summary: {through: 0, from: <id>, …}`, sent before its first message.
+- The judge and synthesizer see the conversation as the participants do: the
+  summary (when it covers only earlier turns) and the turns sent after it.
 
 ### 3.7 Tools (web search)
 
@@ -320,7 +358,10 @@ lexi session new [--title T] [--with PROVIDER[#KEY][:MODEL]]… [--judge P[:M]]
 lexi session send [ID] TEXT…            # a turn (default: the latest session)
 lexi session list [--size] | show ID | rename ID TITLE | pin|unpin ID
 lexi session rm ID… | rm --older-than DATE
-lexi session compress [ID] [--turns N] | prune [ID] --turns N
+lexi session usage [ID] [--message TEXT]   # each model's next request against its window
+lexi session compress [-s ID] [--turns N] [--with P[:M]] | compress --clear
+lexi session prune [-s ID] --turns N       # 0 sends every turn again
+lexi session new --from ID [--summarizer P[:M]]   # a new session from a summary
 lexi session judge [ID] [--turn N]      # judge a turn (default: the last)
 lexi session synthesize [ID] [--turn N]
 lexi session continue [ID] --turn N --with LABEL   # choose the carried reply

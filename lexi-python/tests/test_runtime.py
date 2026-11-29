@@ -148,6 +148,21 @@ def test_a_session_sends_each_turn_and_keeps_the_thread(mock):
         lexi.sessions.judge(1)
     lexi.sessions.carry(1, "p1")
     assert lexi.sessions.get()["turns"][0]["carried"] == {"participant": "p1"}
+    # Near the limit: the estimate, compress, prune, a new session.
+    u = lexi.sessions.usage(message="Next")
+    assert u["participants"][0]["participant"] == "p1" and u["near"] is False
+    assert u["unknown"] == ["p"]  # its window isn't known
+    s = lexi.sessions.compress(1)
+    assert s["summary"]["through"] == 1 and s["summary"]["text"] == "Answer."
+    s = lexi.sessions.prune(2)
+    assert s["pruned"] == 2
+    s = lexi.sessions.prune(0)
+    assert "pruned" not in s
+    s = lexi.sessions.compress(clear=True)
+    assert "summary" not in s
+    n = lexi.sessions.new_from(s["id"])
+    assert n["id"] != s["id"] and n["summary"]["from"] == s["id"]
+    lexi.sessions.remove(n["id"])
     lexi.sessions.remove(s["id"])
     assert lexi.sessions.list() == []
 

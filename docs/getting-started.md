@@ -224,9 +224,15 @@ session edit --keep carried                  # keep only the reply the conversat
 session edit --tool web_search               # everyone searches the web where its API can (sources listed)
 session edit --participant-tools p2:none     # …except p2 (p2:session follows the session again)
 session rm 20261128-153012-4f2a
+
+session new --with openai --with openai:gpt-image-2.5-flare   # an image model answers with images
+session usage                                # how much of each model's context window the next turn uses
+session compress --turns 6                   # summarize turns 1–6: the summary is sent instead of them
+session prune --turns 4                      # leave turns 1–4 out of what's sent (0: send them again)
+session new --from 20261128-153012-4f2a      # start over from a summary, with the same participants
 ```
 
-Participants are `PROVIDER[#KEY][:MODEL]`; their ids are `p1`, `p2`, … in order. A participant's settings use its API's own field names (`api show <api>` lists them). Sessions are kept in `~/.lexi-cli/sessions/`; API keys aren't stored in them, only a key's name.
+Participants are `PROVIDER[#KEY][:MODEL]`; their ids are `p1`, `p2`, … in order. An image model's reply is its images, saved in the session's folder; when the conversation carries one, models that take images see it in the next turn, and the rest see a note. When a conversation nears a model's context window (80%), `session send` warns and suggests `compress`, `prune` or `new --from`; a model whose window Lexi doesn't know can be given one in `configured-models.yaml` (`limits: {context_window: 200000}`). A participant's settings use its API's own field names (`api show <api>` lists them). Sessions are kept in `~/.lexi-cli/sessions/`; API keys aren't stored in them, only a key's name.
 
 ## Sending Prompts to Providers
 

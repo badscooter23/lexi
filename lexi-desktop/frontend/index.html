@@ -358,7 +358,24 @@
     .reply-sources { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--border); font-size: 0.85rem; }
     .reply-sources-head { color: var(--muted); font-size: 0.8rem; margin-bottom: 2px; }
     .reply-sources ol, .reply-sources ul { margin: 0; padding-left: 20px; }
-    .reply-panel .reply-images img { max-width: 100%; border-radius: 8px; margin-top: 8px; }
+    .reply-panel .reply-images { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    .reply-panel .reply-images .session-img { padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--input-bg); cursor: zoom-in; overflow: hidden; line-height: 0; }
+    .reply-panel .reply-images .session-img img { display: block; max-width: min(100%, 360px); max-height: 360px; min-width: 120px; min-height: 120px; object-fit: contain; }
+    .reply-panel .reply-images figcaption { font-size: 0.8rem; color: var(--muted); margin-top: 3px; max-width: 360px; }
+    .session-limit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 8px; padding: 7px 10px; border-radius: 10px; font-size: 0.86rem;
+      border: 1px solid var(--warning, #f59e0b); background: color-mix(in srgb, var(--warning, #f59e0b) 12%, var(--card)); }
+    .session-limit[hidden] { display: none; }
+    .session-limit .grow { flex: 1 1 260px; }
+    .session-limit .btn { padding: 3px 10px; font-size: 0.8rem; }
+    .session-summary { margin: 0 0 18px; border: 1px dashed var(--border); border-radius: 10px; padding: 8px 12px; font-size: 0.9rem; }
+    .session-summary .head { color: var(--muted); font-size: 0.8rem; margin-bottom: 4px; display: flex; gap: 8px; align-items: center; }
+    .session-summary.unsent { opacity: 0.6; }
+    .session-turn.unsent .session-user, .session-turn.unsent .reply-panel { opacity: 0.6; }
+    .session-user-meta .ctx { color: var(--warning, #f59e0b); }
+    .ctx-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; margin: 4px 0 10px; }
+    .ctx-table th, .ctx-table td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--border); }
+    .ctx-table td.num, .ctx-table th.num { text-align: right; }
+    .ctx-table tr.near td { color: var(--warning, #f59e0b); }
     .reply-foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 0.8rem; color: var(--muted); flex-wrap: wrap; }
     .reply-foot .reply-actions { margin-left: auto; display: flex; gap: 6px; }
     .reply-foot .btn { padding: 3px 10px; font-size: 0.8rem; }
@@ -2524,10 +2541,12 @@
             <div class="prompt-pane-head">
               <input id="sessionTitle" class="prompt-name-input" type="text" spellcheck="false" placeholder="Untitled session" aria-label="Session title" data-tip="The session's title: edit it to rename the session">
               <button type="button" class="icon-btn" id="sessionSystemBtn" data-cmd="session-system" aria-label="System prompt" data-tip="The system prompt every participant gets"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/></svg></button>
+              <button type="button" class="icon-btn" id="sessionContextBtn" data-cmd="session-context" aria-label="Conversation length" data-tip="How much of each model's context window the conversation uses, and making room: compress, prune, or start over from a summary"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="8" width="16" height="8" rx="2"/><path d="M21 11v2M6 11v2M9 11v2"/></svg></button>
             </div>
             <div class="session-participants" id="sessionParticipants"></div>
             <div class="session-transcript" id="sessionTranscript"></div>
             <div class="session-composer">
+              <div class="session-limit" id="sessionLimit" hidden></div>
               <div class="session-review" id="sessionReview"></div>
               <textarea id="sessionInput" rows="3" placeholder="Message every participant… (⌘↩ sends)"></textarea>
               <div class="session-composer-actions">
@@ -5490,6 +5509,22 @@
         cli: [cliLine('session edit', currentSession ? currentSession.id : 'ID', '--synthesizer PROVIDER[#KEY][:MODEL]', '--auto-synthesize on')],
         py: [pyCall('sessions.update', [currentSession ? currentSession.id : { ph: 'ID' }], { synthesizer: { ph: '"PROVIDER"' }, auto_synthesize: true })],
       }),
+      'session-context': () => ({
+        cli: [cliLine('session usage', currentSession ? currentSession.id : '')],
+        py: [pyCall('sessions.usage', [currentSession ? currentSession.id : { ph: 'ID' }])],
+      }),
+      'session-compress': () => ({
+        cli: [cliLine('session compress', currentSession ? `--session ${currentSession.id}` : '', '--turns N')],
+        py: [pyCall('sessions.compress', [{ ph: 'N' }], { id: currentSession ? currentSession.id : undefined })],
+      }),
+      'session-prune': () => ({
+        cli: [cliLine('session prune', currentSession ? `--session ${currentSession.id}` : '', '--turns N')],
+        py: [pyCall('sessions.prune', [{ ph: 'N' }], { id: currentSession ? currentSession.id : undefined })],
+      }),
+      'session-new-from-summary': () => ({
+        cli: [cliLine('session new', `--from ${currentSession ? currentSession.id : 'ID'}`)],
+        py: [pyCall('sessions.new_from', [currentSession ? currentSession.id : { ph: 'ID' }])],
+      }),
       'session-show': (el) => ({ cli: [cliLine('session show', el.dataset.id)], py: [pyCall('sessions.get', [el.dataset.id])] }),
       'session-delete': (el) => ({ cli: [cliLine('session rm', el.dataset.id)], py: [pyCall('sessions.remove', [el.dataset.id])] }),
       'prompt-new': () => promptSave({ ph: 'NAME' }, ''),
@@ -6761,6 +6796,39 @@
       renderTranscript();
       renderSessionList();
       updateSessionComposer();
+      refreshSessionUsage();
+    }
+
+    // How close the next turn is to each model's context window (§3.6): the
+    // notice above the message box past 80% of one, until you dismiss it
+    // (it comes back after the next turn).
+    let sessionUsage = null;
+    const usageDismissed = {};     // session id → its turn count when dismissed
+    async function refreshSessionUsage() {
+      const s = currentSession;
+      if (!s || sessionRunning) return;
+      try {
+        const u = await api('/api/sessions/usage', { method: 'POST', body: JSON.stringify({ id: s.id }) });
+        if (currentSession !== s) return;
+        sessionUsage = u;
+      } catch { sessionUsage = null; }
+      renderLimitNotice();
+    }
+    const kTokens = (n) => (n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+    function renderLimitNotice() {
+      const el = document.getElementById('sessionLimit');
+      const u = sessionUsage;
+      const s = currentSession;
+      const show = s && u && u.near && u.worst && usageDismissed[s.id] !== (s.turns || []).length;
+      el.hidden = !show;
+      if (!show) { el.innerHTML = ''; return; }
+      const w = u.worst;
+      const unknown = (u.unknown || []).length ? ` (Not counted, window unknown: ${esc(u.unknown.join(', '))}.)` : '';
+      el.innerHTML = `<span class="grow">⚠ This session is near <strong>${esc(w.label)}</strong>'s limit: about ${kTokens(w.tokens)} of ${kTokens(w.window)} tokens.${unknown}</span>
+        <button type="button" class="btn btn-ghost" data-act="compress" data-cmd="session-compress" data-tip="A model (the synthesizer, else the judge, else the first participant) summarizes the oldest turns; the summary is sent instead of them">Compress</button>
+        <button type="button" class="btn btn-ghost" data-act="prune" data-cmd="session-prune" data-tip="Leave the oldest turns out of what's sent (they stay here)">Prune…</button>
+        <button type="button" class="btn btn-ghost" data-act="new" data-cmd="session-new-from-summary" data-tip="Start a new session with the same participants, from a summary of this one">New session from a summary</button>
+        <button type="button" class="btn btn-ghost" data-act="dismiss" data-cmd="none" data-tip="Send as it is: a provider may refuse a request over its limit (its error shows on that reply)">Continue anyway</button>`;
     }
 
     async function openSession(id) {
@@ -6845,8 +6913,11 @@
       } else {
         body = '';
       }
-      // Files the reply made (images are shown here in a later step).
-      const imgs = (r.artifacts || []).map((a) => `<div class="muted" style="font-size:0.85rem;">Saved ${esc(a.type || 'file')}: ${esc(a.path)}</div>`).join('');
+      // Files the reply made: images inline (loaded by loadSessionImages),
+      // anything else by its path.
+      const imgs = (r.dropped ? [] : (r.artifacts || [])).map((a, i) => (a.type === 'image'
+        ? `<figure style="margin:0;"><button type="button" class="session-img" data-act="img" data-turn="${t.n || ''}" data-p="${esc(r.participant)}" data-i="${i}" data-cmd="none" data-tip="View larger"><img data-img-path="${esc(a.path)}" alt="${esc(a.revised_prompt || 'An image from this reply')}"></button>${a.revised_prompt ? `<figcaption>${esc(a.revised_prompt)}</figcaption>` : ''}</figure>`
+        : `<div class="muted" style="font-size:0.85rem;">Saved ${esc(a.type || 'file')}: ${esc(a.path)}</div>`)).join('');
       const carried = carriedOf(t) === r.participant;
       const actions = r.status === 'done' && t.n && !r.dropped
         ? `<span class="reply-actions">
@@ -6880,6 +6951,34 @@
       return `<details class="judgement"><summary>⚖ Best: <strong>${esc(name(best))}</strong>${esc(bestScore)} · judged by ${esc(j.judge || '')}${j.stats ? ` · ${esc(sessionStats(j.stats))}` : ''}</summary><ol>${items}</ol></details>`;
     }
 
+    // What's sent of the open session: turns up to `through` are summarized
+    // (when the summary is sent), turns up to `pruned` are left out.
+    function sessionContext(s) {
+      const n = (s.turns || []).length;
+      const pruned = Math.min(s.pruned || 0, n);
+      const sum = s.summary && typeof s.summary.text === 'string' ? s.summary : null;
+      const through = sum ? Math.min(sum.through || 0, n) : 0;
+      const summarySent = !!sum && (sum.through || 0) >= pruned;
+      return { n, pruned, sum, through, summarySent };
+    }
+    function turnContextMark(t) {
+      const c = sessionContext(currentSession);
+      if (!t.n) return '';
+      if (c.summarySent && t.n <= c.through) return 'summarized';
+      if (t.n <= c.pruned) return 'not sent';
+      return '';
+    }
+    function summaryHtml() {
+      const c = sessionContext(currentSession);
+      if (!c.sum) return '';
+      const what = c.sum.through === 0 && c.sum.from ? `A summary of an earlier session (${esc(c.sum.from)})`
+        : `A summary of turn${c.sum.through === 1 ? '' : 's'} 1–${c.sum.through}`;
+      return `<div class="session-summary${c.summarySent ? '' : ' unsent'}">
+          <div class="head"><span>📝 ${what}, by ${esc(c.sum.by || '')}${c.summarySent ? ' — sent instead of them' : ' — not sent (pruned)'}</span></div>
+          <div class="summary-body"></div>
+        </div>`;
+    }
+
     function turnHtml(t) {
       const key = `${currentSession.id}:${t.n || 'running'}`;
       const tabsOf = turnTabs(t);
@@ -6904,8 +7003,9 @@
              <button type="button" class="btn btn-ghost" data-act="synthesize" data-turn="${t.n}" data-cmd="session-synthesize" data-tip="${t.synthesis ? 'Write the combined answer again' : 'Have a model write one answer from these replies'}">${t.synthesis ? 'Synthesize again' : 'Synthesize'}</button>
            </div>`
         : '';
-      return `<div class="session-turn" data-n="${t.n || ''}">
-          <div class="session-user-meta">You${t.n ? ` · turn ${t.n}` : ''}${t.at ? ` · ${esc(when(t.at))}` : ''}</div>
+      const ctxMark = turnContextMark(t);
+      return `<div class="session-turn${ctxMark === 'not sent' ? ' unsent' : ''}" data-n="${t.n || ''}">
+          <div class="session-user-meta">You${t.n ? ` · turn ${t.n}` : ''}${t.at ? ` · ${esc(when(t.at))}` : ''}${ctxMark ? ` · <span class="ctx" data-tip="${ctxMark === 'summarized' ? 'The summary is sent instead of this turn' : 'Left out of what is sent (pruned)'}">${ctxMark}</span>` : ''}</div>
           <div class="session-user">${esc(msg)}</div>
           <div class="reply-tabs">${tabs}</div>
           <div class="reply-panel">${shown ? replyPanelHtml(t, shown) : ''}</div>
@@ -6914,8 +7014,30 @@
         </div>`;
     }
 
+    // Images of the open session's replies, as data URLs (`/api/sessions/file`),
+    // kept by path.
+    const sessionImgCache = {};
+    function loadSessionImages(root) {
+      if (!currentSession) return;
+      const id = currentSession.id;
+      root.querySelectorAll('img[data-img-path]').forEach(async (img) => {
+        const path = img.dataset.imgPath;
+        if (sessionImgCache[path]) { img.src = sessionImgCache[path]; return; }
+        try {
+          const r = await api('/api/sessions/file', { method: 'POST', body: JSON.stringify({ id, path }) });
+          sessionImgCache[path] = r.data_url;
+          img.src = r.data_url;
+        } catch (err) {
+          img.alt = `Not shown: ${err.message}`;
+        }
+      });
+    }
+
     // Markdown into each shown reply body (after the HTML is in place).
     function fillReplyBodies(root, turns) {
+      const sumEl = root.querySelector('.session-summary .summary-body');
+      if (sumEl && currentSession.summary) { sumEl.innerHTML = ''; sumEl.appendChild(renderMarkdown(currentSession.summary.text || '')); }
+      loadSessionImages(root);
       root.querySelectorAll('.session-turn').forEach((el) => {
         const t = turns.find((x) => String(x.n || '') === el.dataset.n);
         const body = el.querySelector('.reply-body');
@@ -6967,11 +7089,15 @@
 
     function renderTranscript() {
       const turns = sessionTurnsShown();
-      if (!turns.length) {
+      if (!turns.length && !currentSession.summary) {
         sessionTranscriptEl.innerHTML = '<div class="muted prompt-empty">Write a message below: it goes to every participant, and their replies come back side by side, in tabs.</div>';
         return;
       }
-      sessionTranscriptEl.innerHTML = turns.map(turnHtml).join('');
+      const c = sessionContext(currentSession);
+      const html = turns.map(turnHtml);
+      // The summary goes after the turns it covers (first, for another session's).
+      if (c.sum) html.splice(Math.min(c.through, html.length), 0, summaryHtml());
+      sessionTranscriptEl.innerHTML = html.join('');
       fillReplyBodies(sessionTranscriptEl, turns);
     }
 
@@ -6990,7 +7116,8 @@
       if (sessionRunning) { setStatus('Wait for the turn to finish (or Stop it) first.', 'warn'); return; }
       let participants = sessionParticipantsForNew();
       if (!participants.length) {
-        const pick = await choosePick('chat', [], 'Start a session with…');
+        await ensureImgProviders();
+        const pick = await choosePick('session', [], 'Start a session with…');
         if (!pick) return;
         participants = [{ provider: pick.provider, key: pick.key, model: pick.model }];
       }
@@ -7107,16 +7234,122 @@
       } catch { renderTranscript(); }
     }
 
+    // Compress (`kind: "compress"`, the oldest `turns` turns) or start a new
+    // session from a summary (`"new_from_summary"`), through `session_review`.
+    async function summarizeSession(kind, turns) {
+      if (!currentSession || sessionRunning) return;
+      const s = currentSession;
+      const requestId = `summary-${Date.now()}`;
+      sessionRunning = { requestId, review: true, turn: null };
+      updateSessionComposer();
+      setStatus(kind === 'compress' ? 'Summarizing the oldest turns…' : 'Summarizing the session for a new one…', 'busy');
+      const channel = new window.__TAURI__.core.Channel();
+      channel.onmessage = () => {};
+      let result = null;
+      try {
+        result = await window.__TAURI__.core.invoke('session_review', { id: s.id, kind, turn: turns ?? null, onEvent: channel, requestId });
+        setStatus(kind === 'compress'
+          ? `Summarized turns 1–${result.summary.through}: the summary is sent instead of them from now on.`
+          : `Started "${result.title || 'a new session'}" from a summary of this one.`, 'success');
+      } catch (e) {
+        const msg = (e && e.message) || String(e);
+        setStatus(msg === 'stopped' ? 'Stopped.' : msg, msg === 'stopped' ? 'muted' : 'error');
+      }
+      sessionRunning = null;
+      updateSessionComposer();
+      if (result) {
+        showSession(result);
+        loadSessionListQuietly();
+      } else {
+        try { showSession(await api('/api/sessions/get', { method: 'POST', body: JSON.stringify({ id: s.id }) })); } catch { renderTranscript(); }
+      }
+    }
+
+    async function pruneSession(turns) {
+      try {
+        const s = await api('/api/sessions/prune', { method: 'POST', body: JSON.stringify({ id: currentSession.id, turns }) });
+        showSession(s);
+        setStatus(turns ? `Turn${turns === 1 ? '' : 's'} 1–${turns} are left out of what's sent from now on.` : 'Every turn is sent again.', 'success');
+      } catch (err) { setStatus(err.message, 'error'); }
+    }
+
+    // The conversation's length for each model, and the ways to make room.
+    async function openSessionContext(preset) {
+      if (!currentSession || sessionRunning) return;
+      await refreshSessionUsage();
+      const s = currentSession;
+      const u = sessionUsage || { participants: [], unknown: [] };
+      const c = sessionContext(s);
+      const rows = (u.participants || []).map((r) => `<tr class="${r.share >= (u.threshold || 0.8) ? 'near' : ''}"><td>${esc(r.label)}</td><td class="num">${kTokens(r.tokens)}</td><td class="num">${r.window ? kTokens(r.window) : '?'}</td><td class="num">${r.share !== undefined ? `${Math.round(r.share * 100)}%` : '—'}</td><td>${r.from === 'reported' ? 'reported' : 'estimate'}</td></tr>`).join('');
+      const firstSent = c.summarySent ? c.through : c.pruned;
+      const left = c.n - firstSent;
+      const status = [
+        c.sum ? (c.summarySent ? `A summary is sent instead of turn${c.through === 1 ? '' : 's'} 1–${c.through}.` : 'The summary is not sent (pruning went past it).') : '',
+        c.pruned ? `Turn${c.pruned === 1 ? '' : 's'} 1–${c.pruned} are left out.` : '',
+      ].filter(Boolean).join(' ');
+      const opts = [
+        left >= 1 ? ['compress', 'Compress: summarize the oldest turns (the summary is sent instead)'] : null,
+        c.n >= 1 ? ['prune', 'Prune: leave the oldest turns out'] : null,
+        c.n >= 1 ? ['new', 'Start a new session from a summary of this one'] : null,
+        c.sum ? ['clear-summary', 'Stop sending the summary (send the turns it covers again)'] : null,
+        c.pruned ? ['unprune', 'Send every turn again (undo pruning)'] : null,
+      ].filter(Boolean);
+      if (!opts.length) { setStatus('This session has no turns yet.', 'muted'); return; }
+      const defTurns = (act) => (act === 'compress' ? Math.max(firstSent + 1, c.n - 2) : Math.max(1, Math.min(c.n, (c.pruned || 0) + 1)));
+      const r = await openDialog({
+        title: 'Conversation length',
+        okLabel: 'Apply',
+        body: `<table class="ctx-table"><thead><tr><th>Participant</th><th class="num">Next request</th><th class="num">Window</th><th class="num">Used</th><th>From</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="muted">No participant takes a conversation.</td></tr>'}</tbody></table>
+          <p class="hint" style="margin-top:0;">"Reported" is the last reply's input tokens plus what's been added since; "estimate" counts four characters a token. ${(u.unknown || []).length ? `Not counted (window unknown): ${esc(u.unknown.join(', '))}.` : ''} ${esc(status)}</p>
+          <label for="scAction">Make room</label>
+          <select id="scAction">${opts.map(([v, t]) => `<option value="${v}"${v === preset ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>
+          <div id="scTurnsRow"><label for="scTurns">Through turn</label>
+          <input id="scTurns" type="number" min="1" max="${c.n}" step="1">
+          <p class="hint" id="scHint" style="margin-top:4px;"></p></div>`,
+        onOpen: (dlg) => {
+          const act = dlg.querySelector('#scAction');
+          const turnsEl = dlg.querySelector('#scTurns');
+          const sync = () => {
+            const a = act.value;
+            dlg.querySelector('#scTurnsRow').hidden = !(a === 'compress' || a === 'prune');
+            turnsEl.value = String(defTurns(a));
+            dlg.querySelector('#scHint').textContent = a === 'compress'
+              ? `Turns ${firstSent + 1}–N are summarized${c.summarySent ? ' together with the summary there is' : ''}; the summary is sent instead, from the next turn. They stay in the transcript.`
+              : 'Turns 1–N are left out of what is sent (with a summary of them). They stay in the transcript.';
+          };
+          act.addEventListener('change', sync);
+          sync();
+        },
+        onOk: (dlg) => {
+          const action = dlg.querySelector('#scAction').value;
+          const turns = Number(dlg.querySelector('#scTurns').value);
+          if ((action === 'compress' || action === 'prune') && !(Number.isInteger(turns) && turns >= 1 && turns <= c.n)) throw new Error(`Give a turn from 1 to ${c.n}.`);
+          if (action === 'compress' && turns <= firstSent) throw new Error(`Turns 1–${firstSent} are already summarized or left out: pick a later turn.`);
+          return { action, turns };
+        },
+      });
+      if (!r || r === true) return;
+      if (r.action === 'compress') summarizeSession('compress', r.turns);
+      else if (r.action === 'new') summarizeSession('new_from_summary');
+      else if (r.action === 'prune') pruneSession(r.turns);
+      else if (r.action === 'unprune') pruneSession(0);
+      else if (r.action === 'clear-summary') sessionUpdate({ summary: null }, 'The summary is no longer sent: the turns it covered are sent again.');
+    }
+
     async function editParticipantSettings(pid) {
       const p = currentSession.participants.find((x) => x.id === pid);
       if (!p) return;
       const lines = Object.entries(p.settings || {}).map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`).join('\n');
       const own = Array.isArray(p.tools) ? (p.tools.includes('web_search') ? 'on' : 'off') : 'session';
       let toolChoice = own;
+      let imgOn = wantedTools(p).includes('image_generation');
       const r = await openDialog({
         title: `Settings for ${p.label}`,
         okLabel: 'Save',
-        onOpen: (dlg) => { dlg.querySelector('#psSearch').addEventListener('change', (e) => { toolChoice = e.target.value; }); },
+        onOpen: (dlg) => {
+          dlg.querySelector('#psSearch').addEventListener('change', (e) => { toolChoice = e.target.value; });
+          dlg.querySelector('#psImages').addEventListener('change', (e) => { imgOn = e.target.checked; });
+        },
         body: `<label for="psSearch" style="margin-top:0;">Web search</label>
           <select id="psSearch">
             <option value="session"${own === 'session' ? ' selected' : ''}>As the session (${(currentSession.tools || []).includes('web_search') ? 'on' : 'off'})</option>
@@ -7124,6 +7357,8 @@
             <option value="off"${own === 'off' ? ' selected' : ''}>Off for this participant</option>
           </select>
           <p class="hint">Used where its API has a web search tool (OpenAI's Responses API, Anthropic); providers charge per search.</p>
+          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="psImages"${imgOn ? ' checked' : ''}> 🎨 Makes images too</label>
+          <p class="hint" style="margin-top:2px;">A chat model that can draw (OpenAI's Responses API image tool): its images show in its reply. An image model makes images anyway.</p>
           <label for="psSettings">Settings</label>
           <p class="hint" style="margin-top:0;">One per line, <code>field=value</code>, in its API's own field names (the API definition lists them; <code>lexi api show API</code>). Values are read as JSON when they can be. Only these are sent, beside what the API requires.</p>
           <textarea id="psSettings" rows="6" spellcheck="false" style="width:100%;font-family:var(--mono, monospace);">${esc(lines)}</textarea>`,
@@ -7145,8 +7380,13 @@
       });
       if (!r || r === true) return;
       const patch = { ...Object.fromEntries(Object.keys(p.settings || {}).map((k) => [k, null])), ...r };
-      const others = (Array.isArray(p.tools) ? p.tools : (currentSession.tools || [])).filter((t) => t !== 'web_search');
-      const tools = toolChoice === 'session' ? null : toolChoice === 'on' ? [...others, 'web_search'] : others;
+      // Its own tools, or null to follow the session's (web search as the
+      // session, and no image tool).
+      const sessionTools = currentSession.tools || [];
+      const others = (Array.isArray(p.tools) ? p.tools : sessionTools).filter((t) => t !== 'web_search' && t !== 'image_generation');
+      const web = toolChoice === 'session' ? sessionTools.includes('web_search') : toolChoice === 'on';
+      const tools = toolChoice === 'session' && !imgOn ? null
+        : [...others, ...(web ? ['web_search'] : []), ...(imgOn ? ['image_generation'] : [])];
       sessionUpdate({ settings: { [pid]: patch }, participant_tools: { [pid]: tools } }, `Saved ${p.label}'s settings.`);
     }
 
@@ -7185,7 +7425,8 @@
       const btn = e.target.closest('button');
       if (!btn || !currentSession) return;
       if (btn.id === 'sessionAddParticipant') {
-        const pick = await choosePick('chat', currentSession.participants.map((p) => p.label), 'Add a participant');
+        await ensureImgProviders();
+        const pick = await choosePick('session', currentSession.participants.map((p) => p.label), 'Add a participant (a chat model, or one that makes images)');
         if (pick) sessionUpdate({ add: [{ provider: pick.provider, key: pick.key, model: pick.model }] }, `Added ${pickLabel(pick)}.`);
       } else if (btn.dataset.act === 'remove') {
         if (currentSession.participants.length <= 1) { setStatus('A session needs at least one participant.', 'error'); return; }
@@ -7212,6 +7453,15 @@
         if (btn.dataset.act === 'judge' && !s.judge) { setStatus('Pick a judge first (above the message box).', 'error'); return; }
         if (btn.dataset.act === 'synthesize' && !s.synthesizer && !s.judge) { setStatus('Pick a synthesizer (or a judge) first, above the message box.', 'error'); return; }
         reviewTurn(btn.dataset.act, Number(btn.dataset.turn));
+      } else if (btn.dataset.act === 'img') {
+        const t = sessionTurnsShown().find((x) => String(x.n || '') === btn.dataset.turn);
+        const r = t && turnTabs(t).find((x) => x.participant === btn.dataset.p);
+        const a = r && (r.artifacts || [])[Number(btn.dataset.i)];
+        const img = btn.querySelector('img');
+        if (a && img && img.src) {
+          const msg = typeof t.message.content === 'string' ? t.message.content : '';
+          openImgViewer({ prompt: msg, provider: r.label, model: r.model }, { data_url: img.src, path: a.path, revised_prompt: a.revised_prompt });
+        }
       } else if (btn.dataset.act === 'copy') {
         const t = (currentSession.turns || []).find((x) => String(x.n) === btn.dataset.turn);
         const r = t && turnTabs(t).find((x) => x.participant === btn.dataset.p);
@@ -7258,6 +7508,22 @@
     });
     document.getElementById('sessionNewBtn').addEventListener('click', newSession);
     document.getElementById('sessionSystemBtn').addEventListener('click', () => currentSession && editSessionSystem());
+    document.getElementById('sessionContextBtn').addEventListener('click', () => openSessionContext());
+    document.getElementById('sessionLimit').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn || !currentSession) return;
+      const act = btn.dataset.act;
+      if (act === 'dismiss') {
+        usageDismissed[currentSession.id] = (currentSession.turns || []).length;
+        renderLimitNotice();
+      } else if (act === 'compress') {
+        summarizeSession('compress');
+      } else if (act === 'prune') {
+        openSessionContext('prune');
+      } else if (act === 'new') {
+        summarizeSession('new_from_summary');
+      }
+    });
     sessionFilterEl.addEventListener('input', renderSessionList);
     makeSplit(document.getElementById('sessionSplit'), document.getElementById('sessionListPane'),
       document.getElementById('sessionPane'), document.getElementById('sessionSplitDivider'), 'lexi.session.split', 0.28);
@@ -7310,6 +7576,13 @@
       imgGenerateBtn.disabled = !ready;
       imgGenerateBtn.classList.toggle('btn-primary', ready);
       imgGenerateBtn.classList.toggle('btn-ghost', !ready);
+    }
+
+    // The image providers, for the Chat tab's participant picker (loaded
+    // once when the Images tab hasn't been opened yet).
+    async function ensureImgProviders() {
+      if (imgProviders.length) return;
+      try { imgProviders = (await api('/api/images/providers', { method: 'GET' })).providers || []; } catch { /* chat models only */ }
     }
 
     async function refreshImagesTab() {
@@ -8767,17 +9040,32 @@
     // Images' can make images.
     function pickProviders(kind) {
       if (kind === 'chat') return CHAT_PROVIDERS.map((name) => ({ name, keys: providerKeys[name] }));
+      if (kind === 'session') {
+        // A session's participants: chat models, and image models.
+        const names = [...CHAT_PROVIDERS];
+        imgProviders.filter((p) => p.images && !names.includes(p.name)).forEach((p) => names.push(p.name));
+        return names.map((name) => ({ name, keys: providerKeys[name] || (imgProviders.find((p) => p.name === name) || {}).keys }));
+      }
       return imgProviders.filter((p) => p.images).map((p) => ({ name: p.name, keys: p.keys, default_model: p.default_model }));
     }
 
     // A tab's models for a provider: {models: [{id, name}], defaultModel}.
-    const pickModelCache = { chat: {}, images: {} };
+    const pickModelCache = { chat: {}, images: {}, session: {} };
     async function pickModels(kind, provider) {
       const cache = pickModelCache[kind];
       if (cache[provider]) return cache[provider];
       const q = encodeURIComponent(provider);
       let out;
-      if (kind === 'chat') {
+      if (kind === 'session') {
+        const makesImages = imgProviders.some((p) => p.name === provider && p.images);
+        const [chat, img] = await Promise.all([
+          CHAT_PROVIDERS.includes(provider) ? pickModels('chat', provider).catch(() => ({ models: [] })) : { models: [] },
+          makesImages ? pickModels('images', provider).catch(() => ({ models: [] })) : { models: [] },
+        ]);
+        const imageModels = img.models.filter((m) => !chat.models.some((c) => c.id === m.id))
+          .map((m) => ({ ...m, name: m.name && m.name !== m.id ? `${m.name} · makes images` : 'makes images' }));
+        out = { models: [...chat.models, ...imageModels], defaultModel: chat.defaultModel || img.defaultModel || null };
+      } else if (kind === 'chat') {
         const [data, def] = await Promise.all([
           api(`/api/models?provider=${q}`),
           api(`/api/models/default?provider=${q}&kind=chat`).catch(() => ({})),

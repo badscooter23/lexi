@@ -53,6 +53,9 @@ API keys are never included in any result except `providers api-key show`
 | `session judge` | the judgement `{"status", "judge", "model", "at", "labels": {"A": participant}, "ranking": [participant…], "best", "reasons": {participant: text}, "scores": {participant: 1–10}, "stats"}`; on failure `{"status": "error", "error", "text"?}` (exit 1) |
 | `session synthesize` | the synthesis: a reply (`participant: "synthesis"`, `by`, `text`, `stats`, `status`) |
 | `session list` | `[{"id", "title", "created", "updated", "turns", "participants": [label…]}]`, the most recently used first |
+| `session usage` | `{"participants": [{"participant", "label", "model", "tokens", "from": "reported"\|"estimate", "window"?, "share"?}], "unknown": [label…], "near", "worst"?, "threshold"}` |
+| `session compress` · `session prune` | the session, with `"summary": {"through", "text", "by", "model", "at", "stats"}` / `"pruned": N` (`compress --clear`: without `summary`) |
+| `session new --from` | the new session, with `"summary": {"through": 0, "from", "text", …}` |
 | `session rm` | `{"removed": [id…]}` |
 | `options show` | `--api API`: `{"api", "options": [...]}` (the same entries, for the definition alone); else `{"provider", "model", "api", "options": [{"name", "sent_as": field \| null, "as"?, "minimum"?, "maximum"?, "default"?, "enum"?, "from": {…}, …}]}` |
 | `providers list` | `[{"name", "template", "url", "api", "apis", "default_model", "hosted_models", "hosted_model_fields", "key_source"}]`; `api` is the catch-all binding's API, `apis` every binding's; `key_source` ∈ `"file" \| "env" \| "config" \| null` |

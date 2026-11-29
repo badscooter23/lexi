@@ -11,6 +11,12 @@ use lexi_host::sessions::{self, SessionEvent};
 pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
     match cmd {
         SessionCmd::New {
+            from: Some(from),
+            summarizer,
+            title,
+            ..
+        } => new_from(io, &from, summarizer.as_deref(), title).await,
+        SessionCmd::New {
             with,
             title,
             system,
@@ -21,6 +27,7 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
             auto_synthesize,
             keep,
             tools,
+            ..
         } => {
             let mut review = match review_patch(
                 judge.as_deref(),
@@ -86,8 +93,182 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
             turn,
             with,
         } => continue_with(io, session, turn, with.as_deref()),
+        SessionCmd::Usage { id, message } => usage(io, id, message.as_deref()),
+        SessionCmd::Compress {
+            session,
+            turns,
+            with,
+            clear,
+        } => compress(io, session, turns, with.as_deref(), clear).await,
+        SessionCmd::Prune { session, turns } => prune(io, session, turns),
         SessionCmd::Rm { ids } => rm(io, &ids),
     }
+}
+
+/// `12.3k` / `850`.
+fn tokens_text(n: u64) -> String {
+    if n >= 10_000 {
+        format!("{}k", (n as f64 / 1000.0).round() as u64)
+    } else if n >= 1000 {
+        format!("{:.1}k", n as f64 / 1000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+/// "This session is near X's limit: about 165k of 200k tokens." — or None.
+fn near_limit_text(u: &Value) -> Option<String> {
+    if u["near"] != true {
+        return None;
+    }
+    let w = &u["worst"];
+    Some(format!(
+        "this session is near {}'s limit: about {} of {} tokens. \
+         `lexi session compress` summarizes the oldest turns, `lexi session prune --turns N` leaves them out, \
+         `lexi session new --from ID` starts over from a summary",
+        scalar(w.get("label")),
+        tokens_text(w["tokens"].as_u64().unwrap_or(0)),
+        tokens_text(w["window"].as_u64().unwrap_or(0)),
+    ))
+}
+
+fn usage(io: &mut Io<'_>, id: Option<String>, message: Option<&str>) -> u8 {
+    let id = match which(id) {
+        Ok(id) => id,
+        Err(e) => return io.fail(e),
+    };
+    let u = match sessions::session_usage(&id, message) {
+        Ok(u) => u,
+        Err(e) => return io.fail(e),
+    };
+    let rows = u["participants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            vec![
+                scalar(r.get("label")),
+                tokens_text(r["tokens"].as_u64().unwrap_or(0)),
+                r["window"]
+                    .as_u64()
+                    .map(tokens_text)
+                    .unwrap_or_else(|| "?".into()),
+                r["share"]
+                    .as_f64()
+                    .map(|s| format!("{:.0}%", s * 100.0))
+                    .unwrap_or_else(|| "—".into()),
+                match r["from"].as_str() {
+                    Some("reported") => "reported".into(),
+                    _ => "estimate".into(),
+                },
+            ]
+        })
+        .collect();
+    let mut human = table(
+        "Next request",
+        &["Participant", "Tokens", "Window", "Used", "From"],
+        rows,
+    );
+    if let Some(unknown) = u["unknown"].as_array().filter(|a| !a.is_empty()) {
+        human.push_str(&format!(
+            "\nNot counted (window unknown): {}. A configured model can say it: limits: {{context_window: N}}.",
+            unknown.iter().map(|x| scalar(Some(x))).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    if let Some(t) = near_limit_text(&u) {
+        human.push_str(&format!("\n{}{}.", t[..1].to_uppercase(), &t[1..]));
+    }
+    io.result(human, u)
+}
+
+async fn compress(
+    io: &mut Io<'_>,
+    session: Option<String>,
+    turns: Option<usize>,
+    with: Option<&str>,
+    clear: bool,
+) -> u8 {
+    let id = match which(session) {
+        Ok(id) => id,
+        Err(e) => return io.fail(e),
+    };
+    if clear {
+        return match sessions::update_session(&id, &json!({ "summary": null })) {
+            Ok(s) => io.result(
+                format!("Session {id} sends every turn it summarized again."),
+                s,
+            ),
+            Err(e) => io.fail(e),
+        };
+    }
+    let with = match with.map(sessions::parse_participant).transpose() {
+        Ok(w) => w,
+        Err(e) => return io.fail(e),
+    };
+    match sessions::compress_session(&id, turns, with.as_ref(), |_| {}).await {
+        Ok(s) => {
+            let sum = &s["summary"];
+            let human = format!(
+                "Summarized turns 1–{} of session {id} ({}); the summary is sent instead of them from now on:\n{}",
+                scalar(sum.get("through")),
+                scalar(sum.get("by")),
+                scalar(sum.get("text"))
+            );
+            io.result(human, s)
+        }
+        Err(e) => io.fail(e),
+    }
+}
+
+fn prune(io: &mut Io<'_>, session: Option<String>, turns: usize) -> u8 {
+    let id = match which(session) {
+        Ok(id) => id,
+        Err(e) => return io.fail(e),
+    };
+    match sessions::prune_session(&id, turns) {
+        Ok(s) => {
+            let human = if turns == 0 {
+                format!("Session {id} sends every turn again.")
+            } else {
+                format!(
+                    "Session {id} leaves turn{} 1–{turns} out of what it sends (they stay in the transcript).",
+                    if turns == 1 { "" } else { "s" }
+                )
+            };
+            io.result(human, s)
+        }
+        Err(e) => io.fail(e),
+    }
+}
+
+async fn new_from(
+    io: &mut Io<'_>,
+    from: &str,
+    summarizer: Option<&str>,
+    title: Option<String>,
+) -> u8 {
+    let with = match summarizer.map(sessions::parse_participant).transpose() {
+        Ok(w) => w,
+        Err(e) => return io.fail(e),
+    };
+    let s = match sessions::new_session_from_summary(from, with.as_ref(), |_| {}).await {
+        Ok(s) => s,
+        Err(e) => return io.fail(e),
+    };
+    let id = scalar(s.get("id"));
+    let s = match title {
+        Some(t) => match sessions::update_session(&id, &json!({ "title": t })) {
+            Ok(s) => s,
+            Err(e) => return io.fail(e),
+        },
+        None => s,
+    };
+    let human = format!(
+        "Started session {id} with {}, from a summary of {from}:\n{}",
+        participants_text(&s),
+        scalar(s["summary"].get("text"))
+    );
+    io.result(human, s)
 }
 
 /// The session `id`, else the latest.
@@ -497,6 +678,12 @@ async fn send(
     if text.trim().is_empty() {
         return io.fail("give a message to send (or --prompt NAME)");
     }
+    if let Some(t) = sessions::session_usage(&id, Some(&text))
+        .ok()
+        .and_then(|u| near_limit_text(&u))
+    {
+        io.warn(t);
+    }
     let (single, labels) = sessions::get_session(&id)
         .map(|s| {
             (
@@ -649,13 +836,35 @@ fn show(io: &mut Io<'_>, id: Option<String>, turn: Option<usize>) -> u8 {
     if let Some(sys) = s["system"].as_str().filter(|x| !x.is_empty()) {
         lines.push(format!("System: {sys}"));
     }
+    let pruned = s["pruned"].as_u64().unwrap_or(0) as usize;
+    let through = s["summary"]["through"].as_u64().map(|n| n as usize);
+    let summary_sent = through.is_some_and(|th| th >= pruned);
+    if let Some(text) = s["summary"]["text"].as_str() {
+        let what = match (through, s["summary"]["from"].as_str()) {
+            (Some(0), Some(from)) => format!("a summary of session {from}"),
+            (Some(th), _) => format!("a summary of turns 1–{th}"),
+            _ => "a summary".into(),
+        };
+        let sent = if summary_sent { "" } else { " (not sent)" };
+        lines.push(format!(
+            "\n━━ Summary · {what}, by {}{sent}\n{text}",
+            scalar(s["summary"].get("by"))
+        ));
+    }
     for t in &turns {
         let n = t["n"].as_u64().unwrap_or(0) as usize;
         if turn.is_some_and(|want| want != n) {
             continue;
         }
         let msg = lexi_core::message_ir::text_of(&lexi_core::message_from_dict(&t["message"]));
-        lines.push(format!("\n━━ Turn {n} · you\n{msg}"));
+        let mark = if summary_sent && through.is_some_and(|th| n <= th) {
+            "  (summarized)"
+        } else if n <= pruned {
+            "  (not sent)"
+        } else {
+            ""
+        };
+        lines.push(format!("\n━━ Turn {n} · you{mark}\n{msg}"));
         let carried = sessions::carried_reply(t);
         let chosen = carried["participant"].as_str();
         let why = match carried["why"].as_str() {

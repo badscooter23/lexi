@@ -991,7 +991,7 @@ pub fn prepare_chat(
                 .map_err(|e| HostError::Invalid(format!("{provider} ({model}): {e}")))?;
             layer.paths.extend(tl.paths);
             layer.prepend.extend(tl.prepend);
-        } else {
+        } else if t["messages"].as_array().is_some_and(|m| m.len() > 1) {
             warnings_early.push(format!(
                 "{what} takes no conversation: only the last message was sent"
             ));

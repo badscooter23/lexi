@@ -1056,9 +1056,51 @@ fn session_op(path: &str, body: Value) -> Result<Value, String> {
                 body.get("participant").and_then(Value::as_str),
             )
         }
+        "usage" => sessions::session_usage(&id()?, body.get("message").and_then(Value::as_str)),
+        "prune" => {
+            let turns = body.get("turns").and_then(Value::as_u64).unwrap_or(0) as usize;
+            sessions::prune_session(&id()?, turns)
+        }
+        "file" => return session_file(&id()?, &body),
         other => return Err(format!("unknown sessions operation {other:?}")),
     };
     r.map_err(|e| e.to_string())
+}
+
+/// `POST /api/sessions/file` — `{id, path}`: a file a reply in session `id`
+/// saved (an image), as `{data_url, path}`. Only files inside that
+/// session's folder are read.
+fn session_file(id: &str, body: &Value) -> Result<Value, String> {
+    use base64::prelude::*;
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(format!("invalid session id {id:?}"));
+    }
+    let path = body
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or("path is required")?;
+    let dir = config::lexi_home().join("sessions").join(id);
+    let dir = std::fs::canonicalize(&dir).map_err(|_| format!("no session {id:?}"))?;
+    let file = std::fs::canonicalize(path).map_err(|_| format!("{path} is gone"))?;
+    if !file.starts_with(&dir) {
+        return Err("that file isn't one of this session's".into());
+    }
+    let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
+    let ext = file
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let media = match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => "image/png",
+    };
+    Ok(json!({
+        "path": path,
+        "data_url": format!("data:{media};base64,{}", BASE64_STANDARD.encode(bytes)),
+    }))
 }
 
 /// A session event as the JSON the Chat tab reads: `{event: "started",
@@ -1105,8 +1147,11 @@ pub async fn session_send(
 }
 
 /// Judge (`kind: "judge"`) or synthesize (`"synthesize"`) turn `turn` of
-/// session `id` (default: the last), streaming its events. Returns the
-/// judgement or the synthesis.
+/// session `id` (default: the last), streaming its events; returns the
+/// judgement or the synthesis. `"compress"` summarizes the oldest `turn`
+/// turns (default: all but the last two; returns the session), and
+/// `"new_from_summary"` starts a new session from a summary of this one
+/// (returns the new session); the summary streams as participant `summary`.
 pub async fn session_review(
     id: String,
     kind: String,
@@ -1119,6 +1164,8 @@ pub async fn session_review(
     let r = match kind.as_str() {
         "judge" => lexi_host::sessions::judge_turn(&id, turn, emit).await,
         "synthesize" => lexi_host::sessions::synthesize_turn(&id, turn, emit).await,
+        "compress" => lexi_host::sessions::compress_session(&id, turn, None, emit).await,
+        "new_from_summary" => lexi_host::sessions::new_session_from_summary(&id, None, emit).await,
         other => return Err(format!("unknown review {other:?}")),
     };
     r.map_err(|e| e.to_string())

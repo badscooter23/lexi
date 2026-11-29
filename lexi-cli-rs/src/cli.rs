@@ -268,12 +268,25 @@ pub enum ConfigCmd {
 
 #[derive(Debug, Subcommand)]
 pub enum SessionCmd {
-    /// Start a session; it becomes the latest one.
+    /// Start a session; it becomes the latest one. With --from, a new
+    /// session from a summary of another (its participants and settings).
     New {
         /// A participant: PROVIDER[#KEY][:MODEL] (repeatable). Their ids are
         /// p1, p2, … in this order.
-        #[arg(long = "with", value_name = "PROVIDER[#KEY][:MODEL]", required = true)]
+        #[arg(
+            long = "with",
+            value_name = "PROVIDER[#KEY][:MODEL]",
+            required_unless_present = "from"
+        )]
         with: Vec<String>,
+        /// Start from a summary of this session: a model (--summarizer, else
+        /// its synthesizer, judge or first participant) summarizes it, and
+        /// the new session sends the summary before its first message.
+        #[arg(long, value_name = "ID", conflicts_with_all = ["with", "set", "judge", "synthesizer", "auto_judge", "auto_synthesize", "keep", "tools", "system"])]
+        from: Option<String>,
+        /// With --from: the model that writes the summary.
+        #[arg(long, value_name = "PROVIDER[#KEY][:MODEL]", requires = "from")]
+        summarizer: Option<String>,
         /// The session's title (default: its first message).
         #[arg(long)]
         title: Option<String>,
@@ -402,6 +415,43 @@ pub enum SessionCmd {
         /// `synthesis`.
         #[arg(long = "with", value_name = "P")]
         with: Option<String>,
+    },
+    /// How close each participant's next request is to its model's context
+    /// window (the session warns past 80%).
+    Usage {
+        /// The session (default: the latest).
+        id: Option<String>,
+        /// Count this message in too.
+        #[arg(long)]
+        message: Option<String>,
+    },
+    /// Summarize the oldest turns: the summary is sent instead of them from
+    /// now on (they stay in the transcript, marked summarized).
+    Compress {
+        /// The session (default: the latest).
+        #[arg(long, short)]
+        session: Option<String>,
+        /// How many of the oldest turns to summarize (default: all but the
+        /// last two).
+        #[arg(long)]
+        turns: Option<usize>,
+        /// The model that writes the summary (default: the synthesizer, else
+        /// the judge, else the first participant).
+        #[arg(long = "with", value_name = "PROVIDER[#KEY][:MODEL]")]
+        with: Option<String>,
+        /// Stop sending the summary: the turns it covered are sent again.
+        #[arg(long, conflicts_with_all = ["turns", "with"])]
+        clear: bool,
+    },
+    /// Leave the oldest turns out of what's sent (they stay in the
+    /// transcript, marked not sent); --turns 0 sends every turn again.
+    Prune {
+        /// The session (default: the latest).
+        #[arg(long, short)]
+        session: Option<String>,
+        /// How many of the oldest turns to leave out.
+        #[arg(long)]
+        turns: usize,
     },
     /// Delete sessions and their files.
     #[command(visible_aliases = ["del", "delete"])]
