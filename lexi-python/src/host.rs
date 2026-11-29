@@ -299,6 +299,39 @@ fn _respond<'py>(
     to_py(py, &out)
 }
 
+/// The session `id` names, else the latest one.
+fn session_id(a: &Args) -> PyResult<String> {
+    match a.opt_str("id") {
+        Some(id) => Ok(id.to_string()),
+        None => lexi_host::sessions::latest_session_id()
+            .map_err(lexi_err)?
+            .ok_or_else(|| lexi_err("no sessions yet: start one with lexi.sessions.new()")),
+    }
+}
+
+/// Send a turn to every participant of session `id` (else the latest) and
+/// wait for every reply; returns the turn.
+#[pyfunction]
+#[pyo3(signature = (id, message))]
+fn _session_send<'py>(
+    py: Python<'py>,
+    id: Option<String>,
+    message: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    ensure_home()?;
+    let id = match id {
+        Some(id) => id,
+        None => lexi_host::sessions::latest_session_id()
+            .map_err(lexi_err)?
+            .ok_or_else(|| lexi_err("no sessions yet: start one with lexi.sessions.new()"))?,
+    };
+    let message = from_py(message)?;
+    let turn = block_on(py, async move {
+        lexi_host::sessions::send_turn(&id, &message, |_| {}).await
+    })?;
+    to_py(py, &turn)
+}
+
 #[pyfunction]
 fn _submit<'py>(
     py: Python<'py>,
@@ -861,6 +894,30 @@ fn _admin<'py>(py: Python<'py>, op: &str, args: &Bound<'py, PyAny>) -> PyResult<
         }
 
         // options
+        // sessions
+        "sessions.new" => {
+            lexi_host::sessions::new_session(&Value::Object(a.map("spec"))).map_err(e)?
+        }
+        "sessions.list" => json!(lexi_host::sessions::list_sessions().map_err(e)?),
+        "sessions.get" => lexi_host::sessions::get_session(&session_id(&a)?).map_err(e)?,
+        "sessions.update" => {
+            lexi_host::sessions::update_session(&session_id(&a)?, &Value::Object(a.map("patch")))
+                .map_err(e)?
+        }
+        "sessions.remove" => {
+            let id = a.str("id")?;
+            lexi_host::sessions::remove_session(id).map_err(e)?;
+            json!({ "removed": id })
+        }
+        "sessions.carry" => {
+            let turn = a.0.get("turn").and_then(Value::as_u64).unwrap_or(0) as usize;
+            lexi_host::sessions::choose_reply(&session_id(&a)?, turn, a.opt_str("participant"))
+                .map_err(e)?
+        }
+        "sessions.participant" => {
+            lexi_host::sessions::parse_participant(a.str("spec")?).map_err(e)?
+        }
+
         "options.list" => lexi_host::options::list_options(a.opt_str("api")).map_err(e)?,
         "options.show_api" => lexi_host::options::options_for_api(a.str("api")?).map_err(e)?,
         "options.show" => lexi_host::options::options_for(
@@ -999,6 +1056,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ChatStream>()?;
     m.add_function(wrap_pyfunction!(_prepare, m)?)?;
     m.add_function(wrap_pyfunction!(_respond, m)?)?;
+    m.add_function(wrap_pyfunction!(_session_send, m)?)?;
     m.add_function(wrap_pyfunction!(_submit, m)?)?;
     m.add_function(wrap_pyfunction!(_stream, m)?)?;
     m.add_function(wrap_pyfunction!(_job_status, m)?)?;

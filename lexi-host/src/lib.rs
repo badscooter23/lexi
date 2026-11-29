@@ -18,6 +18,7 @@ mod keystore;
 pub mod models;
 pub mod options;
 pub mod respond;
+pub mod sessions;
 pub mod upload;
 
 use thiserror::Error;

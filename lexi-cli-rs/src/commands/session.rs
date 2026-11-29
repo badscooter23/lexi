@@ -1,0 +1,513 @@
+//! `session` — chat sessions (`docs/session-design.md`): conversations
+//! with several models at once, kept in the Lexi home.
+
+use serde_json::{json, Map, Value};
+
+use crate::cli::SessionCmd;
+use crate::output::{scalar, table, Io, EXIT_FAILURE};
+
+use lexi_host::sessions::{self, SessionEvent};
+
+pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
+    match cmd {
+        SessionCmd::New {
+            with,
+            title,
+            system,
+            set,
+        } => new(io, &with, title, system, &set),
+        SessionCmd::Send {
+            session,
+            prompt,
+            text,
+        } => send(io, session, prompt, &text).await,
+        SessionCmd::List => list(io),
+        SessionCmd::Show { id, turn } => show(io, id, turn),
+        SessionCmd::Edit {
+            id,
+            title,
+            system,
+            add,
+            remove,
+            set,
+            unset,
+        } => edit(io, id, title, system, &add, &remove, &set, &unset),
+        SessionCmd::Continue {
+            session,
+            turn,
+            with,
+        } => continue_with(io, session, turn, with.as_deref()),
+        SessionCmd::Rm { ids } => rm(io, &ids),
+    }
+}
+
+/// The session `id`, else the latest.
+fn which(id: Option<String>) -> Result<String, String> {
+    match id {
+        Some(id) => Ok(id),
+        None => sessions::latest_session_id()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| {
+                "no sessions yet: start one with `lexi session new --with PROVIDER`".into()
+            }),
+    }
+}
+
+/// The participant `who` names: its id, its label, or a provider (when only
+/// one participant uses it).
+fn participant_id(participants: &[Value], who: &str) -> Result<String, String> {
+    if let Some(p) = participants
+        .iter()
+        .find(|p| p["id"] == who || p["label"] == who)
+    {
+        return Ok(scalar(p.get("id")));
+    }
+    let by_provider: Vec<&Value> = participants
+        .iter()
+        .filter(|p| p["provider"] == who)
+        .collect();
+    match by_provider.as_slice() {
+        [p] => Ok(scalar(p.get("id"))),
+        [] => Err(format!(
+            "no participant {who:?} (they are {})",
+            participants
+                .iter()
+                .map(|p| format!("{} {}", scalar(p.get("id")), scalar(p.get("label"))))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+        _ => Err(format!(
+            "{who:?} is several participants: use its id (p1, p2, …)"
+        )),
+    }
+}
+
+/// `P:path=value` settings as `{participant id: {path: value}}`.
+fn settings_patch(
+    participants: &[Value],
+    set: &[String],
+    unset: &[String],
+) -> Result<Value, String> {
+    let mut out: Map<String, Value> = Map::new();
+    for raw in set {
+        let (who, rest) = raw
+            .split_once(':')
+            .ok_or_else(|| format!("--set is P:path=value, not {raw:?}"))?;
+        let (path, v) = crate::coerce::parse_set_arg(rest)?;
+        let id = participant_id(participants, who)?;
+        out.entry(id).or_insert_with(|| json!({}))[path] = v;
+    }
+    for raw in unset {
+        let (who, path) = raw
+            .split_once(':')
+            .ok_or_else(|| format!("--unset is P:path, not {raw:?}"))?;
+        let id = participant_id(participants, who)?;
+        out.entry(id).or_insert_with(|| json!({}))[path.to_string()] = Value::Null;
+    }
+    Ok(Value::Object(out))
+}
+
+fn new(
+    io: &mut Io<'_>,
+    with: &[String],
+    title: Option<String>,
+    system: Option<String>,
+    set: &[String],
+) -> u8 {
+    let mut participants = Vec::new();
+    for spec in with {
+        match sessions::parse_participant(spec) {
+            Ok(p) => participants.push(p),
+            Err(e) => return io.fail(e),
+        }
+    }
+    let s = match sessions::new_session(
+        &json!({ "title": title, "system": system, "participants": participants }),
+    ) {
+        Ok(s) => s,
+        Err(e) => return io.fail(e),
+    };
+    let id = scalar(s.get("id"));
+    let s = if set.is_empty() {
+        s
+    } else {
+        let ps = s["participants"].as_array().cloned().unwrap_or_default();
+        let patch = match settings_patch(&ps, set, &[]) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = sessions::remove_session(&id);
+                return io.fail(e);
+            }
+        };
+        match sessions::update_session(&id, &json!({ "settings": patch })) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = sessions::remove_session(&id);
+                return io.fail(e);
+            }
+        }
+    };
+    let who = participants_text(&s);
+    io.result(format!("Started session {id} with {who}."), s)
+}
+
+fn participants_text(s: &Value) -> String {
+    s["participants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| format!("{} ({})", scalar(p.get("label")), scalar(p.get("id"))))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `1.2 s to first token · 8.4 s · 640 tokens · 76 tok/s`.
+pub(crate) fn stats_line(stats: &Value) -> String {
+    let secs = |ms: &Value| format!("{:.1} s", ms.as_f64().unwrap_or(0.0) / 1000.0);
+    let mut parts = Vec::new();
+    if let Some(f) = stats.get("first_token_ms") {
+        parts.push(format!("{} to first token", secs(f)));
+    }
+    if let Some(t) = stats.get("total_ms") {
+        parts.push(secs(t));
+    }
+    if let Some(o) = stats.get("output_tokens") {
+        parts.push(format!("{} tokens", scalar(Some(o))));
+    }
+    if let Some(r) = stats.get("tokens_per_sec") {
+        parts.push(format!("{} tok/s", scalar(Some(r))));
+    }
+    parts.join(" · ")
+}
+
+fn reply_head(r: &Value) -> String {
+    let stats = stats_line(&r["stats"]);
+    let model = r["model"]
+        .as_str()
+        .filter(|m| !r["label"].as_str().unwrap_or("").contains(m));
+    let who = match model {
+        Some(m) => format!("{} · {m}", scalar(r.get("label"))),
+        None => scalar(r.get("label")),
+    };
+    if r["status"] == "done" {
+        format!("── {who}  {stats}")
+    } else {
+        format!("── {who}  failed after {stats}")
+    }
+}
+
+fn reply_body(r: &Value) -> String {
+    let mut out = String::new();
+    if r["status"] == "done" {
+        out.push_str(r["text"].as_str().unwrap_or(""));
+        for a in r["artifacts"].as_array().into_iter().flatten() {
+            out.push_str(&format!(
+                "\n[saved {}: {}]",
+                scalar(a.get("type")),
+                scalar(a.get("path"))
+            ));
+        }
+    } else {
+        out.push_str(&format!("error: {}", scalar(r.get("error"))));
+    }
+    out
+}
+
+async fn send(
+    io: &mut Io<'_>,
+    session: Option<String>,
+    prompt: Option<String>,
+    text: &[String],
+) -> u8 {
+    let id = match which(session) {
+        Ok(id) => id,
+        Err(e) => return io.fail(e),
+    };
+    let text = match (prompt, text) {
+        (Some(_), t) if !t.is_empty() => {
+            return io.fail("give the message or --prompt NAME, not both")
+        }
+        (Some(name), _) => match lexi_host::config::resolve_prompt(Some(&name)) {
+            Ok(p) => scalar(p.get("prompt")),
+            Err(e) => return io.fail(e),
+        },
+        (None, t) if t.len() == 1 && t[0] == "-" => match io.read_text("Message: ") {
+            Ok(t) => t.trim_end().to_string(),
+            Err(e) => return io.fail(e),
+        },
+        (None, t) => t.join(" "),
+    };
+    if text.trim().is_empty() {
+        return io.fail("give a message to send (or --prompt NAME)");
+    }
+    let single = sessions::get_session(&id)
+        .map(|s| s["participants"].as_array().map_or(0, Vec::len) == 1)
+        .unwrap_or(false);
+    let json_mode = io.json;
+    let color = io.color;
+    let result = {
+        let (out, err) = (&mut *io.out, &mut *io.err);
+        let mut streamed = false;
+        let mut on_event = |ev: SessionEvent| {
+            if json_mode {
+                return;
+            }
+            match ev {
+                SessionEvent::Started { label, .. } if single => {
+                    let _ = writeln!(err, "{}", crate::output::dim(&format!("── {label}"), color));
+                }
+                SessionEvent::Delta { text, .. } if single => {
+                    let _ = write!(out, "{text}");
+                    let _ = out.flush();
+                    streamed = true;
+                }
+                SessionEvent::Done { reply } => {
+                    if single && streamed {
+                        let _ = writeln!(out);
+                        let _ = writeln!(
+                            err,
+                            "{}",
+                            crate::output::dim(&stats_line(&reply["stats"]), color)
+                        );
+                        if reply["status"] != "done" {
+                            let _ = writeln!(out, "{}", reply_body(&reply));
+                        }
+                    } else {
+                        let _ = writeln!(out, "{}", crate::output::dim(&reply_head(&reply), color));
+                        let _ = writeln!(out, "{}\n", reply_body(&reply));
+                    }
+                    let _ = out.flush();
+                }
+                _ => {}
+            }
+        };
+        sessions::send_turn(
+            &id,
+            &json!({ "role": "user", "content": text }),
+            &mut on_event,
+        )
+        .await
+    };
+    match result {
+        Ok(turn) => {
+            let any_done = turn["replies"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|r| r["status"] == "done");
+            if json_mode {
+                io.json_line(&json!({ "session": id, "turn": turn }));
+            }
+            if any_done {
+                crate::output::EXIT_OK
+            } else {
+                EXIT_FAILURE
+            }
+        }
+        Err(e) => io.fail(e),
+    }
+}
+
+fn list(io: &mut Io<'_>) -> u8 {
+    let all = match sessions::list_sessions() {
+        Ok(v) => v,
+        Err(e) => return io.fail(e),
+    };
+    let human = if all.is_empty() {
+        "No sessions yet: start one with `lexi session new --with PROVIDER`.".to_string()
+    } else {
+        let rows = all
+            .iter()
+            .map(|s| {
+                vec![
+                    scalar(s.get("id")),
+                    scalar(s.get("title")),
+                    scalar(s.get("updated"))
+                        .replace('T', " ")
+                        .trim_end_matches('Z')
+                        .to_string(),
+                    scalar(s.get("turns")),
+                    s["participants"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|p| scalar(Some(p)))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ]
+            })
+            .collect();
+        table(
+            "Sessions",
+            &["Id", "Title", "Updated (UTC)", "Turns", "Participants"],
+            rows,
+        )
+    };
+    io.result(human, Value::Array(all))
+}
+
+fn show(io: &mut Io<'_>, id: Option<String>, turn: Option<usize>) -> u8 {
+    let id = match which(id) {
+        Ok(id) => id,
+        Err(e) => return io.fail(e),
+    };
+    let s = match sessions::get_session(&id) {
+        Ok(s) => s,
+        Err(e) => return io.fail(e),
+    };
+    let turns = s["turns"].as_array().cloned().unwrap_or_default();
+    if let Some(n) = turn {
+        if n == 0 || n > turns.len() {
+            return io.fail(format_args!("this session has {} turns", turns.len()));
+        }
+    }
+    let mut lines = vec![format!(
+        "Session {id} — {} ({} turn{})\nWith {}",
+        if s["title"].as_str().unwrap_or("").is_empty() {
+            "untitled".to_string()
+        } else {
+            format!("\"{}\"", scalar(s.get("title")))
+        },
+        turns.len(),
+        if turns.len() == 1 { "" } else { "s" },
+        participants_text(&s)
+    )];
+    if let Some(sys) = s["system"].as_str().filter(|x| !x.is_empty()) {
+        lines.push(format!("System: {sys}"));
+    }
+    for t in &turns {
+        let n = t["n"].as_u64().unwrap_or(0) as usize;
+        if turn.is_some_and(|want| want != n) {
+            continue;
+        }
+        let msg = lexi_core::message_ir::text_of(&lexi_core::message_from_dict(&t["message"]));
+        lines.push(format!("\n━━ Turn {n} · you\n{msg}"));
+        let chosen = t["carried"]["participant"].as_str();
+        for r in t["replies"].as_array().into_iter().flatten() {
+            let mark = if chosen.is_some_and(|c| r["participant"] == c) {
+                "  (carried)"
+            } else {
+                ""
+            };
+            lines.push(format!("{}{mark}\n{}", reply_head(r), reply_body(r)));
+        }
+    }
+    let data = match turn {
+        Some(n) => json!({ "id": id, "turn": turns[n - 1] }),
+        None => s.clone(),
+    };
+    io.result(lines.join("\n"), data)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn edit(
+    io: &mut Io<'_>,
+    id: Option<String>,
+    title: Option<String>,
+    system: Option<String>,
+    add: &[String],
+    remove: &[String],
+    set: &[String],
+    unset: &[String],
+) -> u8 {
+    let id = match which(id) {
+        Ok(id) => id,
+        Err(e) => return io.fail(e),
+    };
+    let s = match sessions::get_session(&id) {
+        Ok(s) => s,
+        Err(e) => return io.fail(e),
+    };
+    let ps = s["participants"].as_array().cloned().unwrap_or_default();
+    let mut patch = Map::new();
+    if let Some(t) = title {
+        patch.insert("title".into(), Value::from(t));
+    }
+    if let Some(sys) = system {
+        patch.insert(
+            "system".into(),
+            if sys.is_empty() {
+                Value::Null
+            } else {
+                Value::from(sys)
+            },
+        );
+    }
+    let mut adds = Vec::new();
+    for spec in add {
+        match sessions::parse_participant(spec) {
+            Ok(p) => adds.push(p),
+            Err(e) => return io.fail(e),
+        }
+    }
+    if !adds.is_empty() {
+        patch.insert("add".into(), Value::Array(adds));
+    }
+    let mut removes = Vec::new();
+    for who in remove {
+        match participant_id(&ps, who) {
+            Ok(id) => removes.push(Value::from(id)),
+            Err(e) => return io.fail(e),
+        }
+    }
+    if !removes.is_empty() {
+        patch.insert("remove".into(), Value::Array(removes));
+    }
+    if !set.is_empty() || !unset.is_empty() {
+        match settings_patch(&ps, set, unset) {
+            Ok(p) => {
+                patch.insert("settings".into(), p);
+            }
+            Err(e) => return io.fail(e),
+        }
+    }
+    if patch.is_empty() {
+        return io
+            .fail("nothing to change: give --title, --system, --add, --remove, --set or --unset");
+    }
+    match sessions::update_session(&id, &Value::Object(patch)) {
+        Ok(s) => io.result(
+            format!("Updated session {id}: with {}.", participants_text(&s)),
+            s,
+        ),
+        Err(e) => io.fail(e),
+    }
+}
+
+fn continue_with(io: &mut Io<'_>, session: Option<String>, turn: usize, with: Option<&str>) -> u8 {
+    let id = match which(session) {
+        Ok(id) => id,
+        Err(e) => return io.fail(e),
+    };
+    let who = match (with, sessions::get_session(&id)) {
+        (None, _) => None,
+        (Some(w), Ok(s)) => {
+            let ps = s["participants"].as_array().cloned().unwrap_or_default();
+            // A participant since removed can still be named by its id or label.
+            Some(participant_id(&ps, w).unwrap_or_else(|_| w.to_string()))
+        }
+        (Some(_), Err(e)) => return io.fail(e),
+    };
+    match sessions::choose_reply(&id, turn, who.as_deref()) {
+        Ok(s) => {
+            let msg = match &who {
+                Some(w) => format!("Turn {turn} now carries {w}'s reply into the conversation."),
+                None => format!("Turn {turn} carries each participant's own reply again."),
+            };
+            io.result(msg, s["turns"][turn - 1].clone())
+        }
+        Err(e) => io.fail(e),
+    }
+}
+
+fn rm(io: &mut Io<'_>, ids: &[String]) -> u8 {
+    for id in ids {
+        if let Err(e) = sessions::remove_session(id) {
+            return io.fail(e);
+        }
+    }
+    io.result(
+        format!("Removed {}.", ids.join(", ")),
+        json!({ "removed": ids }),
+    )
+}

@@ -295,6 +295,96 @@ lexi config rm <KEY>
 
 - `<KEY>`
 
+## `session`
+
+Chat sessions: conversations with several models at once, each turn sent to every participant, kept in your Lexi home
+
+#### `session new`
+
+Start a session; it becomes the latest one
+
+```
+lexi session new [OPTIONS] --with <PROVIDER[#KEY][:MODEL]>
+```
+
+- `--with` — A participant: PROVIDER[#KEY][:MODEL] (repeatable). Their ids are p1, p2, … in this order
+- `--title` — The session's title (default: its first message)
+- `--system` — The system prompt every participant gets
+- `--set` — A participant's setting, in its API's own field names: P:path=value, P a participant id (p1) or provider (repeatable)
+
+#### `session send`
+
+Send a message to every participant; each reply prints as it finishes
+
+```
+lexi session send [OPTIONS] [TEXT]...
+```
+
+- `-s, --session` — The session (default: the latest)
+- `--prompt` — Send a saved prompt's text
+- `<TEXT>` — The message (`-` reads stdin)
+
+#### `session list`
+
+Aliases: `ls`
+
+List the sessions, the most recently used first
+
+```
+lexi session list
+```
+
+#### `session show`
+
+Show a session's transcript (default: the latest)
+
+```
+lexi session show [OPTIONS] [ID]
+```
+
+- `<ID>`
+- `--turn` — Only this turn
+
+#### `session edit`
+
+Change a session: title, system prompt, participants, settings
+
+```
+lexi session edit [OPTIONS] [ID]
+```
+
+- `<ID>` — The session (default: the latest)
+- `--title`
+- `--system` — The system prompt ("" removes it)
+- `--add` — Add a participant: PROVIDER[#KEY][:MODEL] (repeatable)
+- `--remove` — Remove a participant: its id (p2) or label (repeatable)
+- `--set` — Set a participant's setting: P:path=value (repeatable)
+- `--unset` — Remove a participant's setting: P:path (repeatable)
+
+#### `session continue`
+
+Choose the reply a turn carries into the conversation (what every participant sees next); without --with, clear the choice
+
+```
+lexi session continue [OPTIONS] --turn <TURN>
+```
+
+- `-s, --session` — The session (default: the latest)
+- `--turn` — The turn (1, 2, …)
+- `--with` — The participant whose reply to carry: its id (p1) or label
+
+#### `session rm`
+
+Aliases: `del`, `delete`
+
+Delete sessions and their files
+
+```
+lexi session rm <IDS>...
+```
+
+- `<IDS>`
+
 ## `prompts`
 
 Manage saved prompts

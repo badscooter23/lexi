@@ -57,6 +57,12 @@ not enforced). The wheel's engine functions (`lexi.compose_request_body`, …) w
 | What each common option is for a provider's model, or an API definition alone (field, default, range) | `options_for`, `options_for_api` | `options show` | `lexi.options.show` | — |
 | Read config | `load_config`, `settings` | `config list` | `lexi.config.list`, `lexi.config.get` | Config |
 | Write config | `set_config`, `delete_config` | `config set`, `config rm` | `lexi.config.set`, `lexi.config.remove` | Config |
+| Start a chat session (participants: provider, key, model, settings) | `new_session`, `parse_participant` | `session new` | `lexi.sessions.new` | — |
+| Send a turn to every participant (each with the shared thread) | `send_turn`, `session_thread` | `session send` | `lexi.sessions.send` | — |
+| List / show chat sessions | `list_sessions`, `get_session`, `latest_session_id` | `session list`, `session show` | `lexi.sessions.list`, `lexi.sessions.get` | — |
+| Change a session (title, system prompt, participants, settings) | `update_session` | `session edit` | `lexi.sessions.update` | — |
+| Choose the reply a turn carries into the conversation | `choose_reply` | `session continue` | `lexi.sessions.carry` | — |
+| Delete chat sessions | `remove_session` | `session rm` | `lexi.sessions.remove` | — |
 | List prompts | `load_prompts`, `prompt_summaries` | `prompts list` | `lexi.prompts.list`, `lexi.prompts.get` | Prompts |
 | Save / remove / activate prompts | `save_prompt`, `delete_prompt`, `set_active_prompt`, `update_prompt` | `prompts set`, `prompts rm`, `prompts activate` | `lexi.prompts.save`, `lexi.prompts.remove`, `lexi.prompts.activate` | Prompts |
 | List / show API definitions | `list_api_defs`, `load_api_raw`, `embedded_api_names`, `api_summaries` | `api list`, `api show` | `lexi.apis.list`, `lexi.apis.show` | API definitions |

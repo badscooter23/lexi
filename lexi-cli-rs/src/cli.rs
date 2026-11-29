@@ -168,6 +168,12 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: ConfigCmd,
     },
+    /// Chat sessions: conversations with several models at once, each turn
+    /// sent to every participant, kept in your Lexi home.
+    Session {
+        #[command(subcommand)]
+        cmd: SessionCmd,
+    },
     /// Manage saved prompts.
     Prompts {
         #[command(subcommand)]
@@ -258,6 +264,90 @@ pub enum ConfigCmd {
     /// Remove a config value.
     #[command(visible_aliases = ["del", "delete"])]
     Rm { key: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SessionCmd {
+    /// Start a session; it becomes the latest one.
+    New {
+        /// A participant: PROVIDER[#KEY][:MODEL] (repeatable). Their ids are
+        /// p1, p2, … in this order.
+        #[arg(long = "with", value_name = "PROVIDER[#KEY][:MODEL]", required = true)]
+        with: Vec<String>,
+        /// The session's title (default: its first message).
+        #[arg(long)]
+        title: Option<String>,
+        /// The system prompt every participant gets.
+        #[arg(long)]
+        system: Option<String>,
+        /// A participant's setting, in its API's own field names:
+        /// P:path=value, P a participant id (p1) or provider (repeatable).
+        #[arg(long = "set", value_name = "P:PATH=VALUE")]
+        set: Vec<String>,
+    },
+    /// Send a message to every participant; each reply prints as it finishes.
+    Send {
+        /// The session (default: the latest).
+        #[arg(long, short)]
+        session: Option<String>,
+        /// Send a saved prompt's text.
+        #[arg(long)]
+        prompt: Option<String>,
+        /// The message (`-` reads stdin).
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        text: Vec<String>,
+    },
+    /// List the sessions, the most recently used first.
+    #[command(visible_alias = "ls")]
+    List,
+    /// Show a session's transcript (default: the latest).
+    Show {
+        id: Option<String>,
+        /// Only this turn.
+        #[arg(long)]
+        turn: Option<usize>,
+    },
+    /// Change a session: title, system prompt, participants, settings.
+    Edit {
+        /// The session (default: the latest).
+        id: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        /// The system prompt ("" removes it).
+        #[arg(long)]
+        system: Option<String>,
+        /// Add a participant: PROVIDER[#KEY][:MODEL] (repeatable).
+        #[arg(long, value_name = "PROVIDER[#KEY][:MODEL]")]
+        add: Vec<String>,
+        /// Remove a participant: its id (p2) or label (repeatable).
+        #[arg(long, value_name = "P")]
+        remove: Vec<String>,
+        /// Set a participant's setting: P:path=value (repeatable).
+        #[arg(long = "set", value_name = "P:PATH=VALUE")]
+        set: Vec<String>,
+        /// Remove a participant's setting: P:path (repeatable).
+        #[arg(long = "unset", value_name = "P:PATH")]
+        unset: Vec<String>,
+    },
+    /// Choose the reply a turn carries into the conversation (what every
+    /// participant sees next); without --with, clear the choice.
+    Continue {
+        /// The session (default: the latest).
+        #[arg(long, short)]
+        session: Option<String>,
+        /// The turn (1, 2, …).
+        #[arg(long)]
+        turn: usize,
+        /// The participant whose reply to carry: its id (p1) or label.
+        #[arg(long = "with", value_name = "P")]
+        with: Option<String>,
+    },
+    /// Delete sessions and their files.
+    #[command(visible_aliases = ["del", "delete"])]
+    Rm {
+        #[arg(required = true)]
+        ids: Vec<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
