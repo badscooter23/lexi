@@ -1,6 +1,6 @@
 # Chat Sessions, Judging and Synthesis — Design
 
-**Status:** accepted · 2026-11-28 · decisions settled (§13) · steps 1 (the thread format), 2 (sessions in the runtime, CLI and Python) 3 (the desktop Chat tab) and 4 (judging and synthesis) implemented
+**Status:** accepted · 2026-11-28 · decisions settled (§13) · steps 1 (the thread format), 2 (sessions in the runtime, CLI and Python) 3 (the desktop Chat tab), 4 (judging and synthesis) and tools (§3.7) implemented
 **Scope:** multi-turn, multi-model chat sessions: the session record, what
 each model sees, judging and synthesizing replies, per-reply stats and a
 scoreboard — in the runtime (`lexi-host`), the CLI, the Python library and
@@ -128,6 +128,28 @@ choices:
 
 A participant whose limit Lexi doesn't know isn't counted, and the notice
 says which ones those are.
+
+### 3.7 Tools (web search)
+
+A session has **tools**: tool presets from the API definitions, such as
+`web_search` (OpenAI's Responses API: its web search tool; Anthropic: its
+web search server tool). They are chosen for the whole session, and a
+participant can override them (its own list, `[]` for none; null follows
+the session's).
+
+- Each participant is sent the session's tools that its API has; a tool its
+  API lacks is left out and noted on the reply (`tools_missing`). NVIDIA's
+  Chat Completions servers don't run tools, so they answer without.
+- Each reply keeps the **sources** it cited (`response.annotations`) and what
+  the provider did (`activity`); while it runs, progress events (`🔍
+  searching the web`) are shown where the API streams them.
+- An API whose stream has no final response event (Anthropic's) loses the
+  citations when streamed, so with tools on its requests are sent buffered
+  (without a time to the first token).
+- The judge and the synthesizer get each answer's sources with it, and no
+  tools of their own.
+- Providers charge per search, besides the tokens the results add; the
+  switch says so.
 
 ## 4. Judging
 

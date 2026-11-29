@@ -221,6 +221,8 @@ session edit --add nvidia --set p1:max_tokens=800 --title "Cat names"
 session edit --judge openai:gpt-4o --auto-judge on   # rank every turn's replies (blind), with reasons and scores
 session synthesize --turn 2                  # one answer written from turn 2's replies (the judge writes it, or --synthesizer)
 session edit --keep carried                  # keep only the reply the conversation continues from
+session edit --tool web_search               # everyone searches the web where its API can (sources listed)
+session edit --participant-tools p2:none     # …except p2 (p2:session follows the session again)
 session rm 20261128-153012-4f2a
 ```
 

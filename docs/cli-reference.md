@@ -316,6 +316,7 @@ lexi session new [OPTIONS] --with <PROVIDER[#KEY][:MODEL]>
 - `--auto-judge` — Judge every turn once its replies are in
 - `--auto-synthesize` — Synthesize every turn once its replies are in (after judging)
 - `--keep` — Keep every reply (all), or only the carried one once a turn is judged or synthesized (carried); dropped replies keep their stats
+- `--tool` — A tool every participant uses where its API has it, e.g. web_search (repeatable; `api show API` lists an API's tools)
 
 #### `session judge`
 
@@ -392,6 +393,8 @@ lexi session edit [OPTIONS] [ID]
 - `--auto-judge` — Judge every turn: on or off
 - `--auto-synthesize` — Synthesize every turn: on or off
 - `--keep` — Keep all replies, or only the carried one: all or carried
+- `--tool` — The session's tools, replacing them: NAME (repeatable), or `none`
+- `--participant-tools` — One participant's tools, overriding the session's: P:NAME[,NAME…], P:none, or P:session (follow the session's)
 
 #### `session continue`
 

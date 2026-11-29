@@ -300,6 +300,10 @@ pub enum SessionCmd {
         /// judged or synthesized (carried); dropped replies keep their stats.
         #[arg(long, value_name = "all|carried")]
         keep: Option<String>,
+        /// A tool every participant uses where its API has it, e.g.
+        /// web_search (repeatable; `api show API` lists an API's tools).
+        #[arg(long = "tool", value_name = "NAME")]
+        tools: Vec<String>,
     },
     /// Have the judge rank a turn's replies (default: the last turn).
     Judge {
@@ -377,6 +381,13 @@ pub enum SessionCmd {
         /// Keep all replies, or only the carried one: all or carried.
         #[arg(long, value_name = "all|carried")]
         keep: Option<String>,
+        /// The session's tools, replacing them: NAME (repeatable), or `none`.
+        #[arg(long = "tool", value_name = "NAME|none")]
+        tools: Vec<String>,
+        /// One participant's tools, overriding the session's:
+        /// P:NAME[,NAME…], P:none, or P:session (follow the session's).
+        #[arg(long = "participant-tools", value_name = "P:NAMES")]
+        participant_tools: Vec<String>,
     },
     /// Choose the reply a turn carries into the conversation (what every
     /// participant sees next); without --with, clear the choice.

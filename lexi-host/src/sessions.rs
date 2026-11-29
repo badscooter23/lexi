@@ -6,7 +6,9 @@
 //! the one you chose, else the synthesis, else the judge's pick, else the
 //! participant's own reply (§3.1). A judge model can rank a turn's replies
 //! and a synthesizer write one answer from them (§4, §5), on request or
-//! after every turn.
+//! after every turn. Tools (web search) are the API definitions' tool
+//! presets, chosen for the whole session with a per-participant override
+//! (§3.7).
 //!
 //! Stored as `sessions/<id>/session.json` in the Lexi home; files a reply
 //! produces (images) go beside it. API keys are never stored, only a key's
@@ -191,6 +193,7 @@ pub fn new_session(spec: &Value) -> Result<Value, HostError> {
         "auto_judge": false,
         "auto_synthesize": false,
         "keep": "all",
+        "tools": [],
         "turns": [],
     });
     apply_review_settings(&mut s, spec)?;
@@ -221,6 +224,9 @@ fn apply_review_settings(s: &mut Value, patch: &Value) -> Result<(), HostError> 
             );
         }
     }
+    if let Some(v) = patch.get("tools") {
+        s["tools"] = Value::Array(tool_list(v)?);
+    }
     if let Some(v) = patch.get("keep") {
         match v.as_str() {
             Some("all") | Some("carried") => s["keep"] = v.clone(),
@@ -232,6 +238,40 @@ fn apply_review_settings(s: &mut Value, patch: &Value) -> Result<(), HostError> 
         }
     }
     Ok(())
+}
+
+/// A list of tool preset names (`["web_search"]`; null or `[]` none).
+fn tool_list(v: &Value) -> Result<Vec<Value>, HostError> {
+    match v {
+        Value::Null => Ok(Vec::new()),
+        Value::Array(a) if a.iter().all(|x| x.as_str().is_some_and(|n| !n.is_empty())) => {
+            let mut out: Vec<Value> = Vec::new();
+            for x in a {
+                if !out.contains(x) {
+                    out.push(x.clone());
+                }
+            }
+            Ok(out)
+        }
+        _ => Err(HostError::Invalid(
+            "tools is a list of tool preset names (like [\"web_search\"])".into(),
+        )),
+    }
+}
+
+/// The tools a participant asks for: its own `tools` (an override, `[]`
+/// none) when it has one, else the session's.
+fn wanted_tools(s: &Value, p: &Value) -> Vec<String> {
+    let list = if p["tools"].is_array() {
+        &p["tools"]
+    } else {
+        &s["tools"]
+    };
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x.as_str().map(String::from))
+        .collect()
 }
 
 /// One session, as saved.
@@ -289,7 +329,9 @@ pub fn latest_session_id() -> Result<Option<String>, HostError> {
 /// Change a session: `patch` is `{title?, system?, add?: [participant…],
 /// remove?: [participant id or label…], settings?: {participant: {path:
 /// value | null}}, judge?, synthesizer?, auto_judge?, auto_synthesize?,
-/// keep?}` (null removes a setting, the judge or the synthesizer). Later turns use the changes;
+/// keep?, tools?: [preset…], participant_tools?: {participant: [preset…] |
+/// null}}` (null removes a setting, the judge or the synthesizer; a
+/// participant's tools null follows the session's). Later turns use the changes;
 /// earlier replies keep what they were sent with. Returns the session.
 pub fn update_session(id: &str, patch: &Value) -> Result<Value, HostError> {
     let mut s = read_session(id)?;
@@ -331,6 +373,19 @@ pub fn update_session(id: &str, patch: &Value) -> Result<Value, HostError> {
             .collect();
         let p = complete_participant(p.clone(), &taken)?;
         s["participants"].as_array_mut().unwrap().push(p);
+    }
+    // Per participant: `{participant: [tool…] | null}` (null: the session's).
+    if let Some(over) = patch.get("participant_tools").and_then(Value::as_object) {
+        for (who, v) in over {
+            let i = find(&s, who).ok_or_else(|| {
+                HostError::Invalid(format!("no participant {who:?} in this session"))
+            })?;
+            s["participants"][i]["tools"] = if v.is_null() {
+                Value::Null
+            } else {
+                Value::Array(tool_list(v)?)
+            };
+        }
     }
     if let Some(settings) = patch.get("settings").and_then(Value::as_object) {
         for (who, fields) in settings {
@@ -529,6 +584,8 @@ pub enum SessionEvent {
     Started { participant: String, label: String },
     /// Streamed text from a participant.
     Delta { participant: String, text: String },
+    /// What a participant's provider is doing (`🔍 searching the web`).
+    Activity { participant: String, label: String },
     /// A participant's reply finished (or failed): the reply as saved.
     Done { reply: Value },
     /// A turn was judged (or the judge failed): the judgement as saved.
@@ -556,14 +613,19 @@ async fn run_participant<F: FnMut(SessionEvent)>(
     on_event: &Mutex<F>,
 ) -> Value {
     let pid = p["id"].as_str().unwrap_or_default().to_string();
-    run_request(p, session_thread(s, &pid, message), files, on_event).await
+    let tools = wanted_tools(s, p);
+    run_request(p, session_thread(s, &pid, message), &tools, files, on_event).await
 }
 
 /// Send `thread` to participant `p` (a participant, the judge or the
-/// synthesizer), timing it: the reply-shaped result, failures included.
+/// synthesizer) with the tool presets in `tools` its API has, timing it:
+/// the reply-shaped result, failures included. The reply says which tools
+/// it was sent with (`tools`), which its API lacks (`tools_missing`), and
+/// the sources it cited (`sources`).
 async fn run_request<F: FnMut(SessionEvent)>(
     p: &Value,
     thread: Value,
+    tools: &[String],
     files: &Path,
     on_event: &Mutex<F>,
 ) -> Value {
@@ -590,19 +652,46 @@ async fn run_request<F: FnMut(SessionEvent)>(
         "settings": p["settings"],
         "started": started_at,
     });
+    // The tools its API has (a tool preset of that name); the rest are noted.
+    let model = p["model"].as_str().map(String::from);
+    let eff = crate::models::resolve_model(&provider, model.as_deref(), None)
+        .map(|r| r.effective)
+        .ok();
+    let presets = eff
+        .as_ref()
+        .map(lexi_core::tool_preset_names)
+        .unwrap_or_default();
+    let (have, missing): (Vec<String>, Vec<String>) =
+        tools.iter().cloned().partition(|t| presets.contains(t));
+    if !have.is_empty() {
+        reply["tools"] = json!(have);
+    }
+    if !missing.is_empty() {
+        reply["tools_missing"] = json!(missing);
+    }
+    // A stream with no final response event loses what the response says
+    // beyond its text (the sources a search found): with tools, such an API
+    // is sent buffered.
+    let keeps_raw = eff
+        .as_ref()
+        .is_some_and(|e| e.pointer("/response/stream/final_event").is_some());
+    let stream = have.is_empty() || keeps_raw;
     let req = crate::ChatRequest {
         prompt: json!({ "prompt": "" }),
         thread: Some(thread),
-        model: p["model"].as_str().map(String::from),
+        model,
         set_paths: settings_paths(&p["settings"]),
+        tool_presets: have,
         ..Default::default()
     };
     // Stream where the API can (for the time to the first token).
     let prepared = config::with_key_sync(key.clone(), || {
+        let buffered = || crate::prepare_chat(&provider, &req, crate::ChatMode::Buffered);
+        if !stream {
+            return buffered();
+        }
         crate::prepare_chat(&provider, &req, crate::ChatMode::Stream).or_else(|e| match e {
-            HostError::Unsupported(_) => {
-                crate::prepare_chat(&provider, &req, crate::ChatMode::Buffered)
-            }
+            HostError::Unsupported(_) => buffered(),
             other => Err(other),
         })
     });
@@ -624,8 +713,8 @@ async fn run_request<F: FnMut(SessionEvent)>(
     }
     let first = Mutex::new(None::<Instant>);
     let result = config::with_key(key, async {
-        crate::run_chat(&chat, |ev| {
-            if let crate::StreamEvent::Delta(text) = ev {
+        crate::run_chat(&chat, |ev| match ev {
+            crate::StreamEvent::Delta(text) => {
                 if let Ok(mut f) = first.lock() {
                     f.get_or_insert_with(Instant::now);
                 }
@@ -634,6 +723,13 @@ async fn run_request<F: FnMut(SessionEvent)>(
                     text: text.to_string(),
                 });
             }
+            crate::StreamEvent::Activity(label) if !label.is_empty() => {
+                emit(SessionEvent::Activity {
+                    participant: pid.clone(),
+                    label: label.to_string(),
+                });
+            }
+            _ => {}
         })
         .await
     })
@@ -670,6 +766,12 @@ async fn run_request<F: FnMut(SessionEvent)>(
             }
             if let Some(m) = d.metadata.get("model") {
                 reply["model"] = m.clone();
+            }
+            if !d.sources.is_empty() {
+                reply["sources"] = json!(d.sources);
+            }
+            if !d.activity.is_empty() {
+                reply["activity"] = Value::from(d.activity.clone());
             }
             reply["text"] = Value::from(res.text.clone());
             match crate::generate::save_artifacts(&chat, &res, files).await {
@@ -847,8 +949,19 @@ fn review_input(s: &Value, i: usize) -> Result<(String, Vec<(String, String)>), 
     for (k, idx) in shuffled(done.len()).into_iter().enumerate() {
         let label = ((b'A' + k as u8) as char).to_string();
         let r = done[idx];
+        let sources: Vec<&str> = r["sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let cited = if sources.is_empty() {
+            String::new()
+        } else {
+            format!("\nSources it cited:\n{}", sources.join("\n"))
+        };
         out.push_str(&format!(
-            "\n<answer label=\"{label}\">\n{}\n</answer>\n",
+            "\n<answer label=\"{label}\">\n{}{cited}\n</answer>\n",
             r["text"].as_str().unwrap_or("")
         ));
         labels.push((label, r["participant"].as_str().unwrap_or("").to_string()));
@@ -938,7 +1051,14 @@ pub async fn judge_turn<F: FnMut(SessionEvent)>(
         "messages": [{ "role": "user", "content": input }],
     });
     let events = Mutex::new(on_event);
-    let r = run_request(&judge, thread, &session_dir(id)?.join("files"), &events).await;
+    let r = run_request(
+        &judge,
+        thread,
+        &[],
+        &session_dir(id)?.join("files"),
+        &events,
+    )
+    .await;
     let mut judgement = json!({
         "judge": s["judge"]["label"],
         "model": r["model"],
@@ -1033,7 +1153,14 @@ pub async fn synthesize_turn<F: FnMut(SessionEvent)>(
         "messages": [{ "role": "user", "content": input }],
     });
     let events = Mutex::new(on_event);
-    let mut r = run_request(&synth, thread, &session_dir(id)?.join("files"), &events).await;
+    let mut r = run_request(
+        &synth,
+        thread,
+        &[],
+        &session_dir(id)?.join("files"),
+        &events,
+    )
+    .await;
     r["by"] = who["label"].clone();
     if let Some(o) = r.as_object_mut() {
         o.remove("request");
@@ -1138,6 +1265,28 @@ mod tests {
         assert_eq!(v["reasons"]["p1"], "right");
         assert!(parse_judgement("no verdict", &labels).is_err());
         assert!(parse_judgement("{\"ranking\": []}", &labels).is_err());
+    }
+
+    #[test]
+    fn a_participants_tools_override_the_sessions() {
+        let s = json!({ "tools": ["web_search"] });
+        assert_eq!(wanted_tools(&s, &json!({})), vec!["web_search"]);
+        assert_eq!(
+            wanted_tools(&s, &json!({ "tools": null })),
+            vec!["web_search"]
+        );
+        assert!(wanted_tools(&s, &json!({ "tools": [] })).is_empty());
+        assert_eq!(
+            wanted_tools(&json!({}), &json!({ "tools": ["image_generation"] })),
+            vec!["image_generation"]
+        );
+        assert!(
+            tool_list(&json!(["web_search", "web_search"]))
+                .unwrap()
+                .len()
+                == 1
+        );
+        assert!(tool_list(&json!("web_search")).is_err());
     }
 
     #[test]
