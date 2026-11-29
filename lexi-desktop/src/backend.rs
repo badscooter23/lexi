@@ -989,9 +989,9 @@ fn open_url(body: Value) -> Result<Value, String> {
 }
 
 /// `POST /api/prompts` — save a prompt (named, or the active `$$` slot when
-/// unnamed): `{name?, prompt, options?: {name: value | null}}` — common
-/// options merged into the saved prompt's (`null` clears one; the prompt's
-/// other fields, like `by_api`, are kept). Returns the refreshed prompt list.
+/// unnamed): `{name?, prompt, options?: {name: value | null}, by_api?: {api:
+/// {path: value} | null}}` — merged into the saved prompt's (`null` clears an
+/// option, or an API's settings). Returns the refreshed prompt list.
 fn prompt_save(body: Value) -> Result<Value, String> {
     let prompt = body
         .get("prompt")
@@ -1000,8 +1000,10 @@ fn prompt_save(body: Value) -> Result<Value, String> {
         .ok_or_else(|| "Prompt text is required".to_string())?;
     let mut fields = Map::new();
     fields.insert("prompt".into(), json!(prompt));
-    if let Some(opts) = body.get("options").and_then(Value::as_object) {
-        fields.insert("options".into(), Value::Object(opts.clone()));
+    for k in ["options", "by_api"] {
+        if let Some(v) = body.get(k).and_then(Value::as_object) {
+            fields.insert(k.into(), Value::Object(v.clone()));
+        }
     }
     // An older page's fields.
     for k in ["max_tokens", "temperature"] {
@@ -1859,16 +1861,23 @@ pub(crate) mod tests {
                 }
             }
         }
-        // Icon buttons on key rows: `keyIconBtn(act, key, 'CMD', …)`.
-        for part in html.split("keyIconBtn('").skip(1) {
-            // The third argument: keyIconBtn('act', key, 'CMD', …).
-            if let Some(arg) = part.split(", ").nth(2) {
-                let name = arg.trim_matches('\'');
-                if !name.is_empty() && !name.contains(' ') {
-                    used.insert(name.to_string());
+        // Icon buttons on key and prompt rows: `keyIconBtn(act, key, 'CMD', …)`,
+        // `promptIconBtn(act, name, 'CMD', …)`.
+        for helper in ["keyIconBtn('", "promptIconBtn('"] {
+            for part in html.split(helper).skip(1) {
+                // The third argument: helper('act', name, 'CMD', …).
+                if let Some(arg) = part.split(", ").nth(2) {
+                    let name = arg.trim_matches('\'');
+                    if !name.is_empty() && !name.contains(' ') && name != "none" {
+                        used.insert(name.to_string());
+                    }
                 }
             }
         }
+        assert!(
+            used.contains("prompt-duplicate"),
+            "the prompt rows' commands are read"
+        );
         assert!(
             used.contains("key-copy"),
             "the icon buttons' commands are read"
