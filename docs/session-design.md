@@ -451,6 +451,10 @@ by the same `lexi-host` code.
 9. **Rename the old Chat tab to Text** (at step 3, when the new Chat tab
    lands).
 
+Coding agents (Claude Code, Codex) as participants come between steps 6 and
+7: [agent-design.md](agent-design.md). The scoreboard and attachments then
+cover agents too.
+
 ## 13. Decisions
 
 Settled 2026-11-28:
