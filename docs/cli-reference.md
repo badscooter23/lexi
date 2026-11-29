@@ -301,13 +301,15 @@ Chat sessions: conversations with several models at once, each turn sent to ever
 
 #### `session new`
 
-Start a session; it becomes the latest one
+Start a session; it becomes the latest one. With --from, a new session from a summary of another (its participants and settings)
 
 ```
-lexi session new [OPTIONS] --with <PROVIDER[#KEY][:MODEL]>
+lexi session new [OPTIONS]
 ```
 
 - `--with` — A participant: PROVIDER[#KEY][:MODEL] (repeatable). Their ids are p1, p2, … in this order
+- `--from` — Start from a summary of this session: a model (--summarizer, else its synthesizer, judge or first participant) summarizes it, and the new session sends the summary before its first message
+- `--summarizer` — With --from: the model that writes the summary
 - `--title` — The session's title (default: its first message)
 - `--system` — The system prompt every participant gets
 - `--set` — A participant's setting, in its API's own field names: P:path=value, P a participant id (p1) or provider (repeatable)
@@ -407,6 +409,41 @@ lexi session continue [OPTIONS] --turn <TURN>
 - `-s, --session` — The session (default: the latest)
 - `--turn` — The turn (1, 2, …)
 - `--with` — The participant whose reply to carry: its id (p1) or label, or `synthesis`
+
+#### `session usage`
+
+How close each participant's next request is to its model's context window (the session warns past 80%)
+
+```
+lexi session usage [OPTIONS] [ID]
+```
+
+- `<ID>` — The session (default: the latest)
+- `--message` — Count this message in too
+
+#### `session compress`
+
+Summarize the oldest turns: the summary is sent instead of them from now on (they stay in the transcript, marked summarized)
+
+```
+lexi session compress [OPTIONS]
+```
+
+- `-s, --session` — The session (default: the latest)
+- `--turns` — How many of the oldest turns to summarize (default: all but the last two)
+- `--with` — The model that writes the summary (default: the synthesizer, else the judge, else the first participant)
+- `--clear` — Stop sending the summary: the turns it covered are sent again
+
+#### `session prune`
+
+Leave the oldest turns out of what's sent (they stay in the transcript, marked not sent); --turns 0 sends every turn again
+
+```
+lexi session prune [OPTIONS] --turns <TURNS>
+```
+
+- `-s, --session` — The session (default: the latest)
+- `--turns` — How many of the oldest turns to leave out
 
 #### `session rm`
 

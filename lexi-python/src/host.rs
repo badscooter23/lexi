@@ -365,6 +365,42 @@ fn _session_review<'py>(
     to_py(py, &out)
 }
 
+/// Compress session `id` (`kind="compress"`: summarize its oldest `turns`
+/// turns; returns the session) or start a new session from a summary of it
+/// (`"new"`; returns the new session), the summary written by `with` (a
+/// participant spec) or the session's synthesizer, judge or first participant.
+#[pyfunction]
+#[pyo3(signature = (id, kind, turns=None, with=None))]
+fn _session_summarize<'py>(
+    py: Python<'py>,
+    id: Option<String>,
+    kind: &str,
+    turns: Option<usize>,
+    with: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    ensure_home()?;
+    let id = match id {
+        Some(id) => id,
+        None => lexi_host::sessions::latest_session_id()
+            .map_err(lexi_err)?
+            .ok_or_else(|| lexi_err("no sessions yet: start one with lexi.sessions.new()"))?,
+    };
+    let with = with.map(from_py).transpose()?.filter(|v| !v.is_null());
+    let new = match kind {
+        "compress" => false,
+        "new" => true,
+        other => return Err(PyValueError::new_err(format!("unknown summary {other:?}"))),
+    };
+    let out = block_on(py, async move {
+        if new {
+            lexi_host::sessions::new_session_from_summary(&id, with.as_ref(), |_| {}).await
+        } else {
+            lexi_host::sessions::compress_session(&id, turns, with.as_ref(), |_| {}).await
+        }
+    })?;
+    to_py(py, &out)
+}
+
 #[pyfunction]
 fn _submit<'py>(
     py: Python<'py>,
@@ -947,6 +983,13 @@ fn _admin<'py>(py: Python<'py>, op: &str, args: &Bound<'py, PyAny>) -> PyResult<
             lexi_host::sessions::choose_reply(&session_id(&a)?, turn, a.opt_str("participant"))
                 .map_err(e)?
         }
+        "sessions.usage" => {
+            lexi_host::sessions::session_usage(&session_id(&a)?, a.opt_str("message")).map_err(e)?
+        }
+        "sessions.prune" => {
+            let turns = a.0.get("turns").and_then(Value::as_u64).unwrap_or(0) as usize;
+            lexi_host::sessions::prune_session(&session_id(&a)?, turns).map_err(e)?
+        }
         "sessions.participant" => {
             lexi_host::sessions::parse_participant(a.str("spec")?).map_err(e)?
         }
@@ -1091,6 +1134,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_respond, m)?)?;
     m.add_function(wrap_pyfunction!(_session_send, m)?)?;
     m.add_function(wrap_pyfunction!(_session_review, m)?)?;
+    m.add_function(wrap_pyfunction!(_session_summarize, m)?)?;
     m.add_function(wrap_pyfunction!(_submit, m)?)?;
     m.add_function(wrap_pyfunction!(_stream, m)?)?;
     m.add_function(wrap_pyfunction!(_job_status, m)?)?;

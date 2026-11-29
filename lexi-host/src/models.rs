@@ -330,6 +330,18 @@ pub fn resolve_model(
         }
     }
 
+    // Limits: the catalog's, then a configured model's own (`limits:
+    // {context_window: 200000}` in configured-models.yaml), which win.
+    let mut limits = cls["limits"].as_object().cloned().unwrap_or_default();
+    if let Some(own) = configured
+        .iter()
+        .find(|x| x.id == model)
+        .and_then(|x| x.metadata.get("limits"))
+        .and_then(Value::as_object)
+    {
+        limits.extend(own.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+
     Ok(ResolvedModel {
         provider: provider.to_string(),
         model,
@@ -337,7 +349,7 @@ pub fn resolve_model(
         kind,
         tags,
         effective,
-        limits: cls["limits"].as_object().cloned().unwrap_or_default(),
+        limits,
     })
 }
 

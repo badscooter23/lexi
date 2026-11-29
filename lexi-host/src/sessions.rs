@@ -8,7 +8,11 @@
 //! and a synthesizer write one answer from them (§4, §5), on request or
 //! after every turn. Tools (web search) are the API definitions' tool
 //! presets, chosen for the whole session with a per-participant override
-//! (§3.7).
+//! (§3.7). A reply can be images (an image model, or a chat model's image
+//! tool); a carried image goes on to the models that take images (§3.3).
+//! Near a model's context window, a session can be compressed (a summary
+//! sent instead of its oldest turns), pruned, or continued in a new session
+//! from a summary (§3.6).
 //!
 //! Stored as `sessions/<id>/session.json` in the Lexi home; files a reply
 //! produces (images) go beside it. API keys are never stored, only a key's
@@ -330,8 +334,9 @@ pub fn latest_session_id() -> Result<Option<String>, HostError> {
 /// remove?: [participant id or label…], settings?: {participant: {path:
 /// value | null}}, judge?, synthesizer?, auto_judge?, auto_synthesize?,
 /// keep?, tools?: [preset…], participant_tools?: {participant: [preset…] |
-/// null}}` (null removes a setting, the judge or the synthesizer; a
-/// participant's tools null follows the session's). Later turns use the changes;
+/// null}, summary?: null}` (null removes a setting, the judge, the
+/// synthesizer or the summary; a participant's tools null follows the
+/// session's). Later turns use the changes;
 /// earlier replies keep what they were sent with. Returns the session.
 pub fn update_session(id: &str, patch: &Value) -> Result<Value, HostError> {
     let mut s = read_session(id)?;
@@ -342,6 +347,16 @@ pub fn update_session(id: &str, patch: &Value) -> Result<Value, HostError> {
         s["system"] = sys.clone();
     }
     apply_review_settings(&mut s, patch)?;
+    // `summary: null` stops sending the summary (the turns it covered are
+    // sent again).
+    if patch.get("summary").is_some_and(Value::is_null) {
+        if let Some(o) = s.as_object_mut() {
+            if o.remove("summary").is_some() {
+                let n = o["turns"].as_array().map_or(0, Vec::len);
+                o.insert("context_changed".into(), Value::from(n));
+            }
+        }
+    }
     let find = |s: &Value, who: &str| -> Option<usize> {
         s["participants"]
             .as_array()?
@@ -474,25 +489,31 @@ pub fn choose_reply(id: &str, turn: usize, who: Option<&str>) -> Result<Value, H
     Ok(s)
 }
 
-/// The text a turn carries into the thread for participant `pid`: the reply
+/// A reply that finished with something to show: text, or files (an image
+/// model's reply has no text).
+fn finished(r: &Value) -> bool {
+    r["status"] == "done"
+        && (r["text"].is_string() || r["artifacts"].as_array().is_some_and(|a| !a.is_empty()))
+}
+
+/// The reply a turn carries into the thread for participant `pid`: the one
 /// you chose (or the synthesis), else the synthesis, else the judge's best,
 /// else that participant's own, else the first that finished. None when no
 /// reply finished (the turn is left out of the thread).
-fn carried_text(turn: &Value, pid: &str) -> Option<String> {
-    let text = |r: &Value| r["text"].as_str().unwrap_or("").to_string();
-    let synthesis = (turn["synthesis"]["status"] == "done").then(|| text(&turn["synthesis"]));
+fn carried_of<'a>(turn: &'a Value, pid: &str) -> Option<&'a Value> {
+    let synthesis = (turn["synthesis"]["status"] == "done").then_some(&turn["synthesis"]);
     let chosen = turn["carried"]["participant"].as_str();
     if chosen == Some("synthesis") {
-        if let Some(t) = synthesis.clone() {
+        if let Some(t) = synthesis {
             return Some(t);
         }
     }
     let replies = turn["replies"].as_array()?;
-    let done = |r: &&Value| r["status"] == "done" && r["text"].is_string();
+    let done = |r: &&Value| finished(r);
     if let Some(r) =
         chosen.and_then(|c| replies.iter().filter(done).find(|r| r["participant"] == c))
     {
-        return Some(text(r));
+        return Some(r);
     }
     if let Some(t) = synthesis {
         return Some(t);
@@ -506,8 +527,95 @@ fn carried_text(turn: &Value, pid: &str) -> Option<String> {
                 .find(|r| r["participant"] == pid)
         })
         .or_else(|| replies.iter().find(done))
-        .map(text)
 }
+
+/// The image files a reply made, as saved (`{path, media_type,
+/// revised_prompt}`), that are still there.
+fn reply_images(r: &Value) -> Vec<&Value> {
+    r["artifacts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["type"] == "image")
+        .filter(|a| a["path"].as_str().is_some_and(|p| Path::new(p).is_file()))
+        .collect()
+}
+
+/// A reply as text: its text, then a note for each image it made
+/// (`[image: <revised prompt>]`; `attached` adds that the image itself
+/// follows in the next message).
+fn reply_text(r: &Value, attached: bool) -> String {
+    let mut out = r["text"].as_str().unwrap_or("").to_string();
+    for a in reply_images(r) {
+        let what = a["revised_prompt"]
+            .as_str()
+            .filter(|x| !x.trim().is_empty())
+            .unwrap_or("an image");
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(&format!("[image: {what}]"));
+        if attached {
+            out.push_str(" (attached to the next message)");
+        }
+    }
+    out
+}
+
+/// A reply's images as message parts (`{type: image, data, media_type}`).
+fn image_parts(r: &Value) -> Vec<Value> {
+    use base64::prelude::*;
+    reply_images(r)
+        .into_iter()
+        .filter_map(|a| {
+            let bytes = std::fs::read(a["path"].as_str()?).ok()?;
+            Some(json!({
+                "type": "image",
+                "data": BASE64_STANDARD.encode(bytes),
+                "media_type": a["media_type"].as_str().unwrap_or("image/png"),
+            }))
+        })
+        .collect()
+}
+
+/// The text a turn carries into the thread for participant `pid` (images as
+/// notes).
+fn carried_text(turn: &Value, pid: &str) -> Option<String> {
+    carried_of(turn, pid).map(|r| reply_text(r, false))
+}
+
+/// Where what's sent starts: the summary (when one is sent) and the index of
+/// the first turn sent after it. Turns up to `pruned` are left out ("not
+/// sent"); a summary covers turns up to its `through` (0: a summary of
+/// another session) and is sent unless pruning went past it.
+fn context_start(s: &Value) -> (Option<String>, usize) {
+    let n = s["turns"].as_array().map_or(0, Vec::len);
+    let pruned = (s["pruned"].as_u64().unwrap_or(0) as usize).min(n);
+    let sum = &s["summary"];
+    match (sum["text"].as_str(), sum["through"].as_u64()) {
+        (Some(text), Some(th)) if th as usize >= pruned => {
+            (Some(text.to_string()), (th as usize).min(n))
+        }
+        _ => (None, pruned),
+    }
+}
+
+/// `parts` put before a message's content (text becomes a text part).
+fn prepend_parts(m: &mut Value, parts: Vec<Value>) {
+    if parts.is_empty() {
+        return;
+    }
+    let mut content = match m.get("content") {
+        Some(Value::String(t)) => vec![json!({ "type": "text", "text": t })],
+        Some(Value::Array(a)) => a.clone(),
+        _ => Vec::new(),
+    };
+    let mut out = parts;
+    out.append(&mut content);
+    m["content"] = Value::Array(out);
+}
+
+const SUMMARY_HEAD: &str = "[A summary of the conversation before this message]";
 
 /// Which reply a turn carries, as shown: `{participant, why}` — `chosen`,
 /// `synthesis`, `judge` — or null when each participant carries its own.
@@ -559,22 +667,81 @@ fn apply_keep(s: &mut Value, i: usize) {
 }
 
 /// The thread participant `pid` is sent for a new message: the system
-/// prompt, every earlier turn (your message and its carried reply), then
-/// `message`. `{system?, messages}` (`lexi_core::lower_thread`).
-pub fn session_thread(s: &Value, pid: &str, message: &Value) -> Value {
+/// prompt, the summary (when the session has one, before the first message
+/// sent), every turn after what's summarized or pruned (your message and its
+/// carried reply), then `message`. With `images` (the model takes images), a
+/// carried reply's images go to it as image parts at the start of the next
+/// message (assistant messages can't carry images on most APIs); else they
+/// are notes in the reply's text. `{system?, messages}`
+/// (`lexi_core::lower_thread`).
+pub fn session_thread(s: &Value, pid: &str, message: &Value, images: bool) -> Value {
+    let (summary, start) = context_start(s);
     let mut messages = Vec::new();
-    for t in s["turns"].as_array().into_iter().flatten() {
-        if let Some(text) = carried_text(t, pid) {
-            messages.push(t["message"].clone());
-            messages.push(json!({ "role": "assistant", "content": text }));
+    let mut pending: Vec<Value> = Vec::new();
+    for t in s["turns"].as_array().into_iter().flatten().skip(start) {
+        if let Some(r) = carried_of(t, pid) {
+            let mut user = t["message"].clone();
+            prepend_parts(&mut user, std::mem::take(&mut pending));
+            messages.push(user);
+            let parts = if images { image_parts(r) } else { Vec::new() };
+            messages
+                .push(json!({ "role": "assistant", "content": reply_text(r, !parts.is_empty()) }));
+            pending = parts;
         }
     }
-    messages.push(message.clone());
+    let mut last = message.clone();
+    prepend_parts(&mut last, pending);
+    messages.push(last);
+    if let Some(text) = summary {
+        prepend_parts(
+            &mut messages[0],
+            vec![
+                json!({ "type": "text", "text": format!("{SUMMARY_HEAD}\n{text}\n\n[The message]") }),
+            ],
+        );
+    }
     let mut thread = json!({ "messages": messages });
     if let Some(sys) = s["system"].as_str().filter(|x| !x.trim().is_empty()) {
         thread["system"] = Value::from(sys);
     }
     thread
+}
+
+/// The output a participant asks for: none (its model decides, else text),
+/// or `image` for a provider with no model named whose APIs make only
+/// images (an image provider's default model).
+fn participant_output(p: &Value) -> Option<String> {
+    if p["model"].is_string() {
+        return None;
+    }
+    let provider = p["provider"].as_str().unwrap_or_default();
+    let key = p["key"].as_str().map(String::from);
+    config::with_key_sync(key, || {
+        let text = crate::models::resolve_model(provider, None, None).is_ok();
+        (!text && crate::models::resolve_model(provider, None, Some("image")).is_ok())
+            .then(|| "image".to_string())
+    })
+}
+
+/// What a participant's model can do here: `(takes_images, takes_thread,
+/// context_window, model)` — `takes_thread` is false for an API that takes no
+/// conversation (an image API: it gets the message alone).
+fn participant_caps(p: &Value) -> (bool, bool, Option<u64>, Option<String>) {
+    let provider = p["provider"].as_str().unwrap_or_default();
+    let key = p["key"].as_str().map(String::from);
+    let model = p["model"].as_str();
+    let output = participant_output(p);
+    match config::with_key_sync(key, || {
+        crate::models::resolve_model(provider, model, output.as_deref())
+    }) {
+        Ok(r) => (
+            r.has_tag("in:image"),
+            r.effective.get("messages_mapping").is_some(),
+            r.limits.get("context_window").and_then(Value::as_u64),
+            Some(r.model.clone()),
+        ),
+        Err(_) => (false, true, None, model.map(String::from)),
+    }
 }
 
 /// What happens while a turn runs, for showing it as it goes.
@@ -614,7 +781,18 @@ async fn run_participant<F: FnMut(SessionEvent)>(
 ) -> Value {
     let pid = p["id"].as_str().unwrap_or_default().to_string();
     let tools = wanted_tools(s, p);
-    run_request(p, session_thread(s, &pid, message), &tools, files, on_event).await
+    let (images, takes_thread, _, _) = participant_caps(p);
+    let thread = if takes_thread {
+        session_thread(s, &pid, message, images)
+    } else {
+        // An image API gets the message (and the system prompt) alone.
+        let mut t = json!({ "messages": [message] });
+        if let Some(sys) = s["system"].as_str().filter(|x| !x.trim().is_empty()) {
+            t["system"] = Value::from(sys);
+        }
+        t
+    };
+    run_request(p, thread, &tools, files, on_event).await
 }
 
 /// Send `thread` to participant `p` (a participant, the judge or the
@@ -654,9 +832,12 @@ async fn run_request<F: FnMut(SessionEvent)>(
     });
     // The tools its API has (a tool preset of that name); the rest are noted.
     let model = p["model"].as_str().map(String::from);
-    let eff = crate::models::resolve_model(&provider, model.as_deref(), None)
-        .map(|r| r.effective)
-        .ok();
+    let output = participant_output(p);
+    let eff = config::with_key_sync(key.clone(), || {
+        crate::models::resolve_model(&provider, model.as_deref(), output.as_deref())
+    })
+    .map(|r| r.effective)
+    .ok();
     let presets = eff
         .as_ref()
         .map(lexi_core::tool_preset_names)
@@ -682,6 +863,7 @@ async fn run_request<F: FnMut(SessionEvent)>(
         model,
         set_paths: settings_paths(&p["settings"]),
         tool_presets: have,
+        output,
         ..Default::default()
     };
     // Stream where the API can (for the time to the first token).
@@ -884,6 +1066,7 @@ fn review_template(name: &str) -> String {
     }
     match name {
         "judge" => include_str!("../../lexi-core/sessions/judge.md").to_string(),
+        "compress" => include_str!("../../lexi-core/sessions/compress.md").to_string(),
         _ => include_str!("../../lexi-core/sessions/synthesize.md").to_string(),
     }
 }
@@ -914,17 +1097,90 @@ fn message_text(m: &Value) -> String {
     lexi_core::message_ir::text_of(&lexi_core::message_from_dict(m))
 }
 
+/// Message parts built up as text, with images between: text is gathered
+/// into one text part until an image comes.
+#[derive(Default)]
+struct Parts {
+    parts: Vec<Value>,
+    text: String,
+}
+
+impl Parts {
+    fn push_str(&mut self, t: &str) {
+        self.text.push_str(t);
+    }
+    fn image(&mut self, part: Value) {
+        self.flush();
+        self.parts.push(part);
+    }
+    fn flush(&mut self) {
+        if !self.text.is_empty() {
+            let t = std::mem::take(&mut self.text);
+            self.parts.push(json!({ "type": "text", "text": t }));
+        }
+    }
+    /// The content: plain text when there are no images.
+    fn content(mut self) -> Value {
+        if self.parts.is_empty() {
+            return Value::from(self.text);
+        }
+        self.flush();
+        Value::Array(self.parts)
+    }
+}
+
+/// The conversation before turn `i` as text, for a reviewer or a
+/// summarizer: the summary (when it covers only earlier turns), then each
+/// turn sent after it — the message and its carried reply (images as notes).
+fn conversation_text(s: &Value, i: usize) -> String {
+    let (summary, start) = context_start(s);
+    let pruned = (s["pruned"].as_u64().unwrap_or(0) as usize).min(i);
+    let (summary, start) = match summary {
+        Some(t) if start <= i => (Some(t), start),
+        _ => (None, pruned),
+    };
+    let mut out = String::new();
+    if let Some(sys) = s["system"].as_str().filter(|x| !x.trim().is_empty()) {
+        out.push_str(&format!("System prompt: {sys}\n\n"));
+    }
+    if let Some(t) = summary {
+        out.push_str(&format!(
+            "Summary of the conversation before this point: {t}\n\n"
+        ));
+    }
+    for earlier in s["turns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(i)
+        .skip(start)
+    {
+        out.push_str(&format!("User: {}\n\n", message_text(&earlier["message"])));
+        if let Some(a) = carried_text(earlier, "") {
+            out.push_str(&format!("Assistant: {a}\n\n"));
+        }
+    }
+    out
+}
+
 /// What the judge and the synthesizer read for turn `i`: the conversation
 /// before it (with its carried replies), its message, and its finished
-/// replies labelled A, B, … in a shuffled order. Returns the text and the
-/// labels (`label → participant`).
-fn review_input(s: &Value, i: usize) -> Result<(String, Vec<(String, String)>), HostError> {
+/// replies labelled A, B, … in a shuffled order — with their images when
+/// `images` (the reviewer takes images; a turn with image replies is refused
+/// otherwise). Returns the content (text, or parts) and the labels
+/// (`label → participant`).
+fn review_input(
+    s: &Value,
+    i: usize,
+    images: bool,
+    reviewer: &str,
+) -> Result<(Parts, Vec<(String, String)>), HostError> {
     let t = &s["turns"][i];
     let done: Vec<&Value> = t["replies"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|r| r["status"] == "done" && r["text"].is_string())
+        .filter(|r| finished(r))
         .collect();
     if done.len() < 2 {
         return Err(HostError::Invalid(format!(
@@ -932,16 +1188,15 @@ fn review_input(s: &Value, i: usize) -> Result<(String, Vec<(String, String)>), 
             i + 1
         )));
     }
-    let mut out = String::from("<conversation>\n");
-    if let Some(sys) = s["system"].as_str().filter(|x| !x.trim().is_empty()) {
-        out.push_str(&format!("System prompt: {sys}\n\n"));
+    if !images && done.iter().any(|r| !reply_images(r).is_empty()) {
+        return Err(HostError::Invalid(format!(
+            "turn {}'s replies include images, and {reviewer} doesn't take images: pick a model that does (in:image)",
+            i + 1
+        )));
     }
-    for earlier in s["turns"].as_array().into_iter().flatten().take(i) {
-        out.push_str(&format!("User: {}\n\n", message_text(&earlier["message"])));
-        if let Some(a) = carried_text(earlier, "") {
-            out.push_str(&format!("Assistant: {a}\n\n"));
-        }
-    }
+    let mut out = Parts::default();
+    out.push_str("<conversation>\n");
+    out.push_str(&conversation_text(s, i));
     out.push_str("</conversation>\n\n<message>\n");
     out.push_str(&message_text(&t["message"]));
     out.push_str("\n</message>\n");
@@ -955,15 +1210,19 @@ fn review_input(s: &Value, i: usize) -> Result<(String, Vec<(String, String)>), 
             .flatten()
             .filter_map(Value::as_str)
             .collect();
-        let cited = if sources.is_empty() {
-            String::new()
-        } else {
-            format!("\nSources it cited:\n{}", sources.join("\n"))
-        };
         out.push_str(&format!(
-            "\n<answer label=\"{label}\">\n{}{cited}\n</answer>\n",
+            "\n<answer label=\"{label}\">\n{}",
             r["text"].as_str().unwrap_or("")
         ));
+        let imgs = if images { image_parts(r) } else { Vec::new() };
+        for part in imgs {
+            out.push_str("\n");
+            out.image(part);
+        }
+        if !sources.is_empty() {
+            out.push_str(&format!("\nSources it cited:\n{}", sources.join("\n")));
+        }
+        out.push_str("\n</answer>\n");
         labels.push((label, r["participant"].as_str().unwrap_or("").to_string()));
     }
     Ok((out, labels))
@@ -1045,10 +1304,12 @@ pub async fn judge_turn<F: FnMut(SessionEvent)>(
         .as_object()
         .map(|_| reviewer(&s["judge"], "judge", "Judge"))
         .ok_or_else(|| HostError::Invalid("pick a judge first (a provider and model)".into()))?;
-    let (input, labels) = review_input(&s, i)?;
+    let (images, _, _, _) = participant_caps(&judge);
+    let what = format!("the judge ({})", s["judge"]["label"].as_str().unwrap_or(""));
+    let (input, labels) = review_input(&s, i, images, &what)?;
     let thread = json!({
         "system": review_template("judge"),
-        "messages": [{ "role": "user", "content": input }],
+        "messages": [{ "role": "user", "content": input.content() }],
     });
     let events = Mutex::new(on_event);
     let r = run_request(
@@ -1125,7 +1386,9 @@ pub async fn synthesize_turn<F: FnMut(SessionEvent)>(
         ));
     }
     let synth = reviewer(who, "synthesis", "Synthesis");
-    let (mut input, labels) = review_input(&s, i)?;
+    let (images, _, _, _) = participant_caps(&synth);
+    let what = format!("the synthesizer ({})", who["label"].as_str().unwrap_or(""));
+    let (mut input, labels) = review_input(&s, i, images, &what)?;
     let j = &s["turns"][i]["judgement"];
     if j["status"] == "done" {
         // The judge's notes, under the labels this input uses.
@@ -1150,7 +1413,7 @@ pub async fn synthesize_turn<F: FnMut(SessionEvent)>(
     }
     let thread = json!({
         "system": review_template("synthesize"),
-        "messages": [{ "role": "user", "content": input }],
+        "messages": [{ "role": "user", "content": input.content() }],
     });
     let events = Mutex::new(on_event);
     let mut r = run_request(
@@ -1177,6 +1440,318 @@ pub async fn synthesize_turn<F: FnMut(SessionEvent)>(
         });
     }
     Ok(r)
+}
+
+// ---------------------------------------------------------------------------
+// Nearing a model's limit (§3.6): the estimate, compress, prune.
+// ---------------------------------------------------------------------------
+
+/// About how many tokens a thread is: its text at four characters a token,
+/// and 1,600 for each image.
+fn estimate_tokens(thread: &Value) -> u64 {
+    let chars = |v: &Value| v.as_str().map_or(0, |t| t.chars().count() as u64);
+    let mut chars_n = chars(&thread["system"]);
+    let mut images = 0u64;
+    for m in thread["messages"].as_array().into_iter().flatten() {
+        match &m["content"] {
+            Value::String(t) => chars_n += t.chars().count() as u64,
+            Value::Array(parts) => {
+                for p in parts {
+                    if p["type"] == "image" {
+                        images += 1;
+                    } else {
+                        chars_n += chars(&p["text"]);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    chars_n.div_ceil(4) + images * 1600
+}
+
+/// The share of a model's window past which the session says it's near
+/// the limit.
+pub const NEAR_LIMIT: f64 = 0.8;
+
+/// How close each participant's next request is to its model's context
+/// window: `{participants: [{participant, label, model, tokens, window?,
+/// share?, from}], unknown: [label…], near: bool, worst?: {participant,
+/// label, model, tokens, window, share}, threshold}`. `tokens` is what the
+/// next turn would send with `message` (none: an empty one): the last
+/// reply's reported input tokens plus what's been added since (`from:
+/// "reported"`), else an estimate from the thread's length (`from:
+/// "estimate"`: four characters a token). `window` is the model's
+/// `context_window` (its catalog entry, or `limits` on a configured model);
+/// a participant whose window isn't known is in `unknown` and isn't
+/// counted. An image API takes no conversation and isn't listed. No network
+/// I/O.
+pub fn session_usage(id: &str, message: Option<&str>) -> Result<Value, HostError> {
+    let s = read_session(id)?;
+    let msg = json!({ "role": "user", "content": message.unwrap_or("") });
+    let turns = s["turns"].as_array().cloned().unwrap_or_default();
+    let changed = s["context_changed"].as_u64() == Some(turns.len() as u64);
+    let mut list = Vec::new();
+    let mut unknown = Vec::new();
+    let mut worst: Option<Value> = None;
+    for p in s["participants"].as_array().into_iter().flatten() {
+        let pid = p["id"].as_str().unwrap_or_default();
+        let (images, takes_thread, window, model) = participant_caps(p);
+        if !takes_thread {
+            continue;
+        }
+        let thread = session_thread(&s, pid, &msg, images);
+        // The last turn's reply from this participant, when it reported its
+        // input and nothing (a search's results, a compress) skews it.
+        let reported = turns.last().and_then(|t| {
+            let r = t["replies"]
+                .as_array()?
+                .iter()
+                .find(|r| r["participant"] == pid)?;
+            if changed || r["tools"].is_array() {
+                return None;
+            }
+            let input = r["stats"]["input_tokens"].as_u64()?;
+            let (carried, imgs) = carried_of(t, pid)
+                .map(|c| {
+                    let n = if images { reply_images(c).len() } else { 0 };
+                    (reply_text(c, n > 0), n as u64)
+                })
+                .unwrap_or_default();
+            let added = estimate_tokens(&json!({ "messages": [{ "content": carried }, msg] }));
+            Some(input + added + imgs * 1600)
+        });
+        let (tokens, from) = match reported {
+            Some(n) => (n, "reported"),
+            None => (estimate_tokens(&thread), "estimate"),
+        };
+        let mut row = json!({
+            "participant": pid,
+            "label": p["label"],
+            "model": model,
+            "tokens": tokens,
+            "from": from,
+        });
+        match window.filter(|w| *w > 0) {
+            Some(w) => {
+                let share = tokens as f64 / w as f64;
+                row["window"] = Value::from(w);
+                row["share"] = Value::from((share * 1000.0).round() / 1000.0);
+                if worst
+                    .as_ref()
+                    .is_none_or(|x| x["share"].as_f64().unwrap_or(0.0) < share)
+                {
+                    worst = Some(row.clone());
+                }
+            }
+            None => unknown.push(p["label"].clone()),
+        }
+        list.push(row);
+    }
+    let near = worst
+        .as_ref()
+        .is_some_and(|w| w["share"].as_f64().unwrap_or(0.0) >= NEAR_LIMIT);
+    Ok(json!({
+        "participants": list,
+        "unknown": unknown,
+        "near": near,
+        "worst": worst,
+        "threshold": NEAR_LIMIT,
+    }))
+}
+
+/// The model that writes summaries: `with` (a participant spec), else the
+/// session's synthesizer, else its judge, else its first participant.
+fn summarizer(s: &Value, with: Option<&Value>) -> Result<Value, HostError> {
+    let p = match with {
+        Some(w) => {
+            let mut w = w.clone();
+            w["id"] = Value::from("summary");
+            complete_participant(w, &[])?
+        }
+        None => [&s["synthesizer"], &s["judge"], &s["participants"][0]]
+            .into_iter()
+            .find(|x| x.is_object())
+            .cloned()
+            .ok_or_else(|| HostError::Invalid("this session has no participants".into()))?,
+    };
+    Ok(reviewer(&p, "summary", "Summary"))
+}
+
+/// Summarize turns `from..upto` (0-based, end exclusive) of `s` — and the
+/// summary before them, when one is sent — with `p`: the summary object
+/// (`{text, by, model, at, stats}`).
+async fn summarize<F: FnMut(SessionEvent)>(
+    s: &Value,
+    upto: usize,
+    p: &Value,
+    on_event: F,
+) -> Result<Value, HostError> {
+    let (summary, start) = context_start(s);
+    let mut input = String::new();
+    if let Some(t) = summary {
+        input.push_str(&format!("<summary>\n{t}\n</summary>\n\n"));
+    }
+    input.push_str("<conversation>\n");
+    if let Some(sys) = s["system"].as_str().filter(|x| !x.trim().is_empty()) {
+        input.push_str(&format!("System prompt: {sys}\n\n"));
+    }
+    for t in s["turns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(upto)
+        .skip(start)
+    {
+        input.push_str(&format!("User: {}\n\n", message_text(&t["message"])));
+        if let Some(a) = carried_text(t, "") {
+            input.push_str(&format!("Assistant: {a}\n\n"));
+        }
+    }
+    input.push_str("</conversation>\n");
+    let thread = json!({
+        "system": review_template("compress"),
+        "messages": [{ "role": "user", "content": input }],
+    });
+    let id = s["id"].as_str().unwrap_or_default();
+    let events = Mutex::new(on_event);
+    let r = run_request(p, thread, &[], &session_dir(id)?.join("files"), &events).await;
+    let text = r["text"].as_str().unwrap_or("").trim().to_string();
+    if r["status"] != "done" || text.is_empty() {
+        let why = r["error"].as_str().unwrap_or("it wrote nothing");
+        return Err(HostError::Invalid(format!(
+            "the summary failed ({}): {why}",
+            p["label"].as_str().unwrap_or("")
+        )));
+    }
+    Ok(json!({
+        "text": text,
+        "by": p["label"].as_str().unwrap_or("").trim_start_matches("Summary · "),
+        "model": r["model"],
+        "at": now_iso(),
+        "stats": r["stats"],
+    }))
+}
+
+/// Compress session `id`: a model (`with`, else the synthesizer, else the
+/// judge, else the first participant) summarizes its oldest `turns` turns
+/// (default: all but the last two, at least one) — with the summary before
+/// them, when there is one — and the summary is what's sent from then on, before
+/// the turns after it. The turns stay in the transcript (`summary.through`
+/// says which are summarized). Returns the session.
+pub async fn compress_session<F: FnMut(SessionEvent)>(
+    id: &str,
+    turns: Option<usize>,
+    with: Option<&Value>,
+    on_event: F,
+) -> Result<Value, HostError> {
+    let s = read_session(id)?;
+    let n = s["turns"].as_array().map_or(0, Vec::len);
+    if n == 0 {
+        return Err(HostError::Invalid("this session has no turns yet".into()));
+    }
+    let upto = turns.unwrap_or_else(|| n.saturating_sub(2).max(1));
+    if upto > n {
+        return Err(HostError::Invalid(format!(
+            "this session has {n} turn{}",
+            if n == 1 { "" } else { "s" }
+        )));
+    }
+    let (_, start) = context_start(&s);
+    if upto <= start {
+        return Err(HostError::Invalid(format!(
+            "turns 1–{start} are already summarized or left out: compress more than {start}"
+        )));
+    }
+    let p = summarizer(&s, with)?;
+    let mut summary = summarize(&s, upto, &p, on_event).await?;
+    summary["through"] = Value::from(upto);
+    let mut s = read_session(id)?;
+    s["summary"] = summary;
+    s["context_changed"] = Value::from(n);
+    s["updated"] = Value::from(now_iso());
+    write_session(&s)?;
+    Ok(s)
+}
+
+/// Leave session `id`'s oldest `turns` turns out of what's sent (0 sends
+/// every turn again). They stay in the transcript, marked "not sent"; a
+/// summary of turns up to there is left out too. Returns the session.
+pub fn prune_session(id: &str, turns: usize) -> Result<Value, HostError> {
+    let mut s = read_session(id)?;
+    let n = s["turns"].as_array().map_or(0, Vec::len);
+    if turns > n {
+        return Err(HostError::Invalid(format!(
+            "this session has {n} turn{}",
+            if n == 1 { "" } else { "s" }
+        )));
+    }
+    if turns == 0 {
+        if let Some(o) = s.as_object_mut() {
+            o.remove("pruned");
+        }
+    } else {
+        s["pruned"] = Value::from(turns);
+    }
+    s["context_changed"] = Value::from(n);
+    s["updated"] = Value::from(now_iso());
+    write_session(&s)?;
+    Ok(s)
+}
+
+/// Start a new session from a summary of session `id`: a model (`with`,
+/// else the synthesizer, else the judge, else the first participant)
+/// summarizes the whole conversation, and the new session — the same
+/// participants, settings, judge, synthesizer and switches, titled
+/// "<title> (continued)" — sends that summary before its first message
+/// (`summary: {through: 0, from: id, …}`). Returns the new session.
+pub async fn new_session_from_summary<F: FnMut(SessionEvent)>(
+    id: &str,
+    with: Option<&Value>,
+    on_event: F,
+) -> Result<Value, HostError> {
+    let s = read_session(id)?;
+    let n = s["turns"].as_array().map_or(0, Vec::len);
+    if n == 0 {
+        return Err(HostError::Invalid(
+            "this session has no turns to summarize".into(),
+        ));
+    }
+    let p = summarizer(&s, with)?;
+    let mut summary = summarize(&s, n, &p, on_event).await?;
+    summary["through"] = Value::from(0);
+    summary["from"] = Value::from(id);
+    let keep = |p: &Value| {
+        let mut o = json!({
+            "provider": p["provider"],
+            "key": p["key"],
+            "model": p["model"],
+            "settings": p["settings"],
+        });
+        if p["tools"].is_array() {
+            o["tools"] = p["tools"].clone();
+        }
+        o
+    };
+    let title = s["title"].as_str().unwrap_or("").trim();
+    let mut spec = json!({
+        "title": if title.is_empty() { String::new() } else { format!("{title} (continued)") },
+        "system": s["system"],
+        "participants": s["participants"].as_array().into_iter().flatten().map(keep).collect::<Vec<_>>(),
+        "auto_judge": s["auto_judge"],
+        "auto_synthesize": s["auto_synthesize"],
+        "keep": s["keep"],
+        "tools": s["tools"],
+    });
+    for k in ["judge", "synthesizer"] {
+        if s[k].is_object() {
+            spec[k] = keep(&s[k]);
+        }
+    }
+    let mut new = new_session(&spec)?;
+    new["summary"] = summary;
+    write_session(&new)?;
+    Ok(new)
 }
 
 #[cfg(test)]
@@ -1306,7 +1881,7 @@ mod tests {
                 turn(json!([{ "participant": "p1", "status": "error" }]), Value::Null)
             ]
         });
-        let th = session_thread(&s, "p1", &json!({ "role": "user", "content": "Q3" }));
+        let th = session_thread(&s, "p1", &json!({ "role": "user", "content": "Q3" }), false);
         assert_eq!(
             th,
             json!({ "system": "Be brief.", "messages": [
@@ -1315,5 +1890,111 @@ mod tests {
                 { "role": "user", "content": "Q3" }
             ] })
         );
+    }
+
+    #[test]
+    fn a_summary_and_pruning_change_what_is_sent() {
+        let mut s = json!({
+            "turns": [
+                turn(json!([{ "participant": "p1", "status": "done", "text": "A1" }]), Value::Null),
+                turn(json!([{ "participant": "p1", "status": "done", "text": "A2" }]), Value::Null),
+                turn(json!([{ "participant": "p1", "status": "done", "text": "A3" }]), Value::Null)
+            ]
+        });
+        let q = json!({ "role": "user", "content": "Q4" });
+        assert_eq!(
+            session_thread(&s, "p1", &q, false)["messages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            7
+        );
+        // Turns 1–2 summarized: the summary leads turn 3's message.
+        s["summary"] = json!({ "through": 2, "text": "They said hello." });
+        let th = session_thread(&s, "p1", &q, false);
+        let m = th["messages"].as_array().unwrap();
+        assert_eq!(m.len(), 3);
+        assert!(m[0]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("They said hello."));
+        assert_eq!(m[0]["content"][1]["text"], "Q");
+        assert_eq!(m[1]["content"], "A3");
+        // Pruning past the summary leaves both out.
+        s["pruned"] = json!(3);
+        let th = session_thread(&s, "p1", &q, false);
+        assert_eq!(th["messages"], json!([q]));
+        // A summary of another session (through 0) leads the first message.
+        let s = json!({ "turns": [], "summary": { "through": 0, "text": "Earlier: cats." } });
+        let th = session_thread(&s, "p1", &q, false);
+        assert!(th["messages"][0]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Earlier: cats."));
+        assert_eq!(th["messages"][0]["content"][1]["text"], "Q4");
+    }
+
+    #[test]
+    fn an_image_reply_is_carried_as_an_image_or_a_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("fox-1.png");
+        std::fs::write(&img, b"PNG").unwrap();
+        let reply = json!({ "participant": "p1", "status": "done", "text": "",
+            "artifacts": [{ "path": img.display().to_string(), "type": "image", "media_type": "image/png", "revised_prompt": "a red fox" }] });
+        let s = json!({ "turns": [turn(json!([reply]), Value::Null)] });
+        let q = json!({ "role": "user", "content": "Make it blue" });
+        // A model that doesn't take images gets a note.
+        let th = session_thread(&s, "p1", &q, false);
+        assert_eq!(th["messages"][1]["content"], "[image: a red fox]");
+        assert_eq!(th["messages"][2], q);
+        // One that does gets the image at the start of the next message.
+        let th = session_thread(&s, "p1", &q, true);
+        assert_eq!(
+            th["messages"][1]["content"],
+            "[image: a red fox] (attached to the next message)"
+        );
+        let next = &th["messages"][2]["content"];
+        assert_eq!(next[0]["type"], "image");
+        assert_eq!(next[0]["data"], "UE5H");
+        assert_eq!(next[1]["text"], "Make it blue");
+        // Its estimate counts the image.
+        assert!(estimate_tokens(&th) >= 1600);
+        // A file that's gone is left out.
+        std::fs::remove_file(&img).unwrap();
+        assert_eq!(
+            session_thread(&s, "p1", &q, true)["messages"][1]["content"],
+            ""
+        );
+    }
+
+    #[test]
+    fn image_replies_need_a_reviewer_that_takes_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("cat-1.png");
+        std::fs::write(&img, b"PNG").unwrap();
+        let s = json!({ "turns": [turn(json!([
+            { "participant": "p1", "status": "done", "text": "",
+              "artifacts": [{ "path": img.display().to_string(), "type": "image", "media_type": "image/png" }] },
+            { "participant": "p2", "status": "done", "text": "a cat" }
+        ]), Value::Null)] });
+        let err = review_input(&s, 0, false, "the judge (j)")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("doesn't take images"), "{err}");
+        let (parts, labels) = review_input(&s, 0, true, "the judge (j)").unwrap();
+        assert_eq!(labels.len(), 2);
+        let c = parts.content();
+        let a = c.as_array().unwrap();
+        assert!(a.iter().any(|p| p["type"] == "image"));
+        assert!(a
+            .iter()
+            .any(|p| p["text"].as_str().is_some_and(|t| t.contains("a cat"))));
+    }
+
+    #[test]
+    fn estimates_are_four_characters_a_token() {
+        let t = json!({ "system": "abcd", "messages": [{ "content": "abcdefgh" }, { "content": [{ "type": "text", "text": "ab" }, { "type": "image" }] }] });
+        assert_eq!(estimate_tokens(&t), 4 + 1600);
     }
 }

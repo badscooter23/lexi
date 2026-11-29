@@ -158,6 +158,50 @@ def carry(turn: int, participant: Optional[str], id: Optional[str] = None) -> Di
     return call("sessions.carry", id=id, turn=turn, participant=participant)
 
 
+def usage(id: Optional[str] = None, message: Optional[str] = None) -> Dict[str, Any]:
+    """How close each participant's next request is to its model's context
+    window (with ``message`` counted in): ``{participants: [{participant,
+    label, model, tokens, window?, share?, from}], unknown: [label…], near,
+    worst?, threshold}``. ``near`` is true past ``threshold`` (0.8) of a
+    window; ``from`` is ``"reported"`` (the last reply's input tokens plus
+    what was added since) or ``"estimate"`` (four characters a token). A
+    model whose window isn't known (its catalog entry, or ``limits:
+    {context_window: N}`` on a configured model) is in ``unknown``."""
+    return call("sessions.usage", id=id, message=message)
+
+
+def compress(
+    turns: Optional[int] = None,
+    id: Optional[str] = None,
+    *,
+    summarizer: Optional[Participant] = None,
+    clear: bool = False,
+) -> Dict[str, Any]:
+    """Summarize the oldest ``turns`` turns (default: all but the last two)
+    with ``summarizer`` (default: the synthesizer, else the judge, else the
+    first participant): the summary is sent instead of them from then on, and
+    they stay in the transcript. ``clear=True`` stops sending the summary.
+    Returns the session (its ``summary``: ``{through, text, by, model}``)."""
+    if clear:
+        return call("sessions.update", id=id, patch={"summary": None})
+    who = None if summarizer is None else _participant(summarizer)
+    return _lexi._session_summarize(id, "compress", turns, who)
+
+
+def prune(turns: int, id: Optional[str] = None) -> Dict[str, Any]:
+    """Leave the oldest ``turns`` turns out of what's sent (``0`` sends every
+    turn again); they stay in the transcript. Returns the session."""
+    return call("sessions.prune", id=id, turns=turns)
+
+
+def new_from(id: Optional[str] = None, *, summarizer: Optional[Participant] = None) -> Dict[str, Any]:
+    """Start a new session from a summary of session ``id`` (default: the
+    latest): the same participants and settings, and the summary sent before
+    its first message. Returns the new session."""
+    who = None if summarizer is None else _participant(summarizer)
+    return _lexi._session_summarize(id, "new", None, who)
+
+
 def remove(id: str) -> Dict[str, Any]:
     """Delete a session and its files."""
     return call("sessions.remove", id=id)
