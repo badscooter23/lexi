@@ -305,7 +305,7 @@ pub enum PromptsCmd {
     /// [common options: -m|--max-tokens N, -t|--temperature T, --reasoning R,
     /// --system S, …] [-r|--role ROLE] [--set path=value] [--unset path]`
     /// (`--set` edits the prompt file by path, e.g.
-    /// `by_api.messages.top_k=40`). With one bare word and no name, it is the
+    /// `by_api.responses.store=false`). With one bare word and no name, it is the
     /// text of the active prompt. Text `\n` becomes a newline.
     #[command(visible_alias = "save")]
     Set {

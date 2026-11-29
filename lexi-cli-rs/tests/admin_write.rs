@@ -76,7 +76,7 @@ fn prompts_set_name_rules_options_and_merge() {
                 "--reasoning",
                 "high",
                 "--set",
-                "by_api.messages.top_k=40"
+                "by_api.responses.store=false"
             ]
         ),
         "Saved prompt 'greet'.\n"
@@ -88,7 +88,7 @@ fn prompts_set_name_rules_options_and_merge() {
             "prompt": "hi there\nfriend",
             "messages": [{"role": "system", "content": "hi there\nfriend"}],
             "options": {"max_output_tokens": 99, "temperature": 0.2, "reasoning": "high"},
-            "by_api": {"messages": {"top_k": 40}}
+            "by_api": {"responses": {"store": false}}
         })
     );
 

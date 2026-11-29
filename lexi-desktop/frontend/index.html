@@ -3006,7 +3006,7 @@
           const params = document.createElement('div');
           params.className = 'params';
           const opts = Object.entries(p.options || {}).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : v}`);
-          Object.entries(p.by_api || {}).forEach(([api, f]) => Object.entries(f || {}).forEach(([k, v]) => opts.push(`${api}:${k}=${v}`)));
+          Object.entries(p.by_api || {}).forEach(([api, f]) => Object.entries(f || {}).forEach(([k, v]) => opts.push(`${api}:${k}=${v && typeof v === 'object' ? JSON.stringify(v) : v}`)));
           params.textContent = opts.length ? opts.join(' • ') : "no options (each provider's defaults)";
           card.appendChild(params);
         }

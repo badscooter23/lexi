@@ -87,7 +87,8 @@ outputs in prompts (outputs are artifacts, `generate::save_artifacts`).
   ],
   "options": { "max_output_tokens": 2000, "temperature": 0.3, "reasoning": "medium" },
   "by_api": {
-    "messages": { "top_k": 40 },
+    "messages": { "metadata.user_id": "team-a" },
+    "responses": { "store": false },
     "image-generations": { "style": "vivid" }
   },
   "variables": { "focus": { "default": "termination clauses" } },
@@ -525,8 +526,10 @@ lower-or-refuse code in `prepare_chat`) becomes this general rule, driven by
 ### 5.4 API-specific options: `by_api`
 
 `by_api: {<api>: {<path>: value}}` holds body fields, by the same dotted paths
-as `--set`, applied only when a pick uses that API: `top_k` for messages,
-`style` for image-generations, `text.verbosity` for responses. This is how a
+as `--set`, applied only when a pick uses that API: `metadata.user_id` for messages,
+`style` for image-generations, `store` for responses. (A field like
+messages' `top_k` can go here too, but current Claude models refuse
+sampling settings, so only older models would accept it.) This is how a
 new or richer API's settings are used from day one, before (or instead of) a
 common name. A `by_api` key that names no known API is an error when you
 save.
@@ -596,7 +599,7 @@ it is implemented.
   `[--detach N|NAME]… [--max-tokens N] [--temperature T] [--system S]`
   `[--reasoning R] [--output KIND] [--set path=value]…`
   - `--set` edits the prompt document itself, as it does today, so
-    `--set by_api.messages.top_k=40` works.
+    `--set by_api.responses.store=false` works.
 - `prompts list NAME --detailed` lists the parts (type, name, size, copied
   or linked) and the options.
 - `respond … [--attach PATH|URL]…` attaches for one send. `--image` stays,

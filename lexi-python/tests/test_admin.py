@@ -128,10 +128,10 @@ def test_prompts(home):
         "options": {"temperature": 0.1},
     }
     # Updating keeps what isn't given; options merge (None removes one).
-    saved = lexi.prompts.save("review", options={"max_output_tokens": 99}, by_api={"messages": {"top_k": 4}})
+    saved = lexi.prompts.save("review", options={"max_output_tokens": 99}, by_api={"responses": {"store": False}})
     assert saved["options"] == {"temperature": 0.1, "max_output_tokens": 99}
     assert lexi.prompts.save("review", options={"temperature": None})["options"] == {"max_output_tokens": 99}
-    assert lexi.prompts.get("review")["by_api"] == {"messages": {"top_k": 4}}
+    assert lexi.prompts.get("review")["by_api"] == {"responses": {"store": False}}
     with pytest.raises(lexi.LexiError, match="isn't a common option"):
         lexi.prompts.save("review", options={"max_tokens": 5})
 

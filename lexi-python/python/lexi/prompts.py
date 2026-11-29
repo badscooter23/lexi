@@ -38,7 +38,7 @@ def save(
       "high"}``; see :func:`lexi.options.list`), merged into the saved ones;
       ``None`` as a value removes one. Checked when saved.
     * ``by_api`` — an API's own fields, applied only when that API is used
-      (``{"messages": {"top_k": 40}}``), merged by API.
+      (``{"responses": {"store": False}}``), merged by API.
     * ``role`` — the first message's role (default ``user``).
 
     Returns the saved prompt."""

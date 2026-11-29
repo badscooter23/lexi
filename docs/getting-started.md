@@ -202,7 +202,7 @@ options show anthropic     # what each is for a provider's model: field, default
 options show --api messages   # …or for an API definition alone, before a provider or model adjusts it
 ```
 
-The common options are `--max-tokens` (`max_output_tokens`), `--temperature`, `--top-p`, `--stop`, `--seed`, `--reasoning` (`none`, `low`, `medium`, `high`) and `--system`. An API's own setting goes under `by_api`, used only when that API serves the request: `prompts set review --set by_api.messages.top_k=40`. A value outside an API's range is refused for that provider (a saved prompt's token cap above a model's limit is lowered to it instead).
+The common options are `--max-tokens` (`max_output_tokens`), `--temperature`, `--top-p`, `--stop`, `--seed`, `--reasoning` (`none`, `low`, `medium`, `high`) and `--system`. An API's own setting goes under `by_api`, used only when that API serves the request: `prompts set review --set by_api.responses.store=false` (OpenAI: don't keep the response on its servers) or `--set by_api.messages.metadata.user_id=team-a` (Anthropic: tag the requests). A value outside an API's range is refused for that provider (a saved prompt's token cap above a model's limit is lowered to it instead).
 
 Prompts saved by earlier versions of Lexi keep only their text: their `max_tokens`, `temperature` and `role` were nearly always the old defaults, and are ignored.
 

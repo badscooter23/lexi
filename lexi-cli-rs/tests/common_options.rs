@@ -91,7 +91,7 @@ async fn one_prompt_option_reaches_each_api_by_its_own_name() {
             "--system",
             "Be dry.",
             "--set",
-            "by_api.messages.top_k=40",
+            "by_api.messages.metadata.user_id=team-a",
         ],
     )
     .await;
@@ -101,7 +101,10 @@ async fn one_prompt_option_reaches_each_api_by_its_own_name() {
     assert_eq!(a["max_tokens"], 2000);
     assert_eq!(a["output_config"], json!({ "effort": "high" }));
     assert_eq!(a["system"], "Be dry.");
-    assert_eq!(a["top_k"], 40, "by_api.messages applies to messages");
+    assert_eq!(
+        a["metadata"]["user_id"], "team-a",
+        "by_api.messages applies to messages"
+    );
     assert!(
         a.get("temperature").is_none(),
         "messages doesn't carry temperature"
@@ -114,7 +117,7 @@ async fn one_prompt_option_reaches_each_api_by_its_own_name() {
     assert_eq!(b["instructions"], "Be dry.");
     assert_eq!(b["temperature"], 0.5);
     assert!(
-        b.get("top_k").is_none(),
+        b.get("metadata").is_none(),
         "by_api.messages doesn't apply to responses"
     );
 
