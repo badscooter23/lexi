@@ -18,6 +18,7 @@ class Mock:
     def __init__(self):
         self.routes = {}
         self.requests = []  # (method, path, parsed JSON body or None)
+        self.auth = []  # each request's Authorization header
         mock = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -32,6 +33,7 @@ class Mock:
                 except ValueError:
                     body = None  # multipart upload
                 mock.requests.append((self.command, self.path, body))
+                mock.auth.append(self.headers.get("authorization"))
                 route = mock.routes.get((self.command, self.path.split("?")[0]))
                 if route is None:
                     status, ctype, data = 404, "application/json", b'{"error":"no route"}'

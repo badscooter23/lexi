@@ -71,6 +71,9 @@ go under **Unreleased**; at release time that heading becomes the version
 ### Models
 - **See how a provider's model list is fetched.** `lexi models hosted <provider> --schema` (Python: `lexi.models.hosted_schema`) shows the address Lexi asks and the catalog settings it uses: paging, the fields shown, and the rules that turn the listing into tags and limits. It also says whether they come from the provider's template or your providers-config.yaml. Nothing is fetched.
 
+### Fixes
+- Python: `lexi.respond()` and `lexi.stream()` mixed up `key=`, `options=`, `messages=` and `system=` (each went to another's place): `key="work"` failed, and `options=` were taken as the conversation. Each now goes where it should.
+
 ## 0.3.0 — 2026-11-25
 
 Lexi 0.3.0 brings an Images tab and a CLI tab to the desktop app, shows the command behind every button, keeps your API keys in files only you can read, and gives each provider a default model for each kind.
