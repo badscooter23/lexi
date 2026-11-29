@@ -281,7 +281,7 @@ the option's **generic spec**: what the value *is*, independent of any API.
 | `over_maximum` | what happens when a value that came from a default or a saved prompt is above a pick's maximum: `refuse` (the default) or `lower` (lower it to the maximum, with a note). An explicit value is always refused |
 | `for` | the kinds of model it applies to (`chat`, `image-generation`, …) |
 | `flag`, `alias` | the CLI flag, and other spellings of it |
-| `control` | a hint for the desktop: `number`, `slider` (with `step`), `select`, `text` |
+| `control` | a hint for the desktop: `number`, `slider` (with `step`), `select`, `text`, `textarea` |
 | `description` | shown in help, `options list` and hover help |
 
 ```yaml

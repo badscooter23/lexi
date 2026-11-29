@@ -52,6 +52,14 @@ pub fn list_options(api: Option<&str>) -> Result<Value, HostError> {
         for k in ["sent_as", "from"] {
             entry.remove(k);
         }
+        // The option's own words and bounds (no API narrows them here).
+        if let Some(spec) = vocabulary().get(&name).and_then(Value::as_object) {
+            for k in ["enum", "minimum", "maximum", "default"] {
+                if let Some(v) = spec.get(k) {
+                    entry.insert(k.into(), v.clone());
+                }
+            }
+        }
         let mut apis = Map::new();
         for (api_name, def) in &defs {
             apis.insert(

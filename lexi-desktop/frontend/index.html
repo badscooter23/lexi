@@ -364,6 +364,20 @@
     .prompt-row:hover .prompt-row-actions,
     .prompt-row.selected .prompt-row-actions { opacity: 1; }
     .prompt-empty { padding: 16px 4px; }
+    .prompt-pane-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; min-height: 34px; }
+    .prompt-name-input {
+      flex: 1 1 auto;
+      min-width: 0;
+      margin: 0;
+      font-size: 1.15rem;
+      font-weight: 600;
+      background: transparent;
+      border-color: transparent;
+    }
+    .prompt-name-input:hover:not([readonly]) { border-color: var(--border); }
+    .prompt-name-input:focus { background: var(--input-bg); border-color: var(--accent-2); }
+    .prompt-name-input[readonly] { cursor: default; }
+    .prompt-active-badge { color: var(--warning, #f59e0b); font-size: 0.85rem; white-space: nowrap; }
     .prompt-editor-empty { margin: auto; text-align: center; padding: 40px 12px; }
     .prompt-editor {
       display: flex;
@@ -374,18 +388,32 @@
       padding-right: 4px;
     }
     .prompt-editor[hidden] { display: none; }
-    .prompt-editor-head { display: flex; align-items: baseline; gap: 10px; }
-    .prompt-editor-head h2 { margin: 0; }
-    .prompt-dirty { font-size: 0.8rem; color: var(--warning, #f59e0b); }
     .prompt-editor #promptText { min-height: 140px; flex: 1 0 auto; resize: vertical; }
-    .prompt-options-head { margin-top: 14px; font-weight: 600; }
-    .prompt-options-head .muted { font-weight: normal; font-size: 0.88rem; }
-    .prompt-more { margin-top: 12px; }
-    .prompt-more summary { cursor: pointer; color: var(--muted); }
-    .prompt-more[open] summary { margin-bottom: 4px; }
-    .by-api-row { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
-    .by-api-row select { flex: 0 0 160px; margin: 0; }
-    .by-api-row input { flex: 1 1 0; min-width: 0; margin: 0; }
+    .prompt-options-head { display: flex; align-items: center; gap: 6px; margin-top: 14px; font-weight: 600; }
+    .prompt-opt-row {
+      display: grid;
+      grid-template-columns: minmax(120px, 170px) 1fr 28px;
+      gap: 8px;
+      align-items: start;
+      margin-top: 6px;
+    }
+    .prompt-opt-row > .prompt-opt-label { padding-top: 7px; font-size: 0.92rem; }
+    .prompt-opt-row input, .prompt-opt-row select, .prompt-opt-row textarea { margin: 0; min-width: 0; width: 100%; }
+    .prompt-opt-row textarea { min-height: 0; resize: vertical; }
+    .prompt-opt-row .prompt-act { margin-top: 3px; }
+    .prompt-api-fields { display: flex; gap: 6px; min-width: 0; }
+    .prompt-api-fields input { flex: 1 1 0; }
+    .prompt-save-bar {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      padding-top: 10px;
+      margin-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+    .prompt-save-bar[hidden] { display: none; }
+    .prompt-save-bar .prompt-dirty { margin-right: auto; font-size: 0.85rem; color: var(--warning, #f59e0b); }
     .panel {
       background: var(--card);
       border: 1px solid var(--border);
@@ -2371,7 +2399,6 @@
             <div class="prompt-list-tools">
               <input id="promptFilter" type="search" placeholder="Filter" autocomplete="off" spellcheck="false" data-tip="Show only the prompts whose name or text has this">
               <button type="button" class="icon-btn" id="refresh" data-cmd="prompts-list" aria-label="Reload the saved prompts" data-tip="Reload the saved prompts (the CLI may have changed them)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></button>
-              <button type="button" class="btn btn-primary" id="promptNewBtn" data-cmd="prompt-new" data-tip="Write a new prompt" style="padding:6px 12px;font-size:0.88rem;">+ New</button>
             </div>
           </div>
           <div class="prompt-rows" id="promptList">
@@ -2382,70 +2409,27 @@
         <div class="pane-split-divider" id="promptsSplitDivider" data-tip="Drag to give the list or the editor more room"></div>
 
         <section class="pane-split-pane panel" id="promptEditorPane">
-          <div class="prompt-editor-empty muted" id="promptEditorEmpty">Select a prompt to edit it, or click <strong>+ New</strong>.</div>
+          <div class="prompt-pane-head">
+            <input id="promptName" class="prompt-name-input" type="text" spellcheck="false" placeholder="Name the prompt" aria-label="Prompt name" hidden>
+            <span class="prompt-active-badge" id="promptActiveBadge" hidden data-tip="The active prompt ($$): the one used when you name none">★ active</span>
+            <button type="button" class="btn btn-ghost" id="promptNewBtn" data-cmd="prompt-new" data-tip="Write a new prompt" style="padding:6px 12px;font-size:0.88rem;margin-left:auto;">+ New Prompt</button>
+          </div>
+          <div class="prompt-editor-empty muted" id="promptEditorEmpty">No saved prompts yet. Click <strong>+ New Prompt</strong> to write one.</div>
           <form class="prompt-editor" id="promptEditor" hidden autocomplete="off">
-            <div class="prompt-editor-head">
-              <h2 id="promptEditorTitle">New prompt</h2>
-              <span class="prompt-dirty" id="promptDirty" hidden>unsaved changes</span>
-            </div>
-            <label for="promptName">Name</label>
-            <input id="promptName" type="text" spellcheck="false" placeholder="e.g. review, summary">
-            <label for="promptText">Text</label>
+            <label for="promptText" style="margin-top:4px;">Text</label>
             <textarea id="promptText" placeholder="Write the prompt here…"></textarea>
-
-            <div class="prompt-options-head" data-tip="Options have the same names for every provider; each is sent as the field that provider's API calls it (Anthropic's max_tokens, OpenAI's max_output_tokens), or left out where it has none.">Options <span class="muted">— blank uses each provider's default</span></div>
-            <div class="field-grid">
-              <div>
-                <label for="peMaxTokens">Max output tokens</label>
-                <input id="peMaxTokens" type="number" min="1" placeholder="default">
-              </div>
-              <div>
-                <label for="peTemperature">Temperature</label>
-                <input id="peTemperature" type="number" step="0.1" min="0" max="2" placeholder="default">
-              </div>
-              <div>
-                <label for="peReasoning">Reasoning</label>
-                <select id="peReasoning">
-                  <option value="">default</option>
-                  <option value="none">none</option>
-                  <option value="low">low</option>
-                  <option value="medium">medium</option>
-                  <option value="high">high</option>
-                </select>
-              </div>
+            <div class="prompt-options-head">
+              <span data-tip="Common options have the same names for every provider: each is sent as the field that API calls it, or left out where it has none. An API-specific setting is sent only to that API.">Options</span>
+              <button type="button" class="icon-btn" id="peAddOption" data-cmd="none" aria-label="Add an option" data-tip="Add an option: a common one, or a setting for one API"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
             </div>
-            <label for="peSystem">System instructions</label>
-            <textarea id="peSystem" rows="2" placeholder="Optional: instructions that frame the conversation"></textarea>
-
-            <details class="prompt-more" id="peMore">
-              <summary>More options <span class="muted" id="peMoreCount"></span></summary>
-              <div class="field-grid">
-                <div>
-                  <label for="peTopP">Top p</label>
-                  <input id="peTopP" type="number" step="0.05" min="0" max="1" placeholder="default">
-                </div>
-                <div>
-                  <label for="peSeed">Seed</label>
-                  <input id="peSeed" type="number" step="1" placeholder="none">
-                </div>
-              </div>
-              <label for="peStop">Stop sequences</label>
-              <textarea id="peStop" rows="2" placeholder="One per line: the reply ends when the model writes one"></textarea>
-            </details>
-
-            <details class="prompt-more" id="peByApi">
-              <summary>API-specific settings <span class="muted" id="peByApiCount"></span></summary>
-              <p class="hint" style="margin:4px 0 0;">A field of one API, sent only when that API serves the request (e.g. <code>responses</code> · <code>store</code> = <code>false</code>). Values are read as JSON when they can be.</p>
-              <div id="peByApiRows"></div>
-              <button type="button" class="btn btn-ghost" id="peByApiAdd" data-cmd="none" data-tip="Add a field for one API" style="margin-top:8px;padding:5px 10px;font-size:0.85rem;">+ Add setting</button>
-            </details>
-
-            <div class="actions">
-              <button type="submit" class="btn btn-primary" id="promptSaveBtn" data-cmd="prompt-save" data-tip="Save the prompt under its name">Save</button>
-              <button type="button" class="btn btn-ghost" id="promptSaveActiveBtn" data-cmd="prompt-save-activate" data-tip="Save it, and make it the active prompt ($$): the one used when you name none">Save &amp; Make Active</button>
-              <button type="button" class="btn btn-ghost" id="promptCloseBtn" data-cmd="none" data-tip="Close the editor (it asks first if there are unsaved changes)">Close</button>
-            </div>
+            <div id="peOptions"></div>
+            <p class="muted" id="peNoOptions" style="margin:4px 0 0;font-size:0.9rem;">None set: each provider uses its own defaults. Click + to add one.</p>
           </form>
+          <div class="prompt-save-bar" id="promptSaveBar" hidden>
+            <span class="prompt-dirty">Unsaved changes</span>
+            <button type="button" class="btn btn-ghost" id="promptDiscardBtn" data-cmd="none" data-tip="Undo your changes">Discard</button>
+            <button type="button" class="btn btn-primary" id="promptSaveBtn" data-cmd="prompt-save" data-tip="Save the prompt (⌘S)">Save</button>
+          </div>
         </section>
       </div>
     </div>
@@ -2745,18 +2729,11 @@
     const promptFilterEl = document.getElementById('promptFilter');
     const promptEditorEl = document.getElementById('promptEditor');
     const promptEditorEmptyEl = document.getElementById('promptEditorEmpty');
-    const promptEditorTitleEl = document.getElementById('promptEditorTitle');
-    const promptDirtyEl = document.getElementById('promptDirty');
+    const promptSaveBarEl = document.getElementById('promptSaveBar');
+    const promptActiveBadgeEl = document.getElementById('promptActiveBadge');
     const peNameEl = document.getElementById('promptName');
     const peTextEl = document.getElementById('promptText');
-    const peMaxEl = document.getElementById('peMaxTokens');
-    const peTempEl = document.getElementById('peTemperature');
-    const peReasoningEl = document.getElementById('peReasoning');
-    const peSystemEl = document.getElementById('peSystem');
-    const peTopPEl = document.getElementById('peTopP');
-    const peSeedEl = document.getElementById('peSeed');
-    const peStopEl = document.getElementById('peStop');
-    const peByApiRowsEl = document.getElementById('peByApiRows');
+    const peOptionsEl = document.getElementById('peOptions');
     const chatPromptEl = document.getElementById('chatPrompt');
     const chatPromptSelectEl = document.getElementById('chatPromptSelect');
     const loadPromptBtn = document.getElementById('loadPromptBtn');
@@ -3131,7 +3108,7 @@
       const sorted = [...prompts].sort((a, b) => (b.isActive ? 1 : 0) - (a.isActive ? 1 : 0) || a.name.localeCompare(b.name));
       const shown = f ? sorted.filter((p) => p.name.toLowerCase().includes(f) || (p.prompt || '').toLowerCase().includes(f)) : sorted;
       if (!prompts.length) {
-        listEl.innerHTML = '<div class="muted prompt-empty">No saved prompts yet. Click <strong>+ New</strong> to write one.</div>';
+        listEl.innerHTML = '<div class="muted prompt-empty">No saved prompts yet. Click <strong>+ New Prompt</strong> to write one.</div>';
         return;
       }
       if (!shown.length) {
@@ -3157,67 +3134,112 @@
       }).join('');
     }
 
-    // --- The editor ---
+    // --- The editor (the right pane): shows the selected prompt and edits it.
+    // Only the options a prompt has are shown, each a row; + adds another (a
+    // common option, from the vocabulary `/api/options` gives, or a setting
+    // for one API). Save shows once something has changed.
+    let optionSpecs = null;      // the common options: [{name, type, enum, control, …, apis}]
     let promptApiNames = null;   // API definitions, for API-specific settings
-    async function loadPromptApiNames() {
-      if (promptApiNames) return promptApiNames;
-      try {
-        const data = await api('/api/definitions');
-        promptApiNames = (data.apis || []).map((a) => a.name).filter(Boolean).sort();
-      } catch {
-        promptApiNames = ['chat-completions', 'embeddings', 'image-generations', 'messages', 'nvidia-genai-image', 'responses'];
+    async function loadPromptVocab() {
+      if (!optionSpecs) {
+        try { optionSpecs = (await api('/api/options')).options || []; } catch { optionSpecs = []; }
       }
-      return promptApiNames;
+      if (!promptApiNames) {
+        try {
+          promptApiNames = ((await api('/api/definitions')).apis || []).map((a) => a.name).filter(Boolean).sort();
+        } catch { promptApiNames = []; }
+      }
+    }
+    const optionLabel = (name) => name.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()).replace(/^Top p$/, 'Top p');
+    function optionTip(spec) {
+      const sent = Object.entries(spec.apis || {}).filter(([, f]) => f).map(([a, f]) => `${a}: ${f}`);
+      return `${spec.description || ''}${sent.length ? ` Sent as ${sent.join(' · ')}.` : ''}`;
     }
 
-    function byApiRow(apiName = '', path = '', value = '') {
-      const names = [...new Set([...(promptApiNames || []), ...(apiName ? [apiName] : [])])].sort();
+    // A row for common option `spec`, holding `value`.
+    function optionRow(spec, value) {
       const row = document.createElement('div');
-      row.className = 'by-api-row';
-      row.innerHTML = `<select aria-label="API">${['<option value="">API…</option>', ...names.map((n) => `<option value="${esc(n)}"${n === apiName ? ' selected' : ''}>${esc(n)}</option>`)].join('')}</select>
-        <input class="by-api-path" type="text" placeholder="field (e.g. store)" spellcheck="false" aria-label="Field path">
-        <input class="by-api-value" type="text" placeholder="value" spellcheck="false" aria-label="Value">
-        ${promptIconBtn('remove-setting', '', 'none', 'trash', 'Remove this setting')}`;
-      row.querySelector('.by-api-path').value = path;
-      row.querySelector('.by-api-value').value = value;
-      peByApiRowsEl.appendChild(row);
+      row.className = 'prompt-opt-row';
+      row.dataset.option = spec.name;
+      const kind = spec.enum ? 'select'
+        : spec.control === 'textarea' ? 'textarea'
+        : spec.type === 'strings' ? 'lines'
+        : (spec.type === 'integer' || spec.type === 'number') ? 'number' : 'text';
+      let control;
+      if (kind === 'select') {
+        control = `<select>${spec.enum.map((w) => `<option value="${esc(w)}"${w === value ? ' selected' : ''}>${esc(w)}</option>`).join('')}</select>`;
+      } else if (kind === 'textarea' || kind === 'lines') {
+        control = `<textarea rows="2"${kind === 'lines' ? ' placeholder="One per line"' : ''}></textarea>`;
+      } else if (kind === 'number') {
+        const step = spec.type === 'integer' ? 1 : (spec.step || 'any');
+        control = `<input type="number" step="${step}"${spec.minimum !== undefined ? ` min="${spec.minimum}"` : ''}${spec.maximum !== undefined ? ` max="${spec.maximum}"` : ''}>`;
+      } else {
+        control = '<input type="text">';
+      }
+      row.innerHTML = `<span class="prompt-opt-label" data-tip="${esc(optionTip(spec))}">${esc(optionLabel(spec.name))}</span>${control}
+        ${promptIconBtn('remove-option', '', 'none', 'trash', 'Remove this option')}`;
+      const el = row.querySelector('input, textarea, select');
+      if (kind === 'lines') el.value = Array.isArray(value) ? value.join('\n') : (value ?? '');
+      else if (kind !== 'select') el.value = value ?? '';
+      peOptionsEl.appendChild(row);
       return row;
     }
 
-    // What the editor holds: {name, prompt, options (null = not set), by_api}.
+    // A row for a setting of one API: the API, the field and its value.
+    function apiSettingRow(apiName = '', path = '', value = '') {
+      const names = [...new Set([...(promptApiNames || []), ...(apiName ? [apiName] : [])])].sort();
+      const row = document.createElement('div');
+      row.className = 'prompt-opt-row';
+      row.dataset.apiSetting = '1';
+      row.innerHTML = `<select aria-label="API" data-tip="The API this setting is sent to">${['<option value="">API…</option>', ...names.map((n) => `<option value="${esc(n)}"${n === apiName ? ' selected' : ''}>${esc(n)}</option>`)].join('')}</select>
+        <div class="prompt-api-fields">
+          <input class="api-path" type="text" placeholder="field (e.g. store)" spellcheck="false" aria-label="Field">
+          <input class="api-value" type="text" placeholder="value (JSON or text)" spellcheck="false" aria-label="Value">
+        </div>
+        ${promptIconBtn('remove-option', '', 'none', 'trash', 'Remove this setting')}`;
+      row.querySelector('.api-path').value = path;
+      row.querySelector('.api-value').value = value;
+      peOptionsEl.appendChild(row);
+      return row;
+    }
+
+    // What the editor holds: {name, prompt, options (every common option;
+    // null = not set), by_api}.
     function collectEditor() {
-      const num = (el) => (el.value.trim() === '' ? null : Number(el.value));
-      const stop = peStopEl.value.split('\n').map((x) => x.trim()).filter(Boolean);
-      const options = {
-        max_output_tokens: num(peMaxEl),
-        temperature: num(peTempEl),
-        top_p: num(peTopPEl),
-        stop: stop.length ? stop : null,
-        seed: num(peSeedEl),
-        reasoning: peReasoningEl.value || null,
-        system: peSystemEl.value.trim() || null,
-      };
+      const options = Object.fromEntries((optionSpecs || []).map((o) => [o.name, null]));
       const by_api = {};
-      peByApiRowsEl.querySelectorAll('.by-api-row').forEach((r) => {
-        const apiName = r.querySelector('select').value;
-        const path = r.querySelector('.by-api-path').value.trim();
-        const raw = r.querySelector('.by-api-value').value.trim();
-        if (!apiName || !path) return;
-        let v = raw;
-        try { v = JSON.parse(raw); } catch { /* text */ }
-        (by_api[apiName] = by_api[apiName] || {})[path] = v;
+      peOptionsEl.querySelectorAll('.prompt-opt-row').forEach((r) => {
+        if (r.dataset.apiSetting) {
+          const apiName = r.querySelector('select').value;
+          const path = r.querySelector('.api-path').value.trim();
+          const raw = r.querySelector('.api-value').value.trim();
+          if (!apiName || !path) return;
+          let v = raw;
+          try { v = JSON.parse(raw); } catch { /* text */ }
+          (by_api[apiName] = by_api[apiName] || {})[path] = v;
+          return;
+        }
+        const spec = (optionSpecs || []).find((o) => o.name === r.dataset.option);
+        const el = r.querySelector('input, textarea, select');
+        const raw = el.value;
+        let v = null;
+        if (spec && spec.type === 'strings') {
+          const lines = raw.split('\n').map((x) => x.trim()).filter(Boolean);
+          v = lines.length ? lines : null;
+        } else if (spec && (spec.type === 'integer' || spec.type === 'number')) {
+          v = raw.trim() === '' ? null : Number(raw);
+        } else {
+          v = raw.trim() === '' ? null : (el.tagName === 'SELECT' ? raw : raw.trim());
+        }
+        options[r.dataset.option] = v;
       });
       return { name: peNameEl.value.trim(), prompt: peTextEl.value, options, by_api };
     }
 
     const editorDirty = () => !!editing && JSON.stringify(collectEditor()) !== editing.baseline;
     function updatePromptEditorState() {
-      promptDirtyEl.hidden = !editorDirty();
-      const o = collectEditor().options;
-      const more = ['top_p', 'seed', 'stop'].filter((k) => o[k] !== null).length;
-      document.getElementById('peMoreCount').textContent = more ? `(${more} set)` : '';
-      const n = peByApiRowsEl.querySelectorAll('.by-api-row').length;
-      document.getElementById('peByApiCount').textContent = n ? `(${n})` : '';
+      promptSaveBarEl.hidden = !editorDirty();
+      document.getElementById('peNoOptions').hidden = peOptionsEl.children.length > 0;
     }
 
     // Before the editor holds something else: unsaved changes are saved,
@@ -3230,53 +3252,68 @@
       return true;
     }
 
-    // Open `p` in the editor (null: a new prompt).
-    async function openPromptEditor(p) {
+    // Show `p` in the pane (null: a new prompt). `focus`: put the cursor in it.
+    async function openPromptEditor(p, { focus = true } = {}) {
       if (!(await leavePromptEditor())) return;
-      await loadPromptApiNames();
+      await loadPromptVocab();
       const isNew = !p;
-      const o = (p && p.options) || {};
-      const val = (v) => (v === null || v === undefined ? '' : String(v));
       peNameEl.value = p ? p.name : '';
-      peNameEl.readOnly = !isNew && p.name === '$$';
-      peNameEl.title = peNameEl.readOnly ? 'The active prompt is always named $$' : '';
+      peNameEl.readOnly = !!p && p.name === '$$';
+      peNameEl.dataset.tip = peNameEl.readOnly ? 'The active prompt is always named $$' : 'The prompt\'s name: change it to rename the prompt';
+      promptActiveBadgeEl.hidden = !(p && p.name === '$$');
       peTextEl.value = (p && p.prompt) || '';
-      peMaxEl.value = val(o.max_output_tokens);
-      peTempEl.value = val(o.temperature);
-      peReasoningEl.value = o.reasoning || '';
-      peSystemEl.value = o.system || '';
-      peTopPEl.value = val(o.top_p);
-      peSeedEl.value = val(o.seed);
-      peStopEl.value = Array.isArray(o.stop) ? o.stop.join('\n') : val(o.stop);
-      peByApiRowsEl.innerHTML = '';
-      Object.entries((p && p.by_api) || {}).forEach(([apiName, fields]) => {
-        Object.entries(fields || {}).forEach(([k, v]) => byApiRow(apiName, k, typeof v === 'string' ? v : JSON.stringify(v)));
+      peOptionsEl.innerHTML = '';
+      const o = (p && p.options) || {};
+      (optionSpecs || []).forEach((spec) => {
+        if (o[spec.name] !== null && o[spec.name] !== undefined) optionRow(spec, o[spec.name]);
       });
-      document.getElementById('peMore').open = ['top_p', 'seed', 'stop'].some((k) => o[k] !== null && o[k] !== undefined);
-      document.getElementById('peByApi').open = peByApiRowsEl.children.length > 0;
-      promptEditorTitleEl.textContent = !p ? 'New prompt'
-        : p.name === '$$' ? 'The active prompt ($$)' : `Edit "${p.name}"`;
-      editing = { name: isNew ? '' : p.name, isNew };
+      Object.entries((p && p.by_api) || {}).forEach(([apiName, fields]) => {
+        Object.entries(fields || {}).forEach(([k, v]) => apiSettingRow(apiName, k, typeof v === 'string' ? v : JSON.stringify(v)));
+      });
+      const prev = editing && !editing.isNew ? editing.name : (editing && editing.prev) || null;
+      editing = { name: isNew ? '' : p.name, isNew, prev };
       editing.baseline = JSON.stringify(collectEditor());
+      peNameEl.hidden = false;
       promptEditorEmptyEl.hidden = true;
       promptEditorEl.hidden = false;
       updatePromptEditorState();
       renderPrompts(savedPromptList);
-      (isNew ? peNameEl : peTextEl).focus();
+      if (focus) (isNew ? peNameEl : peTextEl).focus();
     }
 
-    async function closePromptEditor() {
-      if (!(await leavePromptEditor())) return;
+    // Nothing to show: no prompts (or the shown one is gone).
+    function showNoPrompt() {
       editing = null;
+      peNameEl.hidden = true;
+      promptActiveBadgeEl.hidden = true;
       promptEditorEl.hidden = true;
+      promptSaveBarEl.hidden = true;
       promptEditorEmptyEl.hidden = false;
-      renderPrompts(savedPromptList);
-      clearStatus();
+    }
+
+    // Show the active prompt (else the first) when nothing is shown yet.
+    function showSomePrompt() {
+      if (editing || !savedPromptList.length) {
+        if (!editing && !savedPromptList.length) showNoPrompt();
+        return;
+      }
+      const p = savedPromptList.find((x) => x.isActive) || [...savedPromptList].sort((a, b) => a.name.localeCompare(b.name))[0];
+      openPromptEditor(p, { focus: false });
+    }
+
+    // Undo the changes: show the prompt as saved (a new one: what was shown before).
+    function discardPromptChanges() {
+      const back = editing.isNew ? editing.prev : editing.name;
+      const p = savedPromptList.find((x) => x.name === back);
+      editing.baseline = JSON.stringify(collectEditor());   // nothing to ask about
+      if (p) openPromptEditor(p, { focus: false });
+      else { editing = null; showSomePrompt(); }
+      setStatus('Discarded the changes.', 'muted');
     }
 
     // Save what the editor holds (renaming the prompt when its name
-    // changed); `activate` also makes it the active prompt. True when saved.
-    async function savePromptFromEditor(activate = false) {
+    // changed). True when saved.
+    async function savePromptFromEditor() {
       const ed = collectEditor();
       const { name } = ed;
       if (!ed.prompt.trim()) { setStatus('Write the prompt text first.', 'error'); peTextEl.focus(); return false; }
@@ -3295,20 +3332,35 @@
       try {
         let data = await api('/api/prompts', { method: 'POST', body: JSON.stringify({ name, prompt: ed.prompt, options: ed.options, by_api }) });
         if (renaming) data = await api('/api/prompts/delete', { method: 'POST', body: JSON.stringify({ name: old }) });
-        if (activate && name !== '$$') data = await api('/api/prompts/active', { method: 'POST', body: JSON.stringify({ name }) });
         editing = { name, isNew: false };
         promptsChanged(data.prompts || []);
         editing.baseline = JSON.stringify(collectEditor());
-        promptEditorTitleEl.textContent = name === '$$' ? 'The active prompt ($$)' : `Edit "${name}"`;
         peNameEl.readOnly = name === '$$';
         updatePromptEditorState();
         const what = name === '$$' ? 'the active prompt ($$)' : `prompt "${name}"`;
-        setStatus(`Saved ${what}${renaming ? ` (renamed from "${old}")` : ''}${activate && name !== '$$' ? ', and made it the active prompt' : ''}.`, 'success');
+        setStatus(`Saved ${what}${renaming ? ` (renamed from "${old}")` : ''}.`, 'success');
         return true;
       } catch (err) {
         setStatus(err.message, 'error');
         return false;
       }
+    }
+
+    // + : a common option that isn't set yet, or a setting for one API.
+    function openAddOptionMenu() {
+      const btn = document.getElementById('peAddOption');
+      const r = btn.getBoundingClientRect();
+      const set = new Set([...peOptionsEl.querySelectorAll('.prompt-opt-row[data-option]')].map((x) => x.dataset.option));
+      const focusIn = (row) => { const el = row.querySelector('input, textarea, select'); if (el) el.focus(); updatePromptEditorState(); };
+      const items = (optionSpecs || []).filter((o) => !set.has(o.name)).map((o) => ({
+        label: optionLabel(o.name),
+        act: () => focusIn(optionRow(o, o.enum ? o.enum[0] : null)),
+      }));
+      openTabMenu([
+        ...(items.length ? items : [{ hint: 'Every common option is set.' }]),
+        { hr: true },
+        { label: 'A setting for one API…', act: () => focusIn(apiSettingRow()) },
+      ], r.left, r.bottom + 4);
     }
 
     // Load a prompt into the Chat tab, as its Load button does.
@@ -3332,22 +3384,27 @@
       else if (act === 'activate') setActive(p.name);
       else if (act === 'delete') deletePrompt(p.name);
     });
-    peByApiRowsEl.addEventListener('click', (e) => {
-      const btn = e.target.closest('.prompt-act[data-act="remove-setting"]');
+    peOptionsEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('.prompt-act[data-act="remove-option"]');
       if (!btn) return;
-      btn.closest('.by-api-row').remove();
+      btn.closest('.prompt-opt-row').remove();
       updatePromptEditorState();
     });
-    document.getElementById('peByApiAdd').addEventListener('click', () => {
-      byApiRow().querySelector('select').focus();
-      updatePromptEditorState();
-    });
-    promptEditorEl.addEventListener('input', updatePromptEditorState);
-    promptEditorEl.addEventListener('change', updatePromptEditorState);
-    promptEditorEl.addEventListener('submit', (e) => { e.preventDefault(); savePromptFromEditor(false); });
-    document.getElementById('promptSaveActiveBtn').addEventListener('click', () => savePromptFromEditor(true));
-    document.getElementById('promptCloseBtn').addEventListener('click', closePromptEditor);
+    document.getElementById('peAddOption').addEventListener('click', openAddOptionMenu);
+    for (const el of [promptEditorEl, peNameEl]) {
+      el.addEventListener('input', updatePromptEditorState);
+      el.addEventListener('change', updatePromptEditorState);
+    }
+    promptEditorEl.addEventListener('submit', (e) => e.preventDefault());
+    document.getElementById('promptSaveBtn').addEventListener('click', () => savePromptFromEditor());
+    document.getElementById('promptDiscardBtn').addEventListener('click', discardPromptChanges);
     document.getElementById('promptNewBtn').addEventListener('click', () => openPromptEditor(null));
+    document.getElementById('tab-prompts').addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && editorDirty()) {
+        e.preventDefault();
+        savePromptFromEditor();
+      }
+    });
     promptFilterEl.addEventListener('input', () => renderPrompts(savedPromptList));
 
     // Read the saved prompts again. It happens on its own (opening a tab), so
@@ -3401,11 +3458,7 @@
           method: 'POST',
           body: JSON.stringify({ name }),
         });
-        if (editing && editing.name === name) {
-          editing = null;
-          promptEditorEl.hidden = true;
-          promptEditorEmptyEl.hidden = false;
-        }
+        if (editing && editing.name === name) editing = null;
         promptsChanged(data.prompts || []);
         setStatus(`Deleted prompt "${name}".`, 'success');
       } catch (err) {
@@ -3427,7 +3480,9 @@
     // Every prompt list (Prompts tab, Chat and Images pickers) follows a new list.
     function promptsChanged(prompts) {
       savedPromptList = prompts;
+      if (editing && !editing.isNew && !prompts.some((x) => x.name === editing.name) && !editorDirty()) editing = null;
       renderPrompts(prompts);
+      if (typeof showSomePrompt === 'function') showSomePrompt();
       populateChatPromptSelect(prompts);
       if (typeof renderImgPromptSelect === 'function') renderImgPromptSelect();
     }
@@ -5282,15 +5337,6 @@
       'prompt-save': () => {
         const e = collectEditor();
         return promptSave(PH(e.name, 'NAME'), e.prompt.trim(), e);
-      },
-      'prompt-save-activate': () => {
-        const e = collectEditor();
-        const r = promptSave(PH(e.name, 'NAME'), e.prompt.trim(), e);
-        if (e.name && e.name !== '$$') {
-          r.cli.push(cliLine('prompts activate', shq(e.name)));
-          r.py.push(pyCall('prompts.activate', [e.name]));
-        }
-        return r;
       },
       'prompt-edit': (el) => ({ cli: [cliLine('prompts list', shq(el.dataset.name), '-d')], py: [pyCall('prompts.get', [el.dataset.name])] }),
       'prompt-use': (el) => ({ cli: [cliLine('respond', 'PROVIDER', '--prompt', shq(el.dataset.name))], py: [pyCall('respond', [{ ph: 'PROVIDER' }], { prompt: el.dataset.name })] }),

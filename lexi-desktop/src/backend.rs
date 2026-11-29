@@ -28,6 +28,9 @@ pub async fn handle(method: &str, path: &str, body: Option<Value>) -> Result<Val
         ("POST", "/api/providers/check") => provider_check(body.unwrap_or(Value::Null)).await,
         ("POST", "/api/open-url") => open_url(body.unwrap_or(Value::Null)),
         ("GET", "/api/prompts") => prompts_list(),
+        ("GET", "/api/options") => lexi_host::options::list_options(None)
+            .map(|o| json!({ "options": o }))
+            .map_err(|e| e.to_string()),
         ("GET", p) if p.starts_with("/api/models/default") => models_default_get(path),
         ("GET", p) if p.starts_with("/api/models/aliases") => models_aliases_get(path),
         ("GET", p) if p.starts_with("/api/models/hosted") => models_hosted(path).await,
@@ -1896,6 +1899,28 @@ pub(crate) mod tests {
             "data-cmd names missing from CLI_COMMANDS: {undefined:?}"
         );
         assert!(used.len() > 30, "found only {} data-cmd names", used.len());
+    }
+
+    /// `GET /api/options`: the common options the prompt editor adds, each
+    /// with the field every API sends it as.
+    #[tokio::test]
+    async fn the_common_options_are_listed_for_the_prompt_editor() {
+        let v = super::handle("GET", "/api/options", None).await.unwrap();
+        let opts = v["options"].as_array().unwrap();
+        let mot = opts
+            .iter()
+            .find(|o| o["name"] == "max_output_tokens")
+            .unwrap();
+        assert_eq!(mot["type"], "integer");
+        assert_eq!(mot["apis"]["messages"], "max_tokens");
+        assert_eq!(mot["apis"]["responses"], "max_output_tokens");
+        let reasoning = opts.iter().find(|o| o["name"] == "reasoning").unwrap();
+        assert_eq!(
+            reasoning["enum"],
+            serde_json::json!(["none", "low", "medium", "high"])
+        );
+        let system = opts.iter().find(|o| o["name"] == "system").unwrap();
+        assert_eq!(system["control"], "textarea");
     }
 
     /// Every local file the page loads (`src="…"`: scripts, images) is in
