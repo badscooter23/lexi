@@ -863,22 +863,48 @@ fn list(io: &mut Io<'_>, sort: &str) -> u8 {
     io.result(human, Value::Array(all))
 }
 
-/// `10 of 100 sessions (+2 pinned) · 34 MB of 1.0 GB.`, and what to do
-/// when either is past its threshold.
+/// A share of a limit: `0.02%`, `4.5%`, `80%`.
+fn percent_text(v: &Value) -> String {
+    let p = v.as_f64().unwrap_or(0.0);
+    if p > 0.0 && p < 0.01 {
+        "<0.01%".to_string()
+    } else if p < 1.0 && p > 0.0 {
+        format!("{p:.2}%")
+    } else if p < 10.0 && p.fract() != 0.0 {
+        format!("{p:.1}%")
+    } else {
+        format!("{}%", p.round())
+    }
+}
+
+/// `10 of 100 sessions (10%, +2 pinned) · 34 MB of 1.0 GB (3.4%).`, and
+/// what to do when either is past its threshold.
 fn space_line(sp: &Value) -> String {
     let n = |k: &str| sp[k].as_u64().unwrap_or(0);
     let pinned = if n("pinned") > 0 {
-        format!(" (+{} pinned)", n("pinned"))
+        format!(", +{} pinned", n("pinned"))
     } else {
         String::new()
     };
     let count = if n("keep") > 0 {
-        format!("{} of {} sessions{pinned}", n("unpinned"), n("keep"))
+        format!(
+            "{} of {} sessions ({}{pinned})",
+            n("unpinned"),
+            n("keep"),
+            percent_text(&sp["keep_percent"])
+        )
+    } else if pinned.is_empty() {
+        format!("{} sessions, no limit", n("count"))
     } else {
-        format!("{} sessions{pinned}, no limit", n("count"))
+        format!("{} sessions ({} pinned), no limit", n("count"), n("pinned"))
     };
     let size = if n("max_size") > 0 {
-        format!("{} of {}", size_text(n("size")), size_text(n("max_size")))
+        format!(
+            "{} of {} ({})",
+            size_text(n("size")),
+            size_text(n("max_size")),
+            percent_text(&sp["size_percent"])
+        )
     } else {
         format!("{}, no limit", size_text(n("size")))
     };
@@ -924,14 +950,26 @@ fn limits(
     let rows = vec![
         vec![
             "Sessions (unpinned)".to_string(),
-            n("unpinned").to_string(),
+            if n("keep") > 0 {
+                format!("{} ({})", n("unpinned"), percent_text(&sp["keep_percent"]))
+            } else {
+                n("unpinned").to_string()
+            },
             limit(n("keep"), n("keep").to_string()),
             format!("{}%", n("keep_threshold")),
             if sp["near_keep"] == true { "near" } else { "" }.to_string(),
         ],
         vec![
             "Disk space (all)".to_string(),
-            size_text(n("size")),
+            if n("max_size") > 0 {
+                format!(
+                    "{} ({})",
+                    size_text(n("size")),
+                    percent_text(&sp["size_percent"])
+                )
+            } else {
+                size_text(n("size"))
+            },
             limit(n("max_size"), size_text(n("max_size"))),
             format!("{}%", n("size_threshold")),
             if sp["near_size"] == true { "near" } else { "" }.to_string(),

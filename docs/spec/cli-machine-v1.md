@@ -54,7 +54,7 @@ API keys are never included in any result except `providers api-key show`
 | `session synthesize` | the synthesis: a reply (`participant: "synthesis"`, `by`, `text`, `stats`, `status`) |
 | `session list` | `[{"id", "title", "created", "updated", "turns", "participants": [label…], "pinned", "size"}]` (`size`: bytes on disk), the most recently used first (`--sort size`: the largest first) |
 | `session pin` · `session unpin` | the session (`"pinned": true` while pinned) |
-| `session limits` | `{"count", "pinned", "unpinned", "size", "keep", "max_size", "keep_threshold", "size_threshold", "near_keep", "near_size", "near"}` (sizes in bytes; a limit of 0 is none) |
+| `session limits` | `{"count", "pinned", "unpinned", "size", "keep", "max_size", "keep_percent", "size_percent", "keep_threshold", "size_threshold", "near_keep", "near_size", "near"}` (sizes in bytes; a limit of 0 is none; `*_percent`: how much of the limit is used, null without one) |
 | `session usage` | `{"participants": [{"participant", "label", "model", "tokens", "from": "reported"\|"estimate", "window"?, "share"?}], "unknown": [label…], "near", "worst"?, "threshold"}` |
 | `session compress` · `session prune` | the session, with `"summary": {"through", "text", "by", "model", "at", "stats"}` / `"pruned": N` (`compress --clear`: without `summary`) |
 | `session new --from` | the new session, with `"summary": {"through": 0, "from", "text", …}` |

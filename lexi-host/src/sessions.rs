@@ -495,8 +495,9 @@ fn session_limits() -> (u64, u64, u64, u64) {
 }
 
 /// How full the session store is, from the list's summaries: `{count,
-/// pinned, unpinned, size, keep, max_size, keep_threshold, size_threshold,
-/// near_keep, near_size, near}`. `keep` limits the unpinned sessions,
+/// pinned, unpinned, size, keep, max_size, keep_percent, size_percent,
+/// keep_threshold, size_threshold, near_keep, near_size, near}`
+/// (`*_percent`: how much of the limit is used, null without one). `keep` limits the unpinned sessions,
 /// `max_size` all of them (bytes); a limit of 0 is none. `near_*` is past
 /// its threshold (a percent of the limit).
 fn space_of(all: &[Value]) -> Value {
@@ -506,6 +507,9 @@ fn space_of(all: &[Value]) -> Value {
     let size: u64 = all.iter().filter_map(|s| s["size"].as_u64()).sum();
     let near_keep = keep > 0 && unpinned * 100 >= keep * kt;
     let near_size = max > 0 && (size as u128) * 100 >= (max as u128) * st as u128;
+    let percent = |used: u64, limit: u64| {
+        (limit > 0).then(|| used as f64 * 100.0 / limit as f64)
+    };
     json!({
         "count": all.len(),
         "pinned": pinned,
@@ -513,6 +517,8 @@ fn space_of(all: &[Value]) -> Value {
         "size": size,
         "keep": keep,
         "max_size": max,
+        "keep_percent": percent(unpinned, keep),
+        "size_percent": percent(size, max),
         "keep_threshold": kt,
         "size_threshold": st,
         "near_keep": near_keep,

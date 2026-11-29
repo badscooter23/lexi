@@ -402,7 +402,8 @@
     .session-list-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; border-top: 1px solid var(--border); padding-top: 6px; margin-top: 6px; font-size: 0.82rem; }
     .session-list-foot .grow { margin-right: auto; color: var(--muted); }
     .session-list-foot[hidden] { display: none; }
-    .session-space { flex: 1 1 100%; -webkit-appearance: none; appearance: none; display: block; text-align: left; background: none; border: 0; padding: 0; margin: 0; font: inherit; color: var(--muted); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .session-space { flex: 1 1 100%; -webkit-appearance: none; appearance: none; display: block; text-align: left; background: none; border: 0; padding: 0; margin: 0; font: inherit; color: var(--muted); cursor: pointer; line-height: 1.45; }
+    .session-space > span { white-space: nowrap; }
     .session-space:hover { color: var(--text); }
     .session-space .near { color: var(--warning, #f59e0b); }
     .session-manage { display: flex; align-items: center; gap: 6px; flex: 1 1 100%; }
@@ -6847,6 +6848,25 @@
     const sessionIconBtn = (act, id, cmd, ico, tip) => `<button type="button" class="icon-btn session-act${act === 'delete' ? ' danger' : ''}" data-act="${act}" data-id="${esc(id)}" data-cmd="${cmd}" aria-label="${esc(tip)}" data-tip="${esc(tip)}">${icon(ico)}</button>`;
     const when = (iso) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '');
 
+    // A share of a limit: `0.02%`, `4.5%`, `80%`.
+    function percentText(p) {
+      p = Number(p) || 0;
+      if (p > 0 && p < 0.01) return '<0.01%';
+      if (p > 0 && p < 1) return `${p.toFixed(2)}%`;
+      if (p < 10 && p % 1) return `${p.toFixed(1)}%`;
+      return `${Math.round(p)}%`;
+    }
+    // `10 of 100 sessions (10%, +2 pinned)` and `34 MB of 1.0 GB (3.4%)`,
+    // the status line's two halves (and Configure's "Now:").
+    function spaceParts(sp) {
+      const count = sp.keep
+        ? `${sp.unpinned} of ${sp.keep} sessions (${percentText(sp.keep_percent)}${sp.pinned ? `, +${sp.pinned} pinned` : ''})`
+        : `${sp.count} sessions${sp.pinned ? ` (${sp.pinned} pinned)` : ''}, no limit`;
+      const size = sp.max_size
+        ? `${sizeText(sp.size)} of ${sizeText(sp.max_size)} (${percentText(sp.size_percent)})`
+        : `${sizeText(sp.size)}, no limit`;
+      return { count, size };
+    }
     // `1.2 MB` / `850 KB` / `120 B`.
     function sizeText(n) {
       if (!(n >= 1000)) return `${n || 0} B`;
@@ -6912,14 +6932,12 @@
       bar.hidden = !sessionSelecting;
       const sp = sessionSpace;
       if (sp) {
-        const pinned = sp.pinned ? ` (+${sp.pinned} pinned)` : '';
-        const count = sp.keep ? `${sp.unpinned} of ${sp.keep} sessions${pinned}` : `${sp.count} sessions${pinned}`;
-        const size = sp.max_size ? `${sizeText(sp.size)} of ${sizeText(sp.max_size)}` : sizeText(sp.size);
+        const { count, size } = spaceParts(sp);
         document.getElementById('sessionTotals').innerHTML =
           `<span class="${sp.near_keep ? 'near' : ''}">${esc(count)}</span> · <span class="${sp.near_size ? 'near' : ''}">${esc(size)}</span>`;
         document.getElementById('sessionTotals').dataset.tip = sp.near
           ? `Near ${sp.near_keep && sp.near_size ? 'both limits' : sp.near_keep ? 'the session limit' : 'the space limit'}: starting a session removes the oldest unpinned ones. Pin the ones to keep, or click to change the limits`
-          : 'Your sessions and their disk space, against the limits. Click to change the limits';
+          : `Your sessions and their disk space, against the limits; the cleanup tools show at ${sp.keep_threshold}% of the sessions or ${sp.size_threshold}% of the space. Click to change the limits`;
       }
       document.getElementById('sessionManage').hidden = !sessionManaging();
       const ticked = sessionList.filter((x) => sessionTicked.has(x.id));
@@ -8351,8 +8369,8 @@
       cfgSess('cfgSessMax').value = sp.max_size ? sizeText(sp.max_size) : '0';
       cfgSess('cfgSessKeepAt').value = String(sp.keep_threshold);
       cfgSess('cfgSessSizeAt').value = String(sp.size_threshold);
-      const pinned = sp.pinned ? ` (+${sp.pinned} pinned)` : '';
-      cfgSess('cfgSessNow').textContent = `Now: ${sp.keep ? `${sp.unpinned} of ${sp.keep} sessions${pinned}` : `${sp.count} sessions${pinned}, no limit`} · ${sp.max_size ? `${sizeText(sp.size)} of ${sizeText(sp.max_size)}` : `${sizeText(sp.size)}, no limit`}${sp.near ? ' — near a limit' : ''}.`;
+      const { count, size } = spaceParts(sp);
+      cfgSess('cfgSessNow').textContent = `Now: ${count} · ${size}${sp.near ? ' — past a threshold: the Chat tab shows its cleanup tools' : ''}.`;
     }
     async function loadSessionLimits() {
       try {

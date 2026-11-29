@@ -90,8 +90,9 @@ def limits(
     ones. ``keep_threshold`` / ``size_threshold``: the percent of each limit
     at which the Chat tab offers its cleanup tools (default 80). Returns how
     full the store is: ``{count, pinned, unpinned, size, keep, max_size,
-    keep_threshold, size_threshold, near_keep, near_size, near}`` (sizes in
-    bytes)."""
+    keep_percent, size_percent, keep_threshold, size_threshold, near_keep,
+    near_size, near}`` (sizes in bytes; ``*_percent`` how much of each limit
+    is used, ``None`` without one)."""
     given = {"keep": keep, "max_size": max_size, "keep_threshold": keep_threshold, "size_threshold": size_threshold}
     return call("sessions.limits", limits={k: v for k, v in given.items() if v is not None})
 

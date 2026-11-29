@@ -171,6 +171,7 @@ def test_a_session_sends_each_turn_and_keeps_the_thread(mock):
     sp = lexi.sessions.limits()
     assert sp["count"] == 2 and sp["pinned"] == 1 and sp["unpinned"] == 1
     assert sp["keep"] == 100 and sp["max_size"] == 1_000_000_000 and sp["near"] is False
+    assert sp["keep_percent"] == 1.0 and 0 < sp["size_percent"] < 0.01
     sp = lexi.sessions.limits(keep=2, max_size="2 GB", keep_threshold=50)
     assert sp["keep"] == 2 and sp["max_size"] == 2_000_000_000 and sp["near_keep"] is True
     with pytest.raises(lexi.LexiError, match="sessions_size_threshold"):

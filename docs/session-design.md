@@ -306,7 +306,9 @@ size_threshold?})` saves them (config.json; CLI `session limits`, Python
 `lexi.sessions.limits()`, the Configure tab's **Chat sessions**, the
 status line's dialog) and, like `sessions_space()`, says how full
 the store is (`{count, pinned, unpinned, size, keep, max_size,
-keep_threshold, size_threshold, near_keep, near_size, near}`); `near_*` is
+keep_percent, size_percent, keep_threshold, size_threshold, near_keep,
+near_size, near}`; the status line shows each share: "2 of 100 sessions
+(2%) · 157 KB of 1.0 GB (0.02%)"); `near_*` is
 at or past `sessions_keep_threshold` / `sessions_size_threshold` (a percent
 of the limit, default 80; 0 for a limit is none, and never near); `new_session` (and `new_session_from_summary`) return the ids
 removed as `removed_sessions` (not saved), which the CLI and the app say.

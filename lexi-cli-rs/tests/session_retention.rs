@@ -141,8 +141,8 @@ fn rm_deletes_several_or_the_old_ones_and_list_shows_sizes() {
     let o = lexi_out(h, &["session", "list", "--sort", "size"]);
     let out = stdout(&o);
     assert!(out.contains("Size"), "{out}");
-    assert!(out.contains("2 of 100 sessions (+1 pinned)"), "{out}");
-    assert!(out.contains(" of 1.0 GB."), "{out}");
+    assert!(out.contains("2 of 100 sessions (2%, +1 pinned)"), "{out}");
+    assert!(out.contains(" of 1.0 GB (<0.01%)."), "{out}");
     assert!(!out.contains("Near the limit"), "{out}");
     assert!(
         out.find("old\u{20}").unwrap_or(0) < out.find("recent").unwrap(),
@@ -244,6 +244,8 @@ fn session_limits_shows_and_changes_the_limits() {
     assert_eq!(sp["max_size"], 1_000_000_000u64);
     assert_eq!(sp["keep_threshold"], 80);
     assert_eq!(sp["unpinned"], 1);
+    assert_eq!(sp["keep_percent"], 1.0);
+    assert!(sp["size_percent"].as_f64().unwrap() < 0.01, "{sp}");
     let out = stdout(&lexi_out(h, &["session", "limits"]));
     assert!(
         out.contains("Session limits") && out.contains("1.0 GB") && out.contains("80%"),
@@ -270,7 +272,8 @@ fn session_limits_shows_and_changes_the_limits() {
     let cfg = ok(h, &["config", "list"]);
     assert_eq!(cfg["sessions_keep"], 2);
     assert_eq!(cfg["sessions_max_size"], "2GB");
-    assert!(stdout(&lexi_out(h, &["session", "list"])).contains("1 of 2 sessions"));
+    assert!(stdout(&lexi_out(h, &["session", "list"])).contains("1 of 2 sessions (50%)"));
+    assert_eq!(sp["keep_percent"], 50.0);
 
     // A bad value changes nothing.
     let o = lexi_out(
