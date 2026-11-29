@@ -1875,7 +1875,7 @@ pub(crate) mod tests {
             }
         }
         assert!(
-            used.contains("prompt-duplicate"),
+            used.contains("prompt-use"),
             "the prompt rows' commands are read"
         );
         assert!(

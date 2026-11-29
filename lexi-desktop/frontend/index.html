@@ -386,17 +386,6 @@
     .by-api-row { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
     .by-api-row select { flex: 0 0 160px; margin: 0; }
     .by-api-row input { flex: 1 1 0; min-width: 0; margin: 0; }
-    .prompt-full {
-      white-space: pre-wrap;
-      max-height: 55vh;
-      overflow: auto;
-      margin: 0;
-      padding: 10px 12px;
-      background: var(--input-bg);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      font-family: inherit;
-    }
     .panel {
       background: var(--card);
       border: 1px solid var(--border);
@@ -3160,9 +3149,7 @@
           </div>
           <div class="prompt-row-actions">
             ${promptIconBtn('edit', p.name, 'prompt-edit', 'edit', 'Edit the prompt and its options')}
-            ${promptIconBtn('view', p.name, 'prompt-view', 'doc', 'Show the whole text')}
             ${promptIconBtn('chat', p.name, 'prompt-use', 'chat', 'Load it into the Chat tab')}
-            ${promptIconBtn('duplicate', p.name, 'prompt-duplicate', 'duplicate', 'Start a new prompt from a copy of this one')}
             ${p.isActive ? '' : promptIconBtn('activate', p.name, 'prompt-activate', 'star', 'Make it the active prompt ($$), the one used when you name none')}
             ${p.isActive ? '' : promptIconBtn('delete', p.name, 'prompt-delete', 'trash', 'Delete the prompt')}
           </div>
@@ -3243,21 +3230,14 @@
       return true;
     }
 
-    function uniquePromptName(base) {
-      let name = base;
-      for (let i = 2; savedPromptList.some((x) => x.name === name); i++) name = `${base}-${i}`;
-      return name;
-    }
-
-    // Open `p` in the editor (null: a new prompt; `duplicate`: a new one
-    // from a copy of `p`).
-    async function openPromptEditor(p, { duplicate = false } = {}) {
+    // Open `p` in the editor (null: a new prompt).
+    async function openPromptEditor(p) {
       if (!(await leavePromptEditor())) return;
       await loadPromptApiNames();
-      const isNew = !p || duplicate;
+      const isNew = !p;
       const o = (p && p.options) || {};
       const val = (v) => (v === null || v === undefined ? '' : String(v));
-      peNameEl.value = !p ? '' : duplicate ? uniquePromptName(`${p.name === '$$' ? 'active' : p.name}-copy`) : p.name;
+      peNameEl.value = p ? p.name : '';
       peNameEl.readOnly = !isNew && p.name === '$$';
       peNameEl.title = peNameEl.readOnly ? 'The active prompt is always named $$' : '';
       peTextEl.value = (p && p.prompt) || '';
@@ -3275,7 +3255,6 @@
       document.getElementById('peMore').open = ['top_p', 'seed', 'stop'].some((k) => o[k] !== null && o[k] !== undefined);
       document.getElementById('peByApi').open = peByApiRowsEl.children.length > 0;
       promptEditorTitleEl.textContent = !p ? 'New prompt'
-        : duplicate ? `New prompt (a copy of ${promptLabel(p)})`
         : p.name === '$$' ? 'The active prompt ($$)' : `Edit "${p.name}"`;
       editing = { name: isNew ? '' : p.name, isNew };
       editing.baseline = JSON.stringify(collectEditor());
@@ -3332,21 +3311,6 @@
       }
     }
 
-    function viewPromptText(p) {
-      const o = Object.entries(p.options || {}).map(([k, v]) => `<li><code>${esc(k)}</code> ${esc(Array.isArray(v) ? v.join(', ') : String(v))}</li>`);
-      Object.entries(p.by_api || {}).forEach(([apiName, f]) => Object.entries(f || {}).forEach(([k, v]) => o.push(`<li><code>${esc(apiName)}</code> · <code>${esc(k)}</code> = ${esc(typeof v === 'string' ? v : JSON.stringify(v))}</li>`)));
-      openDialog({
-        title: p.name === '$$' ? 'The active prompt ($$)' : `Prompt "${p.name}"`,
-        okLabel: 'Copy Text',
-        body: `<pre class="prompt-full">${esc(p.prompt || '')}</pre>${o.length ? `<p style="margin:12px 0 4px;font-weight:600;">Options</p><ul style="margin:0;padding-left:20px;">${o.join('')}</ul>` : ''}`,
-        onOpen: (dlg) => { dlg.querySelector('.dlg-cancel').textContent = 'Close'; },
-        onOk: async () => {
-          await navigator.clipboard.writeText(p.prompt || '');
-          setStatus(`Copied the text of ${promptLabel(p)} to the clipboard.`, 'success');
-        },
-      });
-    }
-
     // Load a prompt into the Chat tab, as its Load button does.
     function usePromptInChat(p) {
       showTab('chat');
@@ -3364,9 +3328,7 @@
       const btn = e.target.closest('.prompt-act');
       const act = btn ? btn.dataset.act : 'edit';
       if (act === 'edit') openPromptEditor(p);
-      else if (act === 'view') viewPromptText(p);
       else if (act === 'chat') usePromptInChat(p);
-      else if (act === 'duplicate') openPromptEditor(p, { duplicate: true });
       else if (act === 'activate') setActive(p.name);
       else if (act === 'delete') deletePrompt(p.name);
     });
@@ -4114,9 +4076,7 @@
       star: '<path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.2l1.1-6.2L3 9.6l6.2-.9z"/>',
       test: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
       edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
-      doc: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h6"/>',
       chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
-      duplicate: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M4 16V5a1 1 0 0 1 1-1h11"/><path d="M14.5 11.5v6M11.5 14.5h6"/>',
       refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
       trash: '<path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/>',
     };
@@ -5313,7 +5273,6 @@
           { options: Object.keys(o).length ? o : undefined, by_api: Object.keys(b).length ? b : undefined })],
       };
     }
-    const promptByName = (name) => savedPromptList.find((x) => x.name === name);
 
     // Each `data-cmd` name → (element) => {cli: [lines], py: [lines], note?},
     // or null when there's nothing to show yet.
@@ -5334,12 +5293,7 @@
         return r;
       },
       'prompt-edit': (el) => ({ cli: [cliLine('prompts list', shq(el.dataset.name), '-d')], py: [pyCall('prompts.get', [el.dataset.name])] }),
-      'prompt-view': (el) => ({ cli: [cliLine('prompts list', shq(el.dataset.name), '--raw')], py: [pyCall('prompts.get', [el.dataset.name])] }),
       'prompt-use': (el) => ({ cli: [cliLine('respond', 'PROVIDER', '--prompt', shq(el.dataset.name))], py: [pyCall('respond', [{ ph: 'PROVIDER' }], { prompt: el.dataset.name })] }),
-      'prompt-duplicate': (el) => {
-        const p = promptByName(el.dataset.name);
-        return p ? promptSave({ ph: 'NEW_NAME' }, p.prompt, p) : null;
-      },
       'prompts-list': () => ({ cli: [cliLine('prompts list')], py: [pyCall('prompts.list')] }),
       'prompt-activate': (el) => ({ cli: [cliLine('prompts activate', shq(el.dataset.name))], py: [pyCall('prompts.activate', [el.dataset.name])] }),
       'prompt-delete': (el) => ({ cli: [cliLine('prompts rm', shq(el.dataset.name))], py: [pyCall('prompts.remove', [el.dataset.name])] }),
