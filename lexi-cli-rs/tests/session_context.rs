@@ -124,7 +124,12 @@ async fn an_image_models_reply_is_saved_carried_and_judged() {
     assert_eq!(a["revised_prompt"], "a calm fox");
     // Saved in the session's folder.
     let file = a["path"].as_str().unwrap();
-    assert!(file.contains("/sessions/"), "{file}");
+    assert!(
+        std::path::Path::new(file)
+            .components()
+            .any(|c| c.as_os_str() == "sessions"),
+        "{file}"
+    );
     assert!(std::path::Path::new(file).is_file());
     // The image API got the message alone, without a warning about it.
     let ib = bodies(&server, "/img/images/generations").await;
