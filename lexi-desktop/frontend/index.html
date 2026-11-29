@@ -401,12 +401,14 @@
     .session-row-meta { color: var(--muted); font-size: 0.82rem; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .session-list-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; border-top: 1px solid var(--border); padding-top: 6px; margin-top: 6px; font-size: 0.82rem; }
     .session-list-foot .grow { margin-right: auto; color: var(--muted); }
-    .session-space { flex: 1 1 100%; text-align: left; background: none; border: 0; padding: 0; margin: 0; font: inherit; color: var(--muted); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .session-list-foot[hidden] { display: none; }
+    .session-space { flex: 1 1 100%; -webkit-appearance: none; appearance: none; display: block; text-align: left; background: none; border: 0; padding: 0; margin: 0; font: inherit; color: var(--muted); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .session-space:hover { color: var(--text); }
     .session-space .near { color: var(--warning, #f59e0b); }
     .session-manage { display: flex; align-items: center; gap: 6px; flex: 1 1 100%; }
     .session-manage[hidden] { display: none; }
-    .session-manage .why { margin-right: auto; color: var(--warning, #f59e0b); }
+    .session-manage select { width: auto; margin: 0 auto 0 0; }
+    .session-manage .btn { white-space: nowrap; }
     .session-list-foot .btn { padding: 3px 10px; font-size: 0.8rem; }
     .session-list-foot select { margin: 0; padding: 2px 6px; font-size: 0.82rem; }
     .prompt-row .session-tick { margin: 0; flex: none; }
@@ -2553,7 +2555,6 @@
           <div class="session-list-foot" id="sessionListFoot" hidden>
             <button type="button" class="session-space" id="sessionTotals" data-cmd="session-limits" data-tip="Your sessions and their disk space, against the limits. Click to change the limits"></button>
             <div class="session-manage" id="sessionManage" hidden>
-              <span class="why" id="sessionManageWhy"></span>
               <select id="sessionSort" aria-label="Order" data-tip="The order: the most recently used first, or the largest first">
                 <option value="recent">Recent</option>
                 <option value="size">Largest</option>
@@ -6884,8 +6885,9 @@
         const size = sp.max_size ? `${sizeText(sp.size)} of ${sizeText(sp.max_size)}` : sizeText(sp.size);
         document.getElementById('sessionTotals').innerHTML =
           `<span class="${sp.near_keep ? 'near' : ''}">${esc(count)}</span> · <span class="${sp.near_size ? 'near' : ''}">${esc(size)}</span>`;
-        document.getElementById('sessionManageWhy').textContent =
-          sp.near_keep && sp.near_size ? 'Near both limits' : sp.near_keep ? 'Near the session limit' : 'Near the space limit';
+        document.getElementById('sessionTotals').dataset.tip = sp.near
+          ? `Near ${sp.near_keep && sp.near_size ? 'both limits' : sp.near_keep ? 'the session limit' : 'the space limit'}: starting a session removes the oldest unpinned ones. Pin the ones to keep, or click to change the limits`
+          : 'Your sessions and their disk space, against the limits. Click to change the limits';
       }
       document.getElementById('sessionManage').hidden = !sessionManaging();
       const ticked = sessionList.filter((x) => sessionTicked.has(x.id));
