@@ -181,6 +181,18 @@ content_mapping:
           template: { type: input_image, image_url: "{{data_uri}}" }
         file:
           template: { type: input_image, file_id: "{{file_id}}" }
+  # The assistant's earlier turns in a thread are output text.
+  by_role:
+    assistant:
+      parts:
+        text:
+          template: { type: output_text, text: "{{text}}" }
+
+# How a conversation (a thread: a system prompt, then user and assistant
+# turns) goes into the body: chat sessions and `respond --thread`.
+messages_mapping:
+  path: input
+  system: { path: instructions }
 
 # Input/output modalities this API family can carry (per-model overrides refine).
 # Output is text; the optional image_generation tool can add image artifacts to

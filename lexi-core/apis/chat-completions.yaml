@@ -158,6 +158,12 @@ content_mapping:
             type: image_url
             image_url: { url: "{{data_uri}}" }
 
+# How a conversation (a thread: a system prompt, then user and assistant
+# turns) goes into the body: chat sessions and `respond --thread`.
+messages_mapping:
+  path: messages
+  system: { as: first_message }
+
 # Input/output modalities this API family can carry (per-model overrides refine).
 capabilities:
   input: [text, image]

@@ -137,6 +137,12 @@ content_mapping:
             type: image
             source: { type: file, file_id: "{{file_id}}" }
 
+# How a conversation (a thread: a system prompt, then user and assistant
+# turns) goes into the body: chat sessions and `respond --thread`.
+messages_mapping:
+  path: messages
+  system: { path: system }
+
 # Input/output modalities this API family can carry (per-model overrides refine).
 capabilities:
   input: [text, image]

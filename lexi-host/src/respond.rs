@@ -653,6 +653,12 @@ pub struct ChatRequest {
     /// Common options given for this request (the CLI's `--max-tokens`,
     /// `--reasoning`, …): over the prompt's own, and never lowered.
     pub options: Map<String, Value>,
+    /// A conversation instead of one prompt: `{system?, messages: [{role:
+    /// user|assistant, content}]}`, ending with a user message
+    /// (`lexi_core::lower_thread`). `images` are added to its last message;
+    /// a `system` option becomes its system prompt. An API that takes no
+    /// conversation (an image API) is sent the last message alone.
+    pub thread: Option<Value>,
     /// Model override (an alias or configured id).
     pub model: Option<String>,
     pub images: Vec<ResolvedImage>,
@@ -789,17 +795,77 @@ pub struct ChatDetails {
     pub sources: Vec<String>,
 }
 
+/// The text of a thread's last message.
+fn last_text(thread: &Value) -> String {
+    thread
+        .get("messages")
+        .and_then(Value::as_array)
+        .and_then(|m| m.last())
+        .map(|m| lexi_core::message_ir::text_of(&lexi_core::message_from_dict(m)))
+        .unwrap_or_default()
+}
+
+/// `thread` with `images` added to its last message and `system` (a
+/// request's `system` option) as its system prompt — refused when it has
+/// one already.
+fn thread_with(
+    thread: &Value,
+    images: &[ResolvedImage],
+    system: Option<Value>,
+) -> Result<Value, HostError> {
+    let mut t = thread.clone();
+    if !t.get("messages").is_some_and(Value::is_array) {
+        return Err(HostError::Invalid(
+            "a thread is {system?, messages: [{role, content}…]}".into(),
+        ));
+    }
+    if let Some(sys) = system.filter(|v| !v.is_null()) {
+        if t.get("system").is_some_and(|v| !v.is_null()) {
+            return Err(HostError::Invalid(
+                "give the system prompt once: in the thread, or as an option".into(),
+            ));
+        }
+        t["system"] = sys;
+    }
+    if !images.is_empty() {
+        let last = t["messages"]
+            .as_array_mut()
+            .and_then(|m| m.last_mut())
+            .ok_or_else(|| HostError::Invalid("a thread needs at least one message".into()))?;
+        let mut parts = match last.get("content") {
+            Some(Value::String(s)) => vec![json!({ "type": "text", "text": s })],
+            Some(Value::Array(a)) => a.clone(),
+            _ => Vec::new(),
+        };
+        parts.extend(images.iter().map(ResolvedImage::part_value));
+        last["content"] = Value::Array(parts);
+    }
+    Ok(t)
+}
+
 /// Resolve the provider and model and compose the request body. No network I/O.
 pub fn prepare_chat(
     provider: &str,
     req: &ChatRequest,
     mode: ChatMode,
 ) -> Result<PreparedChat, HostError> {
-    let text = req
-        .prompt
-        .get("prompt")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    // A conversation: its last message is the prompt (the text an image API
+    // gets, and what saved artifacts are named after); the request's
+    // `system` option is its system prompt.
+    let mut req_options = req.options.clone();
+    let thread = match &req.thread {
+        None => None,
+        Some(t) => Some(thread_with(t, &req.images, req_options.remove("system"))?),
+    };
+    let thread_prompt;
+    let prompt: &Value = match &thread {
+        Some(t) => {
+            thread_prompt = json!({ "prompt": last_text(t) });
+            &thread_prompt
+        }
+        None => &req.prompt,
+    };
+    let text = prompt.get("prompt").and_then(Value::as_str).unwrap_or("");
     if text.trim().is_empty() {
         return Err(HostError::Config("prompt text is empty".into()));
     }
@@ -877,23 +943,33 @@ pub fn prepare_chat(
             HostError::Invalid(format!("{provider} ({model}): {e}{hint}"))
         })
     };
-    let mut prompt_opts = req
-        .prompt
+    let mut prompt_opts = prompt
         .get("options")
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    for k in req.options.keys() {
+    for k in req_options.keys() {
         prompt_opts.remove(k);
     }
     let from_prompt = fold(&prompt_opts, true)?;
-    let from_request = fold(&req.options, false)?;
-    let mut layer = lexi_core::PromptLayer {
-        paths: from_prompt.paths,
-        prepend: from_prompt.prepend,
-    };
-    if let Some(fields) = req
-        .prompt
+    let from_request = fold(&req_options, false)?;
+    let mut layer = lexi_core::PromptLayer::default();
+    let mut warnings_early = Vec::new();
+    if let Some(t) = &thread {
+        if eff.get("messages_mapping").is_some() {
+            let tl = lexi_core::lower_thread(&eff, t)
+                .map_err(|e| HostError::Invalid(format!("{provider} ({model}): {e}")))?;
+            layer.paths.extend(tl.paths);
+            layer.prepend.extend(tl.prepend);
+        } else {
+            warnings_early.push(format!(
+                "{what} takes no conversation: only the last message was sent"
+            ));
+        }
+    }
+    layer.paths.extend(from_prompt.paths);
+    layer.prepend.extend(from_prompt.prepend);
+    if let Some(fields) = prompt
         .pointer(&format!(
             "/by_api/{}",
             api.replace('~', "~0").replace('/', "~1")
@@ -914,10 +990,12 @@ pub fn prepare_chat(
     ignored_options.extend(from_request.ignored);
     let mut notes = from_prompt.notes;
 
+    // A thread's images are in its messages already.
+    let images: &[ResolvedImage] = if thread.is_some() { &[] } else { &req.images };
     let body = compose_chat_body(
         &eff,
-        &req.prompt,
-        &req.images,
+        prompt,
+        images,
         &layer,
         &Value::Object(overrides),
         &req.tool_presets,
@@ -949,6 +1027,7 @@ pub fn prepare_chat(
     // Check the request against the model's tags and limits.
     let (errors, mut warnings) = resolved.check_request(&body, !req.images.is_empty());
     warnings.append(&mut notes);
+    warnings.append(&mut warnings_early);
     if !req.skip_validation && !errors.is_empty() {
         return Err(HostError::Unsupported(errors.join("\n")));
     }

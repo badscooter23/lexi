@@ -158,3 +158,45 @@ Chat Completions / Responses → a `data:` URI in `image_url`. Pinned by the
 A third source, an uploaded **`file_id`** (Files API), adds a `by_source.file`
 template; `source_kind` precedence is **file > base64 > url**. See
 [uploads-v0.md](uploads-v0.md).
+
+---
+
+## v0.3 — Threads (conversations)
+
+A **thread** is a conversation: an optional system prompt and a list of
+messages.
+
+```
+Thread = { system?: <string>, messages: [ Message, ... ] }   # roles: user | assistant
+```
+
+- `messages` alternate as the conversation went; the list **ends with a user
+  message** (current models don't continue an assistant turn).
+- `system` is the system prompt; a message with `role: system` in the list is
+  an error (it goes in `system`).
+- An **assistant** message carries text only, for now (image replies carried
+  into a thread are a later version: `docs/session-design.md` §3.3).
+
+### Lowering (`lower_thread(api_def, thread)`)
+
+An API definition that takes a conversation declares **`messages_mapping`**:
+
+```yaml
+messages_mapping:
+  path: messages            # the body field holding the list (input for Responses)
+  system: { path: system }  # the system prompt in its own field (instructions for Responses)…
+  # system: { as: first_message }   # …or as a first {role: system} message (Chat Completions)
+  roles: { assistant: model }       # optional: role names the API uses
+```
+
+Each message is lowered through `content_mapping` — with that role's
+**`content_mapping.by_role.<role>`** overlay, whose `parts` replace the base
+ones by part type (the Responses API's assistant text is `output_text`, not
+`input_text`) — and rendered with the list property's `x-render` template
+item (default `{role: "{{role}}", content: "{{content}}"}`). The result is a
+prompt layer (`{paths, prepend}`; `api-definition-v0.md` §3.6): the list at
+`path`, the system prompt at its path or prepended as a first message. An API
+without `messages_mapping` (an image API) takes no conversation: hosts send it
+the last message alone.
+
+Pinned by `conformance/cases/request/*-thread*.json`.

@@ -22,6 +22,8 @@ The words are the prompt (`-` reads stdin); with none, the saved prompt --prompt
 
 Schema flags (e.g. --temperature, --size) come from the selected API's definition: see `lexi api show <api>` (the cli= entries).
 
+--thread FILE sends a conversation instead of one prompt: JSON or YAML `{system?, messages: [{role: user|assistant, content}…]}`, ending with a user message (words given too become that last message). --system sets its system prompt.
+
 --timeout SECS sets this request's time limit (0 = none) instead of request_timeout in config.json: the whole wait, or with --stream the longest silence.
 
 --key KEY (or PROVIDER#KEY) uses one of the provider's named keys (`providers keys list`): another account's.

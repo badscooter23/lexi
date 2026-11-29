@@ -1,0 +1,63 @@
+{
+  "name": "messages-thread",
+  "description": "A conversation on the Messages API: every turn in messages (text parts), the system prompt in its own field.",
+  "api": "messages",
+  "compose": {
+    "prompt_payload": {
+      "prompt": "Name a colour.",
+      "role": "user",
+      "model": "claude-x"
+    },
+    "thread": {
+      "system": "Be brief.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        },
+        {
+          "role": "assistant",
+          "content": "Hello! How can I help?"
+        },
+        {
+          "role": "user",
+          "content": "Name a colour."
+        }
+      ]
+    }
+  },
+  "expect_body": {
+    "model": "claude-x",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hi"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello! How can I help?"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Name a colour."
+          }
+        ]
+      }
+    ],
+    "system": "Be brief.",
+    "max_tokens": 4096
+  }
+}

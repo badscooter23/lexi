@@ -1,0 +1,50 @@
+{
+  "name": "chat-completions-thread",
+  "description": "A conversation on Chat Completions: the system prompt is a first system message, and text-only turns are strings.",
+  "api": "chat-completions",
+  "compose": {
+    "prompt_payload": {
+      "prompt": "Name a colour.",
+      "role": "user",
+      "model": "llama-x"
+    },
+    "thread": {
+      "system": "Be brief.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        },
+        {
+          "role": "assistant",
+          "content": "Hello! How can I help?"
+        },
+        {
+          "role": "user",
+          "content": "Name a colour."
+        }
+      ]
+    }
+  },
+  "expect_body": {
+    "model": "llama-x",
+    "messages": [
+      {
+        "role": "system",
+        "content": "Be brief."
+      },
+      {
+        "role": "user",
+        "content": "Hi"
+      },
+      {
+        "role": "assistant",
+        "content": "Hello! How can I help?"
+      },
+      {
+        "role": "user",
+        "content": "Name a colour."
+      }
+    ]
+  }
+}

@@ -5,6 +5,7 @@
 //!         [--out DIR] [--role R] [--stream] [--background [--detach]]
 //!         [--image URL|PATH]… [<common options>] [<schema flags>] [--set path=value]…
 //!         [--unset path]… [--tool preset[,preset]]… [--params FILE]
+//!         [--thread FILE]
 //!         [--cite] [--raw|-r] [--verbose|-v] [--no-validate]
 //! ```
 //!
@@ -42,6 +43,8 @@ struct Plan {
     options: Map<String, Value>,
     tools: Vec<String>,
     params_file: Option<String>,
+    /// A conversation to send (`{system?, messages}`, JSON or YAML).
+    thread_file: Option<String>,
     cite: bool,
     raw: bool,
     verbose: bool,
@@ -107,6 +110,7 @@ fn parse(
             "--model" => plan.model = Some(value(i, "--model")?),
             "--image" => plan.images.push(value(i, "--image")?),
             "--params" => plan.params_file = Some(value(i, "--params")?),
+            "--thread" => plan.thread_file = Some(value(i, "--thread")?),
             "--set" => plan.set_paths.push(parse_set_arg(&value(i, "--set")?)?),
             "--unset" => plan.unset_paths.push(value(i, "--unset")?),
             "--tool" => {
@@ -181,6 +185,9 @@ fn parse(
     if plan.text.is_some() && plan.prompt_name.is_some() {
         return Err("give prompt text or --prompt NAME, not both".into());
     }
+    if plan.thread_file.is_some() && plan.prompt_name.is_some() {
+        return Err("give --thread or --prompt NAME, not both".into());
+    }
     if plan.stream && plan.background {
         return Err("--stream and --background can't be combined".into());
     }
@@ -226,6 +233,38 @@ fn prompt_payload(io: &mut Io<'_>, plan: &Plan) -> Result<Value, String> {
         payload["role"] = Value::from(role.as_str());
     }
     Ok(payload)
+}
+
+/// A conversation from `--thread FILE` (`{system?, messages: [{role,
+/// content}…]}`, JSON or YAML); prompt text given too becomes its last
+/// (user) message.
+fn load_thread(io: &mut Io<'_>, path: &str, text: Option<&str>) -> Result<Value, String> {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read --thread file {path:?}: {e}"))?;
+    let mut thread: Value = if path.ends_with(".json") {
+        serde_json::from_str(&raw)
+            .map_err(|e| format!("--thread: invalid JSON in {path:?}: {e}"))?
+    } else {
+        serde_yaml::from_str(&raw)
+            .map_err(|e| format!("--thread: invalid YAML in {path:?}: {e}"))?
+    };
+    if !thread.get("messages").is_some_and(Value::is_array) {
+        return Err(format!(
+            "--thread: {path:?} needs messages: [{{role, content}}…] (and optionally system)"
+        ));
+    }
+    let text = match text {
+        Some("-") => Some(io.read_text("Prompt: ")?.trim_end().to_string()),
+        Some(t) => Some(t.to_string()),
+        None => None,
+    };
+    if let Some(t) = text {
+        thread["messages"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "role": "user", "content": t }));
+    }
+    Ok(thread)
 }
 
 fn load_params(path: &str) -> Result<Map<String, Value>, String> {
@@ -303,9 +342,20 @@ pub(crate) async fn respond(io: &mut Io<'_>, provider: &str, label: &str, args: 
         Err(e) => return io.fail(e),
     };
 
-    let payload = match prompt_payload(io, &plan) {
-        Ok(p) => p,
-        Err(e) => return io.fail(e),
+    let thread = match plan.thread_file.as_deref() {
+        Some(path) => match load_thread(io, path, plan.text.as_deref()) {
+            Ok(t) => Some(t),
+            Err(e) => return io.fail(e),
+        },
+        None => None,
+    };
+    let payload = if thread.is_some() {
+        json!({ "prompt": "" })
+    } else {
+        match prompt_payload(io, &plan) {
+            Ok(p) => p,
+            Err(e) => return io.fail(e),
+        }
     };
     let overrides = match plan.params_file.as_deref().map(load_params).transpose() {
         Ok(o) => o.unwrap_or_default(),
@@ -324,6 +374,7 @@ pub(crate) async fn respond(io: &mut Io<'_>, provider: &str, label: &str, args: 
         set_paths: plan.set_paths.clone(),
         unset_paths: plan.unset_paths.clone(),
         options: plan.options.clone(),
+        thread,
         skip_validation: plan.no_validate,
         output: plan.output.clone(),
     };

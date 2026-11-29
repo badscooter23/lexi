@@ -123,6 +123,11 @@ struct ChatOpts {
     key: Option<String>,
     /// Common options (`{max_output_tokens: 500, reasoning: "high"}`).
     options: Map<String, Value>,
+    /// A conversation: `[{role: user|assistant, content}…]` (the text, when
+    /// given too, is its last user message).
+    messages: Option<Vec<Value>>,
+    /// The system prompt (of the conversation, or of the one prompt).
+    system: Option<String>,
 }
 
 /// `provider#key` and `key=`: the provider and the key its requests use.
@@ -185,7 +190,27 @@ fn prepare(
 ) -> PyResult<(PreparedChat, Option<String>)> {
     ensure_home()?;
     let (provider, key) = split_key(provider, opts.key.as_deref())?;
+    let mut options = opts.options.clone();
+    if let Some(sys) = &opts.system {
+        options.insert("system".into(), Value::from(sys.as_str()));
+    }
+    let thread = match &opts.messages {
+        None => None,
+        Some(_) if opts.prompt.is_some() => {
+            return Err(PyValueError::new_err(
+                "pass messages or prompt (a saved prompt's name), not both",
+            ))
+        }
+        Some(m) => {
+            let mut m = m.clone();
+            if let Some(t) = &opts.text {
+                m.push(json!({ "role": "user", "content": t }));
+            }
+            Some(json!({ "messages": m }))
+        }
+    };
     let mut payload = match (&opts.text, &opts.prompt) {
+        _ if thread.is_some() => json!({ "prompt": "" }),
         (Some(_), Some(_)) => {
             return Err(PyValueError::new_err(
                 "pass either text or prompt (a saved prompt's name), not both",
@@ -205,7 +230,8 @@ fn prepare(
         tool_presets: opts.tools.clone(),
         set_paths: set_paths(&opts.set)?,
         unset_paths: opts.unset.clone(),
-        options: opts.options.clone(),
+        options,
+        thread,
         skip_validation: !opts.validate.unwrap_or(true),
         output: opts.output.clone(),
     };
