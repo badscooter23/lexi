@@ -190,7 +190,7 @@ async fn schema_flags_set_unset_params_and_text() {
     assert!(stderr(&o).contains("expected number"));
     let o = lexi_run(home.path(), &["respond", "p", "--bogus"]).await;
     assert!(stderr(&o).contains("unknown option \"--bogus\""));
-    let o = lexi_run(home.path(), &["respond", "p", "--tool", "web_search"]).await;
+    let o = lexi_run(home.path(), &["respond", "p", "--tool", "nope"]).await;
     assert!(stderr(&o).contains("unknown preset"));
 }
 
@@ -311,7 +311,10 @@ async fn api_preview_and_save() {
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["valid"], true);
     assert_eq!(v["body"]["model"], "mx");
-    assert_eq!(v["presets"], json!(["thinking_high", "thinking_low"]));
+    assert_eq!(
+        v["presets"],
+        json!(["thinking_high", "thinking_low", "web_search"])
+    );
 
     let file = h.join("mine.yaml");
     std::fs::write(&file, "name: mine\nrequest: {}\n").unwrap();

@@ -140,6 +140,8 @@ def test_a_session_sends_each_turn_and_keeps_the_thread(mock):
     assert s["title"] == "Renamed" and s["participants"][0]["settings"] == {"temperature": 0.3}
     with pytest.raises(lexi.LexiError, match="pick a judge first"):
         lexi.sessions.judge()
+    s = lexi.sessions.update(tools=["web_search"], participant_tools={"p1": []})
+    assert s["tools"] == ["web_search"] and s["participants"][0]["tools"] == []
     s = lexi.sessions.update(judge="p", auto_judge=True, keep="carried")
     assert s["judge"]["label"] == "p" and s["auto_judge"] is True and s["keep"] == "carried"
     with pytest.raises(lexi.LexiError, match="at least two"):

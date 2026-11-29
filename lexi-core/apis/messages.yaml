@@ -115,6 +115,15 @@ tool_presets:
     thinking:
       type: enabled
       budget_tokens: 32000
+  # Anthropic's web search (server-side; billed per search): the basic
+  # version, which models before Opus 4.6 / Sonnet 4.6 need. Newer models
+  # also have web_search_20260209 (dynamic filtering); a model's override
+  # can send that instead.
+  web_search:
+    tools:
+      - type: web_search_20250305
+        name: web_search
+        max_uses: 5
 
 # How canonical message content parts lower into Anthropic's wire shape.
 content_mapping:

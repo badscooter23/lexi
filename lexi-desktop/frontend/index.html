@@ -355,6 +355,9 @@
     .reply-tab .st.carried { color: var(--warning, #f59e0b); }
     .reply-panel { border: 1px solid var(--border); border-top: none; border-radius: 0 0 10px 10px; padding: 10px 12px; }
     .reply-panel .reply-error { color: var(--danger); white-space: pre-wrap; }
+    .reply-sources { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--border); font-size: 0.85rem; }
+    .reply-sources-head { color: var(--muted); font-size: 0.8rem; margin-bottom: 2px; }
+    .reply-sources ol, .reply-sources ul { margin: 0; padding-left: 20px; }
     .reply-panel .reply-images img { max-width: 100%; border-radius: 8px; margin-top: 8px; }
     .reply-foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 0.8rem; color: var(--muted); flex-wrap: wrap; }
     .reply-foot .reply-actions { margin-left: auto; display: flex; gap: 6px; }
@@ -6707,7 +6710,7 @@
     const participantSpec = (p) => `${p.provider}${p.key ? `#${p.key}` : ''}${p.model ? `:${p.model}` : ''}`;
     // A new session's participants: the open session's, else Text's picks.
     function sessionParticipantsForNew() {
-      if (currentSession) return currentSession.participants.map((p) => ({ provider: p.provider, key: p.key, model: p.model, settings: p.settings }));
+      if (currentSession) return currentSession.participants.map((p) => ({ provider: p.provider, key: p.key, model: p.model, settings: p.settings, tools: p.tools }));
       return (typeof activePicks === 'function' ? activePicks('chat') : []).map((p) => ({ provider: p.provider, key: p.key ?? null, model: p.model ?? null }));
     }
     const sessionIconBtn = (act, id, cmd, ico, tip) => `<button type="button" class="icon-btn session-act${act === 'delete' ? ' danger' : ''}" data-act="${act}" data-id="${esc(id)}" data-cmd="${cmd}" aria-label="${esc(tip)}" data-tip="${esc(tip)}">${icon(ico)}</button>`;
@@ -6787,12 +6790,15 @@
       renderSessionList();
     }
 
+    const wantedTools = (p) => (Array.isArray(p.tools) ? p.tools : (currentSession.tools || []));
+    const searches = (p) => wantedTools(p).includes('web_search');
+
     function renderParticipants() {
       const ps = currentSession.participants || [];
       sessionParticipantsEl.innerHTML = ps.map((p) => {
         const n = Object.keys(p.settings || {}).length;
         return `<span class="pick-chip on" data-tip="${esc(p.id)}: ${esc(participantSpec(p))}${n ? ` · settings: ${esc(Object.entries(p.settings).map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`).join(', '))}` : ''}">
-          <span class="pick-toggle" style="cursor:default;">${esc(p.label)}</span>
+          <span class="pick-toggle" style="cursor:default;">${esc(p.label)}${searches(p) ? ' <span title="Searches the web">🔎</span>' : ''}</span>
           <button type="button" class="pick-remove" data-act="settings" data-p="${esc(p.id)}" data-cmd="session-settings" aria-label="Settings" data-tip="This participant's settings, in its API's own field names${n ? ` (${n} set)` : ''}">⚙${n ? n : ''}</button>
           <button type="button" class="pick-remove" data-act="remove" data-p="${esc(p.id)}" data-cmd="session-remove-participant" aria-label="Remove" data-tip="Remove ${esc(p.label)} from the session (its replies stay)">×</button>
         </span>`;
@@ -6833,7 +6839,7 @@
       if (r.dropped) {
         body = '<div class="muted">Not kept: this session keeps only the carried reply once a turn is judged or synthesized. Its stats are still counted.</div>';
       } else if (!r.status || r.status === 'running') {
-        body = r.text ? '' : `<div class="muted">${r.participant === 'synthesis' ? 'Writing one answer from the replies…' : 'Waiting for the reply…'}</div>`;
+        body = r.text ? '' : `<div class="muted">${r.participant === 'synthesis' ? 'Writing one answer from the replies…' : esc(r.live || 'Waiting for the reply…')}</div>`;
       } else if (r.status !== 'done') {
         body = `<div class="reply-error">${esc(r.error || r.status)}</div>`;
       } else {
@@ -6849,7 +6855,10 @@
            </span>`
         : '';
       const by = r.participant === 'synthesis' && r.by ? `by ${r.by}` : '';
-      return `<div class="reply-body" data-p="${esc(r.participant)}">${body}</div>${imgs ? `<div class="reply-images">${imgs}</div>` : ''}
+      const missing = (r.tools_missing || []).length
+        ? `<div class="muted" style="font-size:0.82rem;margin-top:6px;">Without ${esc(r.tools_missing.join(', ').replace('web_search', 'web search'))}: its API doesn't have it.</div>` : '';
+      const sources = (r.sources || []).length && !r.dropped ? '<div class="reply-sources" data-p="' + esc(r.participant) + '"></div>' : '';
+      return `<div class="reply-body" data-p="${esc(r.participant)}">${body}</div>${imgs ? `<div class="reply-images">${imgs}</div>` : ''}${sources}${missing}
         <div class="reply-foot"><span>${esc(by || r.model || '')}</span><span>${esc(sessionStats(r.stats))}</span>${actions}</div>`;
     }
 
@@ -6913,6 +6922,16 @@
         if (!t || !body) return;
         const r = turnTabs(t).find((x) => x.participant === body.dataset.p);
         if (r && r.text && !r.dropped) { body.innerHTML = ''; body.appendChild(renderMarkdown(r.text)); }
+        const src = el.querySelector('.reply-sources');
+        if (r && src && (r.sources || []).length) {
+          // "[1] https://… — Title" → a numbered list of links.
+          const md = r.sources.map((line) => {
+            const m = /^\[(\d+)\]\s+(\S+)\s+—\s+(.*)$/.exec(line);
+            return m && /^https?:\/\//.test(m[2]) ? `${m[1]}. [${m[3].replace(/[\[\]]/g, '') || m[2]}](${m[2]})` : `- ${line}`;
+          }).join('\n');
+          src.innerHTML = '<div class="reply-sources-head">Sources</div>';
+          src.appendChild(renderMarkdown(md));
+        }
       });
     }
 
@@ -6934,6 +6953,7 @@
           ${synth ? '<button type="button" class="icon-btn" data-act="clear-synth" data-cmd="none" aria-label="Use the judge" data-tip="Use the judge to synthesize">×</button>' : ''}
         </span>
         <label data-tip="Write one answer from every turn's replies once they're in (after judging; one more request per turn)"><input type="checkbox" data-act="auto-synth" ${s.auto_synthesize ? 'checked' : ''} ${judge || synth ? '' : 'disabled'}> Auto-synthesize</label>
+        <label data-tip="Every participant searches the web where its API can (OpenAI's Responses API, Anthropic); a participant's ⚙ can override it. Providers charge per search."><input type="checkbox" data-act="web-search" ${(s.tools || []).includes('web_search') ? 'checked' : ''}> 🔎 Web search</label>
         <label data-tip="Keep every reply, or only the carried one once a turn is judged or synthesized (the others' text is dropped; their stats stay)">Keep
           <select data-act="keep"><option value="all"${s.keep !== 'carried' ? ' selected' : ''}>every reply</option><option value="carried"${s.keep === 'carried' ? ' selected' : ''}>only the carried reply</option></select>
         </label>`;
@@ -6977,7 +6997,7 @@
       try {
         const c = currentSession;
         const spec = { participants, system: c ? c.system : null };
-        if (c) Object.assign(spec, { judge: c.judge, synthesizer: c.synthesizer, auto_judge: c.auto_judge, auto_synthesize: c.auto_synthesize, keep: c.keep });
+        if (c) Object.assign(spec, { judge: c.judge, synthesizer: c.synthesizer, auto_judge: c.auto_judge, auto_synthesize: c.auto_synthesize, keep: c.keep, tools: c.tools || [] });
         for (const k of ['judge', 'synthesizer']) if (spec[k]) spec[k] = { provider: spec[k].provider, key: spec[k].key, model: spec[k].model };
         const s = await api('/api/sessions/new', { method: 'POST', body: JSON.stringify(spec) });
         await loadSessionListQuietly();
@@ -7053,6 +7073,7 @@
       if (ev.event === 'synthesized') { turn.synthesis = ev.synthesis; return true; }
       const r = (turn.replies || []).find((x) => x.participant === who);
       if (!r) return false;
+      if (ev.event === 'activity') { r.live = ev.label; return true; }
       if (ev.event === 'delta') r.text += ev.text;
       else if (ev.event === 'done') Object.assign(r, ev.reply);
       return true;
@@ -7090,10 +7111,21 @@
       const p = currentSession.participants.find((x) => x.id === pid);
       if (!p) return;
       const lines = Object.entries(p.settings || {}).map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`).join('\n');
+      const own = Array.isArray(p.tools) ? (p.tools.includes('web_search') ? 'on' : 'off') : 'session';
+      let toolChoice = own;
       const r = await openDialog({
         title: `Settings for ${p.label}`,
         okLabel: 'Save',
-        body: `<p class="hint" style="margin-top:0;">One per line, <code>field=value</code>, in its API's own field names (the API definition lists them; <code>lexi api show API</code>). Values are read as JSON when they can be. Only these are sent, beside what the API requires.</p>
+        onOpen: (dlg) => { dlg.querySelector('#psSearch').addEventListener('change', (e) => { toolChoice = e.target.value; }); },
+        body: `<label for="psSearch" style="margin-top:0;">Web search</label>
+          <select id="psSearch">
+            <option value="session"${own === 'session' ? ' selected' : ''}>As the session (${(currentSession.tools || []).includes('web_search') ? 'on' : 'off'})</option>
+            <option value="on"${own === 'on' ? ' selected' : ''}>On for this participant</option>
+            <option value="off"${own === 'off' ? ' selected' : ''}>Off for this participant</option>
+          </select>
+          <p class="hint">Used where its API has a web search tool (OpenAI's Responses API, Anthropic); providers charge per search.</p>
+          <label for="psSettings">Settings</label>
+          <p class="hint" style="margin-top:0;">One per line, <code>field=value</code>, in its API's own field names (the API definition lists them; <code>lexi api show API</code>). Values are read as JSON when they can be. Only these are sent, beside what the API requires.</p>
           <textarea id="psSettings" rows="6" spellcheck="false" style="width:100%;font-family:var(--mono, monospace);">${esc(lines)}</textarea>`,
         onOk: (dlg) => {
           const out = {};
@@ -7113,7 +7145,9 @@
       });
       if (!r || r === true) return;
       const patch = { ...Object.fromEntries(Object.keys(p.settings || {}).map((k) => [k, null])), ...r };
-      sessionUpdate({ settings: { [pid]: patch } }, `Saved ${p.label}'s settings.`);
+      const others = (Array.isArray(p.tools) ? p.tools : (currentSession.tools || [])).filter((t) => t !== 'web_search');
+      const tools = toolChoice === 'session' ? null : toolChoice === 'on' ? [...others, 'web_search'] : others;
+      sessionUpdate({ settings: { [pid]: patch }, participant_tools: { [pid]: tools } }, `Saved ${p.label}'s settings.`);
     }
 
     async function editSessionSystem() {
@@ -7205,6 +7239,10 @@
       if (!currentSession || !el.dataset.act) return;
       if (el.dataset.act === 'auto-judge') sessionUpdate({ auto_judge: el.checked }, el.checked ? 'Every turn will be judged.' : 'Turns are judged when you ask.');
       if (el.dataset.act === 'auto-synth') sessionUpdate({ auto_synthesize: el.checked }, el.checked ? 'Every turn will get one combined answer.' : 'Turns are synthesized when you ask.');
+      if (el.dataset.act === 'web-search') {
+        const rest = (currentSession.tools || []).filter((t) => t !== 'web_search');
+        sessionUpdate({ tools: el.checked ? [...rest, 'web_search'] : rest }, el.checked ? 'Participants search the web where their API can.' : 'No web search (except participants set to search).');
+      }
       if (el.dataset.act === 'keep') sessionUpdate({ keep: el.value }, el.value === 'carried' ? 'Keeping only the carried reply of judged or synthesized turns.' : 'Keeping every reply.');
     });
     sessionTitleEl.addEventListener('change', () => {

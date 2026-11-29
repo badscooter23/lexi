@@ -51,6 +51,7 @@ def new(
     auto_judge: bool = False,
     auto_synthesize: bool = False,
     keep: str = "all",
+    tools: Iterable[str] = (),
 ) -> Dict[str, Any]:
     """Start a session. ``participants`` are ``"PROVIDER[#KEY][:MODEL]"``
     strings or ``{provider, key?, model?, settings?}`` (``settings``: that
@@ -58,9 +59,13 @@ def new(
     … in order. ``judge`` and ``synthesizer`` are participants too (the
     synthesizer defaults to the judge); ``auto_judge`` / ``auto_synthesize``
     run them after every turn; ``keep="carried"`` keeps only the carried reply
-    of a judged or synthesized turn. Returns the session."""
+    of a judged or synthesized turn. ``tools`` (``["web_search"]``) are used by
+    every participant whose API has them; a participant's own ``tools``
+    overrides that. Each reply lists the ``sources`` it cited. Returns the
+    session."""
     spec = {"participants": [_participant(p) for p in participants], "title": title, "system": system}
     spec.update(_review(judge, synthesizer, auto_judge, auto_synthesize, keep))
+    spec["tools"] = [*tools]
     return call("sessions.new", spec=spec)
 
 
@@ -98,12 +103,16 @@ def update(
     auto_judge: Optional[bool] = None,
     auto_synthesize: Optional[bool] = None,
     keep: Optional[str] = None,
+    tools: Optional[Iterable[str]] = None,
+    participant_tools: Optional[Mapping[str, Optional[Iterable[str]]]] = None,
 ) -> Dict[str, Any]:
     """Change a session: its title or system prompt (``""`` removes it), add
     or remove participants (by id or label), or change their settings
     (``{"p1": {"temperature": 0.2, "top_p": None}}``; ``None`` removes one),
-    the judge or synthesizer (``"none"`` removes it), the auto switches and
-    ``keep``. Later turns use the changes. Returns the session."""
+    the judge or synthesizer (``"none"`` removes it), the auto switches,
+    ``keep``, the session's ``tools`` (``[]`` none), or one participant's
+    (``{"p2": []}`` none, ``{"p2": None}`` follow the session's). Later turns
+    use the changes. Returns the session."""
     patch: Dict[str, Any] = {}
     if title is not None:
         patch["title"] = title
@@ -118,6 +127,10 @@ def update(
     if settings:
         patch["settings"] = {k: dict(v) for k, v in settings.items()}
     patch.update(_review(judge, synthesizer, auto_judge, auto_synthesize, keep))
+    if tools is not None:
+        patch["tools"] = [*tools]
+    if participant_tools:
+        patch["participant_tools"] = {k: (None if v is None else [*v]) for k, v in participant_tools.items()}
     return call("sessions.update", id=id, patch=patch)
 
 

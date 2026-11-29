@@ -20,8 +20,9 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
             auto_judge,
             auto_synthesize,
             keep,
+            tools,
         } => {
-            let review = match review_patch(
+            let mut review = match review_patch(
                 judge.as_deref(),
                 synthesizer.as_deref(),
                 auto_judge.then_some("on"),
@@ -31,6 +32,9 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
                 Ok(r) => r,
                 Err(e) => return io.fail(e),
             };
+            if !tools.is_empty() {
+                review.insert("tools".into(), json!(tool_names(&tools)));
+            }
             new(io, &with, title, system, &set, review)
         }
         SessionCmd::Judge { session, turn } => review(io, session, turn, false).await,
@@ -55,8 +59,10 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
             auto_judge,
             auto_synthesize,
             keep,
+            tools,
+            participant_tools,
         } => {
-            let review = match review_patch(
+            let mut review = match review_patch(
                 judge.as_deref(),
                 synthesizer.as_deref(),
                 auto_judge.as_deref(),
@@ -66,6 +72,13 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
                 Ok(r) => r,
                 Err(e) => return io.fail(e),
             };
+            if !tools.is_empty() {
+                review.insert("tools".into(), json!(tool_names(&tools)));
+            }
+            if !participant_tools.is_empty() {
+                // Resolved against the session's participants in `edit`.
+                review.insert("participant_tools".into(), json!(participant_tools));
+            }
             edit(io, id, title, system, &add, &remove, &set, &unset, review)
         }
         SessionCmd::Continue {
@@ -116,6 +129,16 @@ fn participant_id(participants: &[Value], who: &str) -> Result<String, String> {
             "{who:?} is several participants: use its id (p1, p2, …)"
         )),
     }
+}
+
+/// Tool names from `--tool` (comma lists too); `none` is no tools.
+fn tool_names(raw: &[String]) -> Vec<String> {
+    raw.iter()
+        .flat_map(|t| t.split(','))
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && *t != "none")
+        .map(String::from)
+        .collect()
 }
 
 /// The judge, synthesizer, auto switches and keep as a session patch.
@@ -238,13 +261,36 @@ fn new(
 }
 
 fn participants_text(s: &Value) -> String {
-    s["participants"]
+    let mut out = s["participants"]
         .as_array()
         .into_iter()
         .flatten()
-        .map(|p| format!("{} ({})", scalar(p.get("label")), scalar(p.get("id"))))
+        .map(|p| {
+            let own = match p["tools"].as_array() {
+                Some(t) if t.is_empty() => " [no tools]".to_string(),
+                Some(t) => format!(
+                    " [{}]",
+                    t.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                None => String::new(),
+            };
+            format!("{} ({}){own}", scalar(p.get("label")), scalar(p.get("id")))
+        })
         .collect::<Vec<_>>()
-        .join(", ")
+        .join(", ");
+    let tools: Vec<&str> = s["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if !tools.is_empty() {
+        out.push_str(&format!("; tools: {}", tools.join(", ")));
+    }
+    out
 }
 
 /// Participant id → label, from the session's participants and its replies
@@ -395,6 +441,22 @@ fn reply_body(r: &Value) -> String {
     let mut out = String::new();
     if r["status"] == "done" {
         out.push_str(r["text"].as_str().unwrap_or(""));
+        let sources: Vec<&str> = r["sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if !sources.is_empty() {
+            out.push_str(&format!("\nSources:\n  {}", sources.join("\n  ")));
+        }
+        if let Some(m) = r["tools_missing"].as_array().filter(|m| !m.is_empty()) {
+            let names: Vec<&str> = m.iter().filter_map(Value::as_str).collect();
+            out.push_str(&format!(
+                "\n[without {}: its API doesn't have it]",
+                names.join(", ")
+            ));
+        }
         for a in r["artifacts"].as_array().into_iter().flatten() {
             out.push_str(&format!(
                 "\n[saved {}: {}]",
@@ -694,6 +756,26 @@ fn edit(
             }
             Err(e) => return io.fail(e),
         }
+    }
+    let mut review = review;
+    // `P:NAMES` → {participant id: [names] | null}.
+    if let Some(Value::Array(list)) = review.remove("participant_tools") {
+        let mut out = Map::new();
+        for raw in list.iter().filter_map(Value::as_str) {
+            let Some((who, names)) = raw.split_once(':') else {
+                return io.fail(format_args!("--participant-tools is P:NAMES, not {raw:?}"));
+            };
+            let id = match participant_id(&ps, who) {
+                Ok(id) => id,
+                Err(e) => return io.fail(e),
+            };
+            let v = match names.trim() {
+                "session" => Value::Null,
+                n => json!(tool_names(&[n.to_string()])),
+            };
+            out.insert(id, v);
+        }
+        patch.insert("participant_tools".into(), Value::Object(out));
     }
     patch.extend(review);
     if patch.is_empty() {

@@ -1075,6 +1075,9 @@ fn session_event_json(ev: lexi_host::sessions::SessionEvent) -> Value {
         SessionEvent::Delta { participant, text } => {
             json!({ "event": "delta", "participant": participant, "text": text })
         }
+        SessionEvent::Activity { participant, label } => {
+            json!({ "event": "activity", "participant": participant, "label": label })
+        }
         SessionEvent::Done { reply } => json!({ "event": "done", "reply": reply }),
         SessionEvent::Judged { turn, judgement } => {
             json!({ "event": "judged", "turn": turn, "judgement": judgement })
