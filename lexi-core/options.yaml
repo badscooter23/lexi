@@ -18,7 +18,7 @@
 #                 (an explicit value is always refused)
 #   for           the kinds of model it applies to
 #   flag, alias   the CLI flag and its other spellings
-#   control       a hint for the desktop: number | slider | select | text
+#   control       a hint for the desktop: number | slider | select | text | textarea
 #   description   help text
 
 max_output_tokens:
@@ -80,5 +80,5 @@ system:
   type: string
   for: [chat]
   flag: --system
-  control: text
+  control: textarea
   description: "Instructions that frame the conversation (a system prompt)."
