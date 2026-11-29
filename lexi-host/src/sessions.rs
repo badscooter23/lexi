@@ -18,8 +18,9 @@
 //! produces (images) go beside it. API keys are never stored, only a key's
 //! name. `sessions/index.json` caches each session's summary and size on
 //! disk. Starting a session keeps the last `sessions_keep` (config.json,
-//! default 100; 0 keeps all) unpinned ones; pinned sessions are never
-//! removed that way (§7).
+//! default 100; 0 keeps all) unpinned ones, and all of them under
+//! `sessions_max_size` (default 1 GB); pinned sessions are never removed
+//! that way (§7).
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -175,18 +176,18 @@ fn write_session(s: &Value) -> Result<(), HostError> {
 
 /// Start a session: `spec` is `{title?, system?, participants: [{provider,
 /// key?, model?, settings?}…]}` (at least one). Returns the session; past
-/// `sessions_keep`, the least recently used unpinned sessions are removed
-/// and listed in its `removed_sessions` (not saved).
+/// `sessions_keep` or `sessions_max_size`, the least recently used unpinned
+/// sessions are removed and listed in its `removed_sessions` (not saved).
 pub fn new_session(spec: &Value) -> Result<Value, HostError> {
     let s = create_session(spec)?;
     Ok(with_retention(s))
 }
 
-/// Remove what [`keep_last`] says, and note it on `s` (the new session,
+/// Remove what [`apply_limits`] says, and note it on `s` (the new session,
 /// which is never removed).
 fn with_retention(mut s: Value) -> Value {
     let id = s["id"].as_str().unwrap_or_default().to_string();
-    let removed = keep_last(&id);
+    let removed = apply_limits(&id);
     if !removed.is_empty() {
         s["removed_sessions"] = json!(removed);
     }
@@ -429,34 +430,148 @@ pub fn list_sessions() -> Result<Vec<Value>, HostError> {
 
 /// `sessions_keep` when config.json doesn't set it.
 pub const DEFAULT_SESSIONS_KEEP: u64 = 100;
+/// `sessions_max_size` when config.json doesn't set it: 1 GB.
+pub const DEFAULT_SESSIONS_MAX_SIZE: &str = "1 GB";
+/// `sessions_keep_threshold` / `sessions_size_threshold` when not set: the
+/// share of a limit (percent) at which the session list offers its tools.
+pub const DEFAULT_SESSIONS_THRESHOLD: u64 = 80;
 
-/// How many unpinned sessions to keep (`sessions_keep`; 0 = all).
-fn sessions_keep() -> u64 {
-    config::load_config()
-        .ok()
-        .and_then(|c| c.get("sessions_keep").and_then(config::whole_number))
-        .unwrap_or(DEFAULT_SESSIONS_KEEP)
+/// A size in bytes from `1500`, `500 MB`, `2GB`, `1.5 TB` (KB, MB, GB, TB
+/// are powers of 1000; `K`/`M`/`G`/`T` too).
+pub(crate) fn parse_size(v: &Value) -> Option<u64> {
+    if let Some(n) = v.as_u64() {
+        return Some(n);
+    }
+    let t = v.as_str()?.trim().to_ascii_uppercase();
+    let split = t
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(t.len());
+    let (num, unit) = t.split_at(split);
+    let n: f64 = num.parse().ok()?;
+    let mult = match unit.trim().trim_end_matches('B') {
+        "" => 1.0,
+        "K" => 1e3,
+        "M" => 1e6,
+        "G" => 1e9,
+        "T" => 1e12,
+        _ => return None,
+    };
+    (n >= 0.0 && n.is_finite()).then(|| (n * mult).round() as u64)
+}
+
+/// A percent from `80` or `"80%"`: 1 to 100.
+pub(crate) fn parse_percent(v: &Value) -> Option<u64> {
+    let n = v.as_u64().or_else(|| {
+        v.as_str()
+            .and_then(|s| s.trim().trim_end_matches('%').trim().parse().ok())
+    })?;
+    (1..=100).contains(&n).then_some(n)
+}
+
+/// The session limits from config.json: `(keep, max_size, keep_threshold,
+/// size_threshold)` (0 = no limit).
+fn session_limits() -> (u64, u64, u64, u64) {
+    let c = config::load_config().unwrap_or(Value::Null);
+    let keep = c
+        .get("sessions_keep")
+        .and_then(config::whole_number)
+        .unwrap_or(DEFAULT_SESSIONS_KEEP);
+    let max = c
+        .get("sessions_max_size")
+        .and_then(parse_size)
+        .or_else(|| parse_size(&Value::from(DEFAULT_SESSIONS_MAX_SIZE)))
+        .unwrap_or(0);
+    let pct = |k: &str| {
+        c.get(k)
+            .and_then(parse_percent)
+            .unwrap_or(DEFAULT_SESSIONS_THRESHOLD)
+    };
+    (
+        keep,
+        max,
+        pct("sessions_keep_threshold"),
+        pct("sessions_size_threshold"),
+    )
+}
+
+/// How full the session store is, from the list's summaries: `{count,
+/// pinned, unpinned, size, keep, max_size, keep_threshold, size_threshold,
+/// near_keep, near_size, near}`. `keep` limits the unpinned sessions,
+/// `max_size` all of them (bytes); a limit of 0 is none. `near_*` is past
+/// its threshold (a percent of the limit).
+fn space_of(all: &[Value]) -> Value {
+    let (keep, max, kt, st) = session_limits();
+    let pinned = all.iter().filter(|s| s["pinned"] == true).count() as u64;
+    let unpinned = all.len() as u64 - pinned;
+    let size: u64 = all.iter().filter_map(|s| s["size"].as_u64()).sum();
+    let near_keep = keep > 0 && unpinned * 100 >= keep * kt;
+    let near_size = max > 0 && (size as u128) * 100 >= (max as u128) * st as u128;
+    json!({
+        "count": all.len(),
+        "pinned": pinned,
+        "unpinned": unpinned,
+        "size": size,
+        "keep": keep,
+        "max_size": max,
+        "keep_threshold": kt,
+        "size_threshold": st,
+        "near_keep": near_keep,
+        "near_size": near_size,
+        "near": near_keep || near_size,
+    })
+}
+
+/// How full the session store is against its limits (`sessions_keep`,
+/// `sessions_max_size`) and their thresholds; see the fields in the list's
+/// status line (`session list`, the Chat tab).
+pub fn sessions_space() -> Result<Value, HostError> {
+    Ok(space_of(&list_sessions()?))
 }
 
 /// Remove the least recently used unpinned sessions past `sessions_keep`,
+/// then more while all of them together are over `sessions_max_size`,
 /// never `except` (the one just started). Returns the ids removed. A
 /// session that can't be listed or removed is left alone.
-fn keep_last(except: &str) -> Vec<String> {
-    let keep = sessions_keep();
-    if keep == 0 {
-        return Vec::new();
-    }
+fn apply_limits(except: &str) -> Vec<String> {
+    let (keep, max, _, _) = session_limits();
     let Ok(all) = list_sessions() else {
         return Vec::new();
     };
-    all.iter()
-        .filter(|s| s["pinned"] != true)
-        .skip(keep as usize)
-        .filter_map(|s| s["id"].as_str())
-        .filter(|id| *id != except)
-        .filter(|id| remove_session(id).is_ok())
-        .map(String::from)
-        .collect()
+    let mut removed: Vec<String> = Vec::new();
+    if keep > 0 {
+        for s in all
+            .iter()
+            .filter(|s| s["pinned"] != true)
+            .skip(keep as usize)
+        {
+            let id = s["id"].as_str().unwrap_or_default();
+            if id != except && remove_session(id).is_ok() {
+                removed.push(id.to_string());
+            }
+        }
+    }
+    if max > 0 {
+        let left: Vec<&Value> = all
+            .iter()
+            .filter(|s| !removed.iter().any(|r| s["id"] == r.as_str()))
+            .collect();
+        let mut total: u64 = left.iter().filter_map(|s| s["size"].as_u64()).sum();
+        // The oldest first.
+        for s in left.iter().rev() {
+            if total <= max {
+                break;
+            }
+            let id = s["id"].as_str().unwrap_or_default();
+            if s["pinned"] == true || id == except {
+                continue;
+            }
+            if remove_session(id).is_ok() {
+                total = total.saturating_sub(s["size"].as_u64().unwrap_or(0));
+                removed.push(id.to_string());
+            }
+        }
+    }
+    removed
 }
 
 /// `older_than` as the `updated` time sessions must be before: `30d` (days
@@ -1985,6 +2100,26 @@ pub async fn new_session_from_summary<F: FnMut(SessionEvent)>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sizes_and_percents() {
+        let size = |v: Value| parse_size(&v);
+        assert_eq!(size(json!(1500)), Some(1500));
+        assert_eq!(size(json!("1500")), Some(1500));
+        assert_eq!(size(json!("500 MB")), Some(500_000_000));
+        assert_eq!(size(json!("2gb")), Some(2_000_000_000));
+        assert_eq!(size(json!("1.5 TB")), Some(1_500_000_000_000));
+        assert_eq!(size(json!("10K")), Some(10_000));
+        assert_eq!(size(json!("0")), Some(0));
+        for bad in ["", "lots", "5 PB", "-1 GB", "GB"] {
+            assert_eq!(size(json!(bad)), None, "{bad}");
+        }
+        let pct = |v: Value| parse_percent(&v);
+        assert_eq!(pct(json!(80)), Some(80));
+        assert_eq!(pct(json!("75%")), Some(75));
+        assert_eq!(pct(json!(0)), None);
+        assert_eq!(pct(json!(101)), None);
+    }
 
     #[test]
     fn older_than_is_days_or_a_utc_date() {

@@ -2321,6 +2321,22 @@ fn set_config_in(home: &Path, updates: &Map) -> Result<Value, HostError> {
                     "sessions_keep is how many sessions to keep, a whole number (0 = all), not {v}"
                 ))
             })?)
+        } else if k == "sessions_max_size" {
+            crate::sessions::parse_size(v).ok_or_else(|| {
+                HostError::Invalid(format!(
+                    "sessions_max_size is a size like 500 MB or 2 GB (0 = no limit), not {v}"
+                ))
+            })?;
+            match v {
+                Value::String(t) => Value::from(t.trim()),
+                _ => v.clone(),
+            }
+        } else if k == "sessions_keep_threshold" || k == "sessions_size_threshold" {
+            Value::from(crate::sessions::parse_percent(v).ok_or_else(|| {
+                HostError::Invalid(format!(
+                    "{k} is a percent of the limit, 1 to 100 (like 80), not {v}"
+                ))
+            })?)
         } else if k == KEY_STORE_SETTING {
             let mode = v.as_str().and_then(key_store::parse_mode).ok_or_else(|| {
                 HostError::Invalid(format!(

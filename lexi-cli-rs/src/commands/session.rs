@@ -835,10 +835,8 @@ fn list(io: &mut Io<'_>, sort: &str) -> u8 {
                 ]
             })
             .collect();
-        let total: u64 = all.iter().filter_map(|s| s["size"].as_u64()).sum();
-        let pinned = all.iter().filter(|s| s["pinned"] == true).count();
         format!(
-            "{}\n{} session{}{}, {} in all.",
+            "{}\n{}",
             table(
                 "Sessions",
                 &[
@@ -851,17 +849,45 @@ fn list(io: &mut Io<'_>, sort: &str) -> u8 {
                 ],
                 rows,
             ),
-            all.len(),
-            if all.len() == 1 { "" } else { "s" },
-            if pinned > 0 {
-                format!(" ({pinned} pinned)")
-            } else {
-                String::new()
-            },
-            size_text(total)
+            sessions::sessions_space()
+                .map(|sp| space_line(&sp))
+                .unwrap_or_default()
         )
     };
     io.result(human, Value::Array(all))
+}
+
+/// `10 of 100 sessions (+2 pinned) · 34 MB of 1.0 GB.`, and what to do
+/// when either is past its threshold.
+fn space_line(sp: &Value) -> String {
+    let n = |k: &str| sp[k].as_u64().unwrap_or(0);
+    let pinned = if n("pinned") > 0 {
+        format!(" (+{} pinned)", n("pinned"))
+    } else {
+        String::new()
+    };
+    let count = if n("keep") > 0 {
+        format!("{} of {} sessions{pinned}", n("unpinned"), n("keep"))
+    } else {
+        format!("{} sessions{pinned}, no limit", n("count"))
+    };
+    let size = if n("max_size") > 0 {
+        format!("{} of {}", size_text(n("size")), size_text(n("max_size")))
+    } else {
+        format!("{}, no limit", size_text(n("size")))
+    };
+    let mut line = format!("{count} · {size}.");
+    if sp["near"] == true {
+        line.push_str(&format!(
+            " Near the limit{}: starting a session removes the oldest unpinned ones. Pin the ones to keep, or see `lexi session rm --older-than 30d --dry-run`.",
+            match (sp["near_keep"] == true, sp["near_size"] == true) {
+                (true, true) => " (sessions and space)",
+                (true, false) => " (sessions)",
+                _ => " (space)",
+            }
+        ));
+    }
+    line
 }
 
 /// Say which old sessions starting `s` removed (`removed_sessions`).
@@ -870,13 +896,22 @@ fn removed_note(io: &mut Io<'_>, s: &Value) {
         return;
     };
     let n = ids.len();
+    let limits = sessions::sessions_space()
+        .map(|sp| {
+            let n = |k: &str| sp[k].as_u64().unwrap_or(0);
+            let mut l = Vec::new();
+            if n("keep") > 0 {
+                l.push(format!("the last {} sessions", n("keep")));
+            }
+            if n("max_size") > 0 {
+                l.push(format!("{} in all", size_text(n("max_size"))));
+            }
+            l.join(", ")
+        })
+        .unwrap_or_default();
     io.warn(format_args!(
-        "removed {n} old session{} to keep the last {} ({}); pin a session to keep it, or `lexi config set sessions_keep 0` to keep all",
+        "removed {n} old session{} to stay within {limits} ({}); pin a session to keep it, or change `sessions_keep` / `sessions_max_size` with `lexi config set`",
         if n == 1 { "" } else { "s" },
-        lexi_host::admin::settings()
-            .ok()
-            .and_then(|c| c.get("sessions_keep").map(|v| scalar(Some(v))))
-            .unwrap_or_default(),
         ids.iter().map(|v| scalar(Some(v))).collect::<Vec<_>>().join(", ")
     ));
 }

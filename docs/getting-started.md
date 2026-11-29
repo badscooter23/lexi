@@ -228,6 +228,7 @@ session pin                                  # keep the latest session until you
 session list --sort size                     # the largest first, with the total
 session rm --older-than 30d --dry-run        # which unpinned sessions haven't been used for 30 days
 config set sessions_keep 50                  # keep the last 50 unpinned sessions (default 100, 0 = all)
+config set sessions_max_size 2GB             # and at most 2 GB for all of them (default 1 GB, 0 = no limit)
 
 session new --with openai --with openai:gpt-image-2.5-flare   # an image model answers with images
 session usage                                # how much of each model's context window the next turn uses

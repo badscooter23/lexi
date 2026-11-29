@@ -298,7 +298,14 @@ size}`; `size` counts every file in the session's folder (a reply's files
 are written with the session, so the file changes with them). Pinned
 sessions don't count toward `sessions_keep`: it's the last N *unpinned*
 ones that are kept, by `updated`, and the one just started is never
-removed; `new_session` (and `new_session_from_summary`) return the ids
+removed. A second limit, `sessions_max_size` (default 1 GB; `500 MB`,
+`2GB` or bytes; powers of 1000), covers all sessions' space: past it,
+the oldest unpinned ones are removed until they fit (pinned ones count
+toward the space but are never removed). `sessions_space()` says how full
+the store is (`{count, pinned, unpinned, size, keep, max_size,
+keep_threshold, size_threshold, near_keep, near_size, near}`); `near_*` is
+at or past `sessions_keep_threshold` / `sessions_size_threshold` (a percent
+of the limit, default 80; 0 for a limit is none, and never near); `new_session` (and `new_session_from_summary`) return the ids
 removed as `removed_sessions` (not saved), which the CLI and the app say.
 Pinning is `update_session {pinned}` and leaves `updated` alone, so it
 doesn't move the session up the list. `updated` and `created` are written
@@ -309,10 +316,15 @@ used before `older_than` (`30d`, or a UTC date or time, compared with
 `updated`), returning `{removed, freed, kept_pinned, dry_run}`. CLI: `session
 list [--sort size]` (a Size column and the total), `session pin|unpin`,
 `session rm [ID…] [--older-than 30d|DATE] [--dry-run]`, `config set
-sessions_keep N`. Desktop: each row's size, a pin button and a pin mark;
-under the list the count and total, **Recent/Largest**, **Select** (tick
-rows, **Delete N**) and **Clean up…** (the keep-N setting, and delete the
-unpinned sessions not used for some days, previewed with a dry run).
+sessions_keep N`. `session list` ends with the same line
+("10 of 100 sessions (+2 pinned) · 34 MB of 1.0 GB."), and what to do when
+near. Desktop: each row's size, a pin button and a pin mark; under the
+list's divider, one status line (sessions and space against the limits,
+the near one in the warning colour; a click opens **Session limits**: the
+two limits and their thresholds, and deleting the unpinned sessions not
+used for some days, previewed with a dry run). Only when either is near
+do the tools show below it: **Recent/Largest**, **Select** (tick rows,
+**Delete N**) and **Clean up…**.
 
 ## 8. Participants and settings
 

@@ -32,6 +32,16 @@ pub fn settings() -> Result<Map<String, Value>, HostError> {
         "sessions_keep".into(),
         Value::from(crate::sessions::DEFAULT_SESSIONS_KEEP),
     );
+    merged.insert(
+        "sessions_max_size".into(),
+        Value::from(crate::sessions::DEFAULT_SESSIONS_MAX_SIZE),
+    );
+    for k in ["sessions_keep_threshold", "sessions_size_threshold"] {
+        merged.insert(
+            k.into(),
+            Value::from(crate::sessions::DEFAULT_SESSIONS_THRESHOLD),
+        );
+    }
     if let Value::Object(saved) = config::load_config()? {
         merged.extend(saved);
     }

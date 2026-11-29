@@ -76,11 +76,21 @@ def list() -> List[Dict[str, Any]]:
     return call("sessions.list")
 
 
+def space() -> Dict[str, Any]:
+    """How full the session store is: ``{count, pinned, unpinned, size, keep,
+    max_size, keep_threshold, size_threshold, near_keep, near_size, near}``.
+    ``keep`` (``sessions_keep``, default 100) limits the unpinned sessions
+    and ``max_size`` (``sessions_max_size``, default 1 GB, in bytes) all of
+    them; starting a session past either removes the least recently used
+    unpinned ones. ``near`` is past a threshold (``sessions_keep_threshold``
+    / ``sessions_size_threshold``, a percent of the limit, default 80)."""
+    return call("sessions.space")
+
+
 def pin(id: Optional[str] = None, pinned: bool = True) -> Dict[str, Any]:
     """Pin session ``id`` (default: the latest), or unpin it with
-    ``pinned=False``. A pinned session is never removed to keep the last
-    ``sessions_keep`` (config.json, default 100; starting a session past it
-    removes the least recently used unpinned ones) or by ``remove(older_than=)``.
+    ``pinned=False``. A pinned session is never removed to stay within the
+    limits (see ``space()``) or by ``remove(older_than=)``.
     Pinning doesn't move it up the list. Returns the session."""
     return call("sessions.update", id=id, patch={"pinned": bool(pinned)})
 

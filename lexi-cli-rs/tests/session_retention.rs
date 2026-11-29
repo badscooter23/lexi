@@ -141,7 +141,9 @@ fn rm_deletes_several_or_the_old_ones_and_list_shows_sizes() {
     let o = lexi_out(h, &["session", "list", "--sort", "size"]);
     let out = stdout(&o);
     assert!(out.contains("Size"), "{out}");
-    assert!(out.contains("3 sessions (1 pinned)"), "{out}");
+    assert!(out.contains("2 of 100 sessions (+1 pinned)"), "{out}");
+    assert!(out.contains(" of 1.0 GB."), "{out}");
+    assert!(!out.contains("Near the limit"), "{out}");
     assert!(
         out.find("old\u{20}").unwrap_or(0) < out.find("recent").unwrap(),
         "{out}"
@@ -171,4 +173,63 @@ fn rm_deletes_several_or_the_old_ones_and_list_shows_sizes() {
     let r = ok(h, &["session", "rm", &recent, &old_pinned]);
     assert_eq!(r["removed"].as_array().unwrap().len(), 2);
     assert!(listed(h).is_empty());
+}
+
+#[test]
+fn the_space_limit_and_the_thresholds() {
+    let home = seeded_home();
+    let h = home.path();
+    for (k, bad) in [
+        ("sessions_max_size", "lots"),
+        ("sessions_keep_threshold", "0"),
+        ("sessions_size_threshold", "120%"),
+    ] {
+        let o = lexi_out(h, &["config", "set", k, bad]);
+        assert!(!o.status.success(), "{k} {bad}");
+        assert!(stderr(&o).contains(k), "{}", stderr(&o));
+    }
+    let big = new_session(h, "big");
+    let small = new_session(h, "small");
+    // `big` gets a 6 KB file, and is the older of the two.
+    let files = h.join("sessions").join(&big).join("files");
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join("a.png"), vec![0u8; 6000]).unwrap();
+    set_updated(h, &big, "2026-01-02T03:04:05Z");
+
+    // Just over what the two use now (a new session is bigger than the
+    // margin), and past 50% of it: near the space limit.
+    let sp = listed(h);
+    assert_eq!(sp.len(), 2);
+    let used: u64 = sp.iter().map(|s| s["size"].as_u64().unwrap()).sum();
+    let small_size = sp.iter().find(|s| s["id"] == small.as_str()).unwrap()["size"]
+        .as_u64()
+        .unwrap();
+    let limit = (used + small_size / 2).to_string();
+    ok(h, &["config", "set", "sessions_max_size", &limit]);
+    ok(h, &["config", "set", "sessions_size_threshold", "50%"]);
+    let out = stdout(&lexi_out(h, &["session", "list"]));
+    assert!(out.contains("Near the limit (space)"), "{out}");
+    assert!(out.contains("2 of 100 sessions"), "{out}");
+
+    // A third session goes over it: the oldest unpinned one, `big`, goes.
+    let o = lexi_out(h, &["--json", "session", "new", "--with", "anthropic"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let s: Value = serde_json::from_str(stdout(&o).trim()).unwrap();
+    assert_eq!(s["removed_sessions"], serde_json::json!([big]));
+    assert!(stderr(&o).contains("KB in all"), "{}", stderr(&o));
+    let now = ids(&listed(h));
+    assert!(now.contains(&small) && !now.contains(&big), "{now:?}");
+
+    // Near the session limit too: 2 of 3 is past 50%.
+    ok(h, &["config", "set", "sessions_keep", "3"]);
+    ok(h, &["config", "set", "sessions_keep_threshold", "50"]);
+    let out = stdout(&lexi_out(h, &["session", "list"]));
+    assert!(out.contains("2 of 3 sessions"), "{out}");
+    assert!(out.contains("Near the limit (sessions"), "{out}");
+    // 0: no limits.
+    ok(h, &["config", "set", "sessions_keep", "0"]);
+    ok(h, &["config", "set", "sessions_max_size", "0"]);
+    let out = stdout(&lexi_out(h, &["session", "list"]));
+    assert!(out.contains("2 sessions, no limit"), "{out}");
+    assert!(!out.contains("Near"), "{out}");
 }

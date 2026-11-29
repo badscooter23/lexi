@@ -29,11 +29,9 @@ pub async fn handle(method: &str, path: &str, body: Option<Value>) -> Result<Val
         ("POST", "/api/open-url") => open_url(body.unwrap_or(Value::Null)),
         ("GET", "/api/prompts") => prompts_list(),
         ("GET", "/api/sessions") => lexi_host::sessions::list_sessions()
-            .map(|s| {
-                let keep = lexi_host::admin::settings()
-                    .ok()
-                    .and_then(|c| c.get("sessions_keep").cloned());
-                json!({ "sessions": s, "keep": keep })
+            .and_then(|s| {
+                let space = lexi_host::sessions::sessions_space()?;
+                Ok(json!({ "sessions": s, "space": space }))
             })
             .map_err(|e| e.to_string()),
         ("POST", p) if p.starts_with("/api/sessions/") => {
@@ -1933,7 +1931,10 @@ pub(crate) mod tests {
         let d = post("/api/sessions/new", spec.clone()).await.unwrap();
         assert_eq!(d["removed_sessions"], json!([b["id"]]));
         let list = super::handle("GET", "/api/sessions", None).await.unwrap();
-        assert_eq!(list["keep"], 2);
+        assert_eq!(list["space"]["keep"], 2);
+        assert_eq!(list["space"]["unpinned"], 2);
+        assert_eq!(list["space"]["near_keep"], true);
+        assert_eq!(list["space"]["max_size"], 1_000_000_000u64);
         let rows = list["sessions"].as_array().unwrap();
         assert_eq!(rows.len(), 3);
         assert!(rows.iter().all(|r| r["size"].as_u64().unwrap() > 0));
