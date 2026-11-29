@@ -10,3 +10,4 @@
 
 - [Architecture](architecture.md) — System design, config resolution, and key internals
 - [API key storage](key-storage-design.md) — Where keys are read from and saved (OS stores, `command:` sources); accepted, steps 1–3 implemented; named keys (several accounts per provider) proposed
+- [Prompts: inputs and options](prompt-design.md) — what a saved prompt can hold (images, documents, audio, video) and how one option name reaches each API (`x-option`); accepted, not implemented
