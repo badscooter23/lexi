@@ -27,6 +27,7 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
             auto_synthesize,
             keep,
             tools,
+            workspace,
             ..
         } => {
             let mut review = match review_patch(
@@ -41,6 +42,9 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
             };
             if !tools.is_empty() {
                 review.insert("tools".into(), json!(tool_names(&tools)));
+            }
+            if let Some(w) = workspace {
+                review.insert("workspace".into(), Value::from(w));
             }
             new(io, &with, title, system, &set, review)
         }
@@ -76,6 +80,7 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
             keep,
             tools,
             participant_tools,
+            workspace,
         } => {
             let mut review = match review_patch(
                 judge.as_deref(),
@@ -93,6 +98,15 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
             if !participant_tools.is_empty() {
                 // Resolved against the session's participants in `edit`.
                 review.insert("participant_tools".into(), json!(participant_tools));
+            }
+            match workspace.as_deref() {
+                Some("none") => {
+                    review.insert("workspace".into(), Value::Null);
+                }
+                Some(w) => {
+                    review.insert("workspace".into(), Value::from(w));
+                }
+                None => {}
             }
             edit(io, id, title, system, &add, &remove, &set, &unset, review)
         }
@@ -625,11 +639,38 @@ fn reply_head(r: &Value) -> String {
         Some(m) => format!("{} · {m}", scalar(r.get("label"))),
         None => scalar(r.get("label")),
     };
+    let mut stats = stats;
+    if r["kind"] == "agent" {
+        // A coding agent: how much it did, and its CLI's cost estimate.
+        let n = r["steps"].as_array().map_or(0, Vec::len);
+        stats.push_str(&format!(" · {n} step{}", if n == 1 { "" } else { "s" }));
+        if let Some(c) = r["agent"]["cost_usd"].as_f64() {
+            stats.push_str(&format!(" · ~${c:.2}"));
+        }
+    }
     if r["status"] == "done" {
         format!("── {who}  {stats}")
     } else {
         format!("── {who}  failed after {stats}")
     }
+}
+
+/// What an agent would have needed approval for (headless: denied).
+fn denied_note(r: &Value) -> Option<String> {
+    let d = r["denied"].as_array().filter(|d| !d.is_empty())?;
+    let what: Vec<String> = d
+        .iter()
+        .map(|x| {
+            x["tool_name"]
+                .as_str()
+                .map(String::from)
+                .unwrap_or_else(|| scalar(Some(x)))
+        })
+        .collect();
+    Some(format!(
+        "[denied, since nobody could approve it: {}]",
+        what.join(", ")
+    ))
 }
 
 fn reply_body(r: &Value) -> String {
@@ -644,6 +685,10 @@ fn reply_body(r: &Value) -> String {
             .collect();
         if !sources.is_empty() {
             out.push_str(&format!("\nSources:\n  {}", sources.join("\n  ")));
+        }
+        if let Some(note) = denied_note(r) {
+            out.push('\n');
+            out.push_str(&note);
         }
         if let Some(m) = r["tools_missing"].as_array().filter(|m| !m.is_empty()) {
             let names: Vec<&str> = m.iter().filter_map(Value::as_str).collect();
@@ -698,11 +743,19 @@ async fn send(
     {
         io.warn(t);
     }
-    let (single, labels) = sessions::get_session(&id)
+    let (single, labels, agents) = sessions::get_session(&id)
         .map(|s| {
+            let agents: Vec<String> = s["participants"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|p| p["kind"] == "agent")
+                .filter_map(|p| p["id"].as_str().map(String::from))
+                .collect();
             (
                 s["participants"].as_array().map_or(0, Vec::len) == 1,
                 labels_of(&s),
+                agents,
             )
         })
         .unwrap_or_default();
@@ -730,6 +783,19 @@ async fn send(
                 SessionEvent::Started { label, .. } if single => {
                     let _ = writeln!(err, "{}", crate::output::dim(&format!("── {label}"), color));
                 }
+                // A coding agent's steps, as it works (on stderr).
+                SessionEvent::Activity { participant, label } if agents.contains(&participant) => {
+                    let who = if single {
+                        String::new()
+                    } else {
+                        format!("{participant} ")
+                    };
+                    let _ = writeln!(
+                        err,
+                        "{}",
+                        crate::output::dim(&format!("  {who}› {label}"), color)
+                    );
+                }
                 SessionEvent::Delta { text, .. } if single => {
                     let _ = write!(out, "{text}");
                     let _ = out.flush();
@@ -745,6 +811,8 @@ async fn send(
                         );
                         if reply["status"] != "done" {
                             let _ = writeln!(out, "{}", reply_body(&reply));
+                        } else if let Some(note) = denied_note(&reply) {
+                            let _ = writeln!(out, "{note}");
                         }
                     } else {
                         let _ = writeln!(out, "{}", crate::output::dim(&reply_head(&reply), color));
@@ -1294,4 +1362,66 @@ fn rm(io: &mut Io<'_>, ids: &[String], older_than: Option<&str>, dry_run: bool) 
         ));
     }
     io.result(human, r)
+}
+
+/// `lexi agents`: the coding agents Lexi can run, installed or not.
+pub(crate) async fn agents(io: &mut Io<'_>) -> u8 {
+    let list = match lexi_host::agent::list_agents().await {
+        Ok(l) => l,
+        Err(e) => return io.fail(e),
+    };
+    let rows = list
+        .iter()
+        .map(|a| {
+            vec![
+                scalar(a.get("name")),
+                if a["installed"] == true {
+                    scalar(a.get("version"))
+                } else {
+                    "not installed".to_string()
+                },
+                match a["signed_in"].as_bool() {
+                    Some(true) => "yes".to_string(),
+                    Some(false) => "no: run its sign-in".to_string(),
+                    None => "—".to_string(),
+                },
+                a["providers"]
+                    .as_array()
+                    .map(|p| {
+                        p.iter()
+                            .map(|x| scalar(Some(x)))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| "(added when a session uses it)".to_string()),
+            ]
+        })
+        .collect();
+    let mut human = table(
+        "Agents",
+        &["Agent", "Installed", "Signed in", "Provider"],
+        rows,
+    );
+    for a in &list {
+        if a["installed"] != true || a["signed_in"] == false {
+            let steps: Vec<String> = a["setup"]["steps"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|s| format!("  - {}", scalar(Some(s))))
+                .collect();
+            if !steps.is_empty() {
+                human.push_str(&format!(
+                    "\n{}:\n{}",
+                    scalar(a.get("title")),
+                    steps.join("\n")
+                ));
+            }
+        }
+    }
+    human.push_str(
+        "\nUse one in a session: lexi session new --with claude-code --workspace .  (it uses its own sign-in, not an API key)",
+    );
+    io.result(human, Value::Array(list))
 }

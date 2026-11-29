@@ -12,7 +12,10 @@
 //! tool); a carried image goes on to the models that take images (§3.3).
 //! Near a model's context window, a session can be compressed (a summary
 //! sent instead of its oldest turns), pruned, or continued in a new session
-//! from a summary (§3.6).
+//! from a summary (§3.6). A participant can be a coding **agent** (Claude
+//! Code; `docs/agent-design.md`): it works in the session's workspace
+//! folder, gets only each new message (it keeps its own conversation, which
+//! the next turn resumes) and reports its steps.
 //!
 //! Stored as `sessions/<id>/session.json` in the Lexi home; files a reply
 //! produces (images) go beside it. API keys are never stored, only a key's
@@ -136,12 +139,20 @@ fn complete_participant(mut p: Value, taken: &[String]) -> Result<Value, HostErr
         .filter(|s| !s.is_empty())
         .ok_or_else(|| HostError::Invalid("a participant needs a provider".into()))?
         .to_string();
+    // A shipped agent (`claude-code`) named for the first time gets its
+    // provider entry.
+    crate::agent::ensure_agent_provider(&provider)?;
     let providers = config::load_providers()?;
     if providers
         .pointer(&format!("/providers/{provider}"))
         .is_none()
     {
         return Err(HostError::UnknownProvider(provider));
+    }
+    if crate::agent::agent_api(&provider).is_some() {
+        p["kind"] = Value::from("agent");
+    } else if let Some(o) = p.as_object_mut() {
+        o.remove("kind");
     }
     if p.get("id").and_then(Value::as_str).is_none() {
         let id = (1..)
@@ -245,7 +256,13 @@ fn apply_review_settings(s: &mut Value, patch: &Value) -> Result<(), HostError> 
                 let mut p = p.clone();
                 p["id"] = Value::from(id);
                 p["settings"] = p.get("settings").cloned().unwrap_or_else(|| json!({}));
-                s[k] = complete_participant(p, &[])?;
+                let p = complete_participant(p, &[])?;
+                if is_agent(&p) {
+                    return Err(HostError::Invalid(format!(
+                        "an agent can't be the {k} yet: pick a model"
+                    )));
+                }
+                s[k] = p;
             }
         }
     }
@@ -260,6 +277,9 @@ fn apply_review_settings(s: &mut Value, patch: &Value) -> Result<(), HostError> 
     if let Some(v) = patch.get("tools") {
         s["tools"] = Value::Array(tool_list(v)?);
     }
+    if let Some(v) = patch.get("workspace") {
+        s["workspace"] = workspace_of(v)?;
+    }
     if let Some(v) = patch.get("keep") {
         match v.as_str() {
             Some("all") | Some("carried") => s["keep"] = v.clone(),
@@ -271,6 +291,70 @@ fn apply_review_settings(s: &mut Value, patch: &Value) -> Result<(), HostError> 
         }
     }
     Ok(())
+}
+
+/// Whether a participant is a coding agent (`docs/agent-design.md`).
+pub(crate) fn is_agent(p: &Value) -> bool {
+    p["kind"] == "agent"
+}
+
+/// The workspace agents work in (`docs/agent-design.md` §4), from a path or
+/// `{path, access?}`: `{path, access}`, the path absolute and a folder;
+/// `access` is `read` (look, run read-only commands — the only one so far).
+/// Null removes it.
+fn workspace_of(v: &Value) -> Result<Value, HostError> {
+    let (path, access) = match v {
+        Value::Null => return Ok(Value::Null),
+        Value::String(p) => (p.clone(), "read".to_string()),
+        Value::Object(o) => (
+            o.get("path")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            o.get("access")
+                .and_then(Value::as_str)
+                .unwrap_or("read")
+                .to_string(),
+        ),
+        _ => {
+            return Err(HostError::Invalid(
+                "a workspace is a folder's path (or {path, access})".into(),
+            ))
+        }
+    };
+    if path.trim().is_empty() {
+        return Err(HostError::Invalid("a workspace needs a folder".into()));
+    }
+    let path = path.trim();
+    let expanded = match path.strip_prefix("~/").or(path.strip_prefix("~\\")) {
+        Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
+        None if path == "~" => dirs::home_dir().unwrap_or_default(),
+        None => std::path::PathBuf::from(path),
+    };
+    let dir = std::fs::canonicalize(&expanded)
+        .map_err(|e| HostError::Invalid(format!("no folder {path:?}: {e}")))?;
+    if !dir.is_dir() {
+        return Err(HostError::Invalid(format!("{path:?} isn't a folder")));
+    }
+    match access.as_str() {
+        "read" => {}
+        "write" => {
+            return Err(HostError::Invalid(
+                "agents can only read the workspace so far (write access, in a worktree of their own, comes later)".into(),
+            ))
+        }
+        other => {
+            return Err(HostError::Invalid(format!(
+                "access is read (or, later, write), not {other:?}"
+            )))
+        }
+    }
+    let mut text = dir.to_string_lossy().to_string();
+    // Windows' canonical form starts `\\?\`; agents want the plain path.
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        text = rest.to_string();
+    }
+    Ok(json!({ "path": text, "access": access }))
 }
 
 /// A list of tool preset names (`["web_search"]`; null or `[]` none).
@@ -1109,6 +1193,10 @@ fn participant_output(p: &Value) -> Option<String> {
 /// context_window, model)` — `takes_thread` is false for an API that takes no
 /// conversation (an image API: it gets the message alone).
 fn participant_caps(p: &Value) -> (bool, bool, Option<u64>, Option<String>) {
+    // An agent keeps its own conversation and context (agent-design §5.4).
+    if is_agent(p) {
+        return (false, false, None, p["model"].as_str().map(String::from));
+    }
     let provider = p["provider"].as_str().unwrap_or_default();
     let key = p["key"].as_str().map(String::from);
     let model = p["model"].as_str();
@@ -1161,6 +1249,9 @@ async fn run_participant<F: FnMut(SessionEvent)>(
     files: &Path,
     on_event: &Mutex<F>,
 ) -> Value {
+    if is_agent(p) {
+        return run_agent_participant(s, p, message, on_event).await;
+    }
     let pid = p["id"].as_str().unwrap_or_default().to_string();
     let tools = wanted_tools(s, p);
     let (images, takes_thread, _, _) = participant_caps(p);
@@ -1175,6 +1266,217 @@ async fn run_participant<F: FnMut(SessionEvent)>(
         t
     };
     run_request(p, thread, &tools, files, on_event).await
+}
+
+/// What agent `pid` is sent for a new message (agent-design §5): the
+/// message alone when it carried on from its own answer; with the answer the
+/// conversation continued from when that was someone else's; with the whole
+/// conversation so far when it hasn't run in this session yet.
+fn agent_message(s: &Value, pid: &str, message: &Value) -> String {
+    let text = message_text(message);
+    let turns = s["turns"].as_array().cloned().unwrap_or_default();
+    let ran = turns.iter().any(|t| {
+        t["replies"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|r| r["participant"] == pid && r["agent"]["session_id"].is_string())
+    });
+    if !ran {
+        if turns.is_empty() && context_start(s).0.is_none() {
+            return text;
+        }
+        let convo = conversation_text(s, turns.len());
+        return format!(
+            "[The conversation so far]\n{}\n[The message]\n{text}",
+            convo.trim_end()
+        );
+    }
+    let Some(last) = turns.last() else {
+        return text;
+    };
+    match carried_of(last, pid) {
+        Some(r) if r["participant"] != pid => {
+            let who = r["label"]
+                .as_str()
+                .filter(|l| !l.is_empty())
+                .or(r["participant"].as_str())
+                .unwrap_or("another participant");
+            format!(
+                "[The conversation continued from another answer to your last turn — {who}'s:]\n{}\n\n[The message]\n{text}",
+                reply_text(r, false).trim()
+            )
+        }
+        _ => text,
+    }
+}
+
+/// The agent session `pid` resumes, and what it had cost so far: from its
+/// last reply that has one.
+fn agent_resume(s: &Value, pid: &str) -> (Option<String>, Option<f64>) {
+    let last = s["turns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .flat_map(|t| t["replies"].as_array().into_iter().flatten())
+        .find(|r| r["participant"] == pid && r["agent"]["session_id"].is_string());
+    match last {
+        Some(r) => (
+            r["agent"]["session_id"].as_str().map(String::from),
+            r["agent"]["cost_total"].as_f64(),
+        ),
+        None => (None, None),
+    }
+}
+
+/// One turn for a coding agent (agent-design §3, §7): a run of its CLI in
+/// the session's workspace, resuming its own session; its steps go out as
+/// `Activity`, its live text as `Delta`. The reply-shaped result, failures
+/// included: `{…, kind: agent, text, steps, agent: {session_id, workspace,
+/// access, turns, cost_usd, cost_total}, denied?, stats, request: {argv,
+/// workdir}}`.
+async fn run_agent_participant<F: FnMut(SessionEvent)>(
+    s: &Value,
+    p: &Value,
+    message: &Value,
+    on_event: &Mutex<F>,
+) -> Value {
+    let emit = |ev: SessionEvent| {
+        if let Ok(mut f) = on_event.lock() {
+            f(ev);
+        }
+    };
+    let pid = p["id"].as_str().unwrap_or_default().to_string();
+    let label = p["label"].as_str().unwrap_or_default().to_string();
+    let provider = p["provider"].as_str().unwrap_or_default().to_string();
+    let start = Instant::now();
+    emit(SessionEvent::Started {
+        participant: pid.clone(),
+        label: label.clone(),
+    });
+    let mut reply = json!({
+        "participant": pid,
+        "label": label,
+        "provider": provider,
+        "key": null,
+        "kind": "agent",
+        "model": p["model"],
+        "settings": p["settings"],
+        "started": now_iso(),
+    });
+    let fail = |mut reply: Value, e: String| {
+        reply["status"] = Value::from("error");
+        reply["error"] = Value::from(e);
+        reply["stats"] = json!({ "total_ms": start.elapsed().as_millis() as u64 });
+        reply["finished"] = Value::from(now_iso());
+        reply
+    };
+    let Some((api, def)) = crate::agent::agent_api(&provider) else {
+        return fail(reply, format!("{provider} isn't an agent provider"));
+    };
+    reply["api"] = Value::from(api);
+    let Some(ws) = s["workspace"].as_object() else {
+        return fail(
+            reply,
+            "this session has no workspace folder for agents to work in: set one (lexi session edit --workspace PATH)".into(),
+        );
+    };
+    let mut warnings = Vec::new();
+    if message["content"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|x| x["type"] != "text"))
+    {
+        warnings.push("agents get the message's text only so far (not its images)".to_string());
+    }
+    let (resume, cost_before) = agent_resume(s, &pid);
+    let req = json!({
+        "message": agent_message(s, &pid, message),
+        "workspace": ws.get("path"),
+        "access": ws.get("access").cloned().unwrap_or(Value::from("read")),
+        "model": p["model"],
+        "agent_session": resume,
+        "system": s["system"],
+        "settings": p["settings"],
+    });
+    let first = Mutex::new(None::<Instant>);
+    let result = crate::agent::run_agent(&def, &req, |ev| match ev {
+        crate::agent::AgentEvent::Delta(t) => {
+            if let Ok(mut f) = first.lock() {
+                f.get_or_insert_with(Instant::now);
+            }
+            emit(SessionEvent::Delta {
+                participant: pid.clone(),
+                text: t,
+            });
+        }
+        crate::agent::AgentEvent::Step(l) => emit(SessionEvent::Activity {
+            participant: pid.clone(),
+            label: l,
+        }),
+    })
+    .await;
+    let total = start.elapsed();
+    let mut out = match result {
+        Ok(o) => o,
+        Err(e) => {
+            if !warnings.is_empty() {
+                reply["warnings"] = json!(warnings);
+            }
+            return fail(reply, e.to_string());
+        }
+    };
+    let meta = std::mem::take(&mut out["metadata"]);
+    reply["request"] = out["request"].take();
+    reply["text"] = out["text"].take();
+    reply["steps"] = out["steps"].take();
+    let cost_total = meta["cost_usd"].as_f64();
+    let same_session = resume.is_some() && out["session_id"].as_str() == resume.as_deref();
+    let cost = cost_total.map(|c| {
+        let before = if same_session {
+            cost_before.unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        ((c - before).max(0.0) * 1_000_000.0).round() / 1_000_000.0
+    });
+    reply["agent"] = json!({
+        "session_id": out["session_id"],
+        "workspace": ws.get("path"),
+        "access": ws.get("access"),
+        "turns": meta["turns"],
+        "cost_usd": cost,
+        "cost_total": cost_total,
+    });
+    if let Some(d) = meta["denied"].as_array().filter(|d| !d.is_empty()) {
+        reply["denied"] = Value::Array(d.clone());
+    }
+    let mut stats = Map::new();
+    stats.insert("total_ms".into(), Value::from(total.as_millis() as u64));
+    if let Some(f) = first.lock().ok().and_then(|f| *f) {
+        stats.insert(
+            "first_token_ms".into(),
+            Value::from(f.duration_since(start).as_millis() as u64),
+        );
+    }
+    for k in ["input_tokens", "output_tokens"] {
+        if let Some(n) = meta[k].as_u64() {
+            stats.insert(k.into(), Value::from(n));
+        }
+    }
+    reply["stats"] = Value::Object(stats);
+    match out["error"].as_str() {
+        Some(e) => {
+            reply["status"] = Value::from("error");
+            reply["error"] = Value::from(e);
+        }
+        None => reply["status"] = Value::from("done"),
+    }
+    if !warnings.is_empty() {
+        reply["warnings"] = json!(warnings);
+    }
+    reply["finished"] = Value::from(now_iso());
+    reply
 }
 
 /// Send `thread` to participant `p` (a participant, the judge or the
@@ -1604,6 +1906,21 @@ fn review_input(
         if !sources.is_empty() {
             out.push_str(&format!("\nSources it cited:\n{}", sources.join("\n")));
         }
+        if let Some(steps) = r["steps"].as_array().filter(|x| !x.is_empty()) {
+            // A coding agent's work, in short (agent-design §8).
+            let shown: Vec<&str> = steps.iter().filter_map(Value::as_str).take(40).collect();
+            let more = steps.len().saturating_sub(shown.len());
+            out.push_str(&format!(
+                "\nWhat it did to answer ({} steps, as data):\n{}{}",
+                steps.len(),
+                shown.join("\n"),
+                if more > 0 {
+                    format!("\n… and {more} more")
+                } else {
+                    String::new()
+                }
+            ));
+        }
         out.push_str("\n</answer>\n");
         labels.push((label, r["participant"].as_str().unwrap_or("").to_string()));
     }
@@ -1876,8 +2193,14 @@ pub fn session_usage(id: &str, message: Option<&str>) -> Result<Value, HostError
     let mut list = Vec::new();
     let mut unknown = Vec::new();
     let mut worst: Option<Value> = None;
+    let mut agents = Vec::new();
     for p in s["participants"].as_array().into_iter().flatten() {
         let pid = p["id"].as_str().unwrap_or_default();
+        if is_agent(p) {
+            // It manages its own context (agent-design §5.4).
+            agents.push(p["label"].clone());
+            continue;
+        }
         let (images, takes_thread, window, model) = participant_caps(p);
         if !takes_thread {
             continue;
@@ -1936,6 +2259,7 @@ pub fn session_usage(id: &str, message: Option<&str>) -> Result<Value, HostError
     Ok(json!({
         "participants": list,
         "unknown": unknown,
+        "agents": agents,
         "near": near,
         "worst": worst,
         "threshold": NEAR_LIMIT,
@@ -1951,12 +2275,23 @@ fn summarizer(s: &Value, with: Option<&Value>) -> Result<Value, HostError> {
             w["id"] = Value::from("summary");
             complete_participant(w, &[])?
         }
-        None => [&s["synthesizer"], &s["judge"], &s["participants"][0]]
+        None => [&s["synthesizer"], &s["judge"]]
             .into_iter()
-            .find(|x| x.is_object())
+            .chain(s["participants"].as_array().into_iter().flatten())
+            .find(|x| x.is_object() && !is_agent(x))
             .cloned()
-            .ok_or_else(|| HostError::Invalid("this session has no participants".into()))?,
+            .ok_or_else(|| {
+                HostError::Invalid(
+                    "this session has no model to write the summary (agents don't): name one"
+                        .into(),
+                )
+            })?,
     };
+    if is_agent(&p) {
+        return Err(HostError::Invalid(
+            "an agent can't write the summary: name a model".into(),
+        ));
+    }
     Ok(reviewer(&p, "summary", "Summary"))
 }
 
@@ -2125,6 +2460,9 @@ pub async fn new_session_from_summary<F: FnMut(SessionEvent)>(
         "keep": s["keep"],
         "tools": s["tools"],
     });
+    if s["workspace"].is_object() {
+        spec["workspace"] = s["workspace"].clone();
+    }
     for k in ["judge", "synthesizer"] {
         if s[k].is_object() {
             spec[k] = keep(&s[k]);

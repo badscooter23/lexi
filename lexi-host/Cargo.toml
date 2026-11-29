@@ -12,11 +12,15 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "multipart"] }
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "process", "io-util"] }
 futures-util = "0.3"
 base64 = "0.22"
 thiserror = "1"
 dirs = "5"
+
+# Stopping an agent's whole process group (docs/agent-design.md §7).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # The OS key store for saved keys (docs/key-storage-design.md §4.3). macOS
 # uses Apple's `security` tool instead (no crate); Linux talks to the Secret

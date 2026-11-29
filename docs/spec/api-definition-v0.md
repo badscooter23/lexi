@@ -424,3 +424,26 @@ The shipped `image-generations` API family (OpenAI Images API) uses this with
 rejected before the request, and the result is a list of typed image artifacts.
 Binary payloads cross layer boundaries as **references** (a URL, or inline
 base64), never as decoded bytes in the engine.
+
+
+## 11. `transport: process` — coding agents (agent-design A1)
+
+A definition with `transport: process` describes a **command**, not an HTTP
+API: a coding agent's CLI, run once per session turn (`docs/agent-design.md`).
+It has no `request`/`response`; instead:
+
+| Key | Meaning |
+|---|---|
+| `command` | The program and its fixed arguments (`[claude, -p, --output-format, stream-json, …]`). A provider entry's own `command` replaces it (another path, a wrapper) |
+| `args` | In order, each added when its value is there: `{flag, from, map?}` (`--model <model>`), `{before: [words], from}` (positional, `resume <id>`). `from` is a path in the request: `message`, `workspace`, `access`, `model`, `agent_session`, `system`, `settings.<name>`. `map` translates a value (`access: read → plan`); a value it lacks is an error |
+| `prompt.as` | `stdin` (the default) or `last_arg` |
+| `env.remove` | Variables left out of the run's environment (an API key the CLI would otherwise prefer to its own sign-in) |
+| `events` | How its JSON Lines output is read: `session_id`, `delta`, `text` (`{match, path}` or `{match, items_path, item_filter, field}`), `steps` (a list of `{match, items_path?, item_filter?, label}`; `{a.b|c.d}` in a label is the first of those paths present), `errors` (a list of `{match, path}`), and `final` (`{match, text, error: {when?, unless?, path?, label?}, metadata: {name: path}}`) — `match` is `{path: value}`, all equal |
+| `capabilities.kind` | `agent` |
+| `settings` | The settings a participant can have (`{name: {type, description, enum?}}`) |
+
+`lexi_core::agent_invocation(def, request)` gives `{argv, workdir, stdin?,
+env_remove}`; `lexi_core::agent_events(def, line)` gives the events in one
+output line (`session`, `delta`, `text`, `step`, `error`, `final`). Both are
+pinned by `conformance/cases/agent/`. The validator checks `command`, each
+`args` entry's `from`, `prompt.as` and `events.final`.

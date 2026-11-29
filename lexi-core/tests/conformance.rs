@@ -514,3 +514,49 @@ fn common_options() {
     }
     finish("option", failures);
 }
+
+#[test]
+fn agents() {
+    let mut failures = Vec::new();
+    let files = case_files("agent");
+    assert!(!files.is_empty(), "no agent cases found");
+    for path in files {
+        let case = load_json(&path);
+        let api = load_api(case["api"].as_str().unwrap());
+        let nm = name_of(&path);
+        for (i, inv) in case["invocations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            match core::agent_invocation(&api, &inv["request"]) {
+                Ok(got) if got == inv["expect"] => {}
+                Ok(got) => failures.push(format!("{nm} invocation[{i}]: got {got}")),
+                Err(e) => failures.push(format!("{nm} invocation[{i}]: error {e}")),
+            }
+        }
+        for (i, inv) in case["invocation_errors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            match core::agent_invocation(&api, &inv["request"]) {
+                Err(e) if e.contains(inv["contains"].as_str().unwrap()) => {}
+                other => failures.push(format!("{nm} invocation_errors[{i}]: got {other:?}")),
+            }
+        }
+        for (i, l) in case["lines"].as_array().into_iter().flatten().enumerate() {
+            let got = Value::Array(core::agent_events(&api, l["line"].as_str().unwrap()));
+            if got != l["expect"] {
+                failures.push(format!("{nm} lines[{i}]: got {got}"));
+            }
+        }
+        let errors = core::validate_definition(&api);
+        if !errors.is_empty() {
+            failures.push(format!("{nm}: the definition doesn't validate: {errors:?}"));
+        }
+    }
+    finish("agent", failures);
+}

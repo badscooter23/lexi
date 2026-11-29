@@ -402,6 +402,16 @@
     .session-list-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; border-top: 1px solid var(--border); padding-top: 6px; margin-top: 6px; font-size: 0.82rem; }
     .session-list-foot .grow { margin-right: auto; color: var(--muted); }
     .session-list-foot[hidden] { display: none; }
+    .session-workspace { display: flex; align-items: center; gap: 8px; font-size: 0.85rem; margin-bottom: 6px; color: var(--muted); }
+    .session-workspace[hidden] { display: none; }
+    .session-workspace code { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .session-workspace.missing { color: var(--warning, #f59e0b); }
+    .agent-steps { margin-top: 8px; font-size: 0.84rem; }
+    .agent-steps summary { cursor: pointer; color: var(--muted); }
+    .agent-steps ol { margin: 4px 0 0; padding-left: 22px; max-height: 220px; overflow: auto; }
+    .agent-steps li { margin: 1px 0; font-family: var(--mono, monospace); font-size: 0.8rem; }
+    .agent-live { font-family: var(--mono, monospace); font-size: 0.8rem; color: var(--muted); margin-top: 6px; }
+    .agent-denied { color: var(--warning, #f59e0b); font-size: 0.84rem; margin-top: 6px; }
     .session-space { flex: 1 1 100%; -webkit-appearance: none; appearance: none; display: block; text-align: left; background: none; border: 0; padding: 0; margin: 0; font: inherit; color: var(--muted); cursor: pointer; line-height: 1.45; }
     .session-space > span { white-space: nowrap; }
     .session-space:hover { color: var(--text); }
@@ -2593,6 +2603,7 @@
             <div class="session-transcript" id="sessionTranscript"></div>
             <div class="session-composer">
               <div class="session-limit" id="sessionLimit" hidden></div>
+              <div class="session-workspace" id="sessionWorkspace" hidden></div>
               <div class="session-review" id="sessionReview"></div>
               <textarea id="sessionInput" rows="3" placeholder="Message every participant… (⌘↩ sends)"></textarea>
               <div class="session-composer-actions">
@@ -5606,6 +5617,10 @@
         const ids = sessionTicked.size ? [...sessionTicked] : [{ ph: 'ID' }, { ph: 'ID' }];
         return { cli: [cliLine('session rm', ...ids.map(shArg))], py: [pyCall('sessions.remove', ids)] };
       },
+      'session-workspace': () => ({
+        cli: [cliLine('session edit', currentSession ? currentSession.id : '', '--workspace', shq((currentSession && currentSession.workspace && currentSession.workspace.path) || 'PATH'))],
+        py: [pyCall('sessions.update', [currentSession ? currentSession.id : { ph: 'ID' }], { workspace: (currentSession && currentSession.workspace && currentSession.workspace.path) || { ph: 'PATH' } })],
+      }),
       'session-limits': () => {
         const sp = sessionSpace || {};
         const keep = sp.keep ?? 100; const max = sizeText(sp.max_size ?? 1e9);
@@ -7094,6 +7109,7 @@
       if (!s) return;
       sessionTitleEl.value = s.title || '';
       renderParticipants();
+      renderWorkspaceLine();
       renderReviewRow();
       renderTranscript();
       renderSessionList();
@@ -7143,6 +7159,78 @@
       }
     }
 
+    const sessionHasAgents = (s) => (s.participants || []).some((p) => p.kind === 'agent');
+
+    // An agent's settings: the ones its definition has (a budget, a turn
+    // limit, effort), one per line.
+    async function editAgentSettings(p) {
+      await ensureAgents();
+      const a = agentOf(p.provider) || {};
+      const known = Object.entries(a.settings || {});
+      const lines = Object.entries(p.settings || {}).map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`).join('\n');
+      const r = await openDialog({
+        title: `Settings for ${p.label} 🤖`,
+        okLabel: 'Save',
+        body: `<p class="hint" style="margin-top:0;">One per line, <code>name=value</code>. ${known.length ? 'It has:' : ''}</p>
+          ${known.length ? `<ul class="hint" style="margin:0 0 8px;padding-left:18px;">${known.map(([k, v]) => `<li><code>${esc(k)}</code> — ${esc(v.description || v.type || '')}${v.enum ? ` (${esc(v.enum.join(', '))})` : ''}</li>`).join('')}</ul>` : ''}
+          <textarea id="asSettings" rows="4" spellcheck="false" style="width:100%;font-family:var(--mono, monospace);">${esc(lines)}</textarea>`,
+        onOk: (dlg) => {
+          const out = {};
+          for (const line of dlg.querySelector('#asSettings').value.split('\n')) {
+            const t = line.trim();
+            if (!t) continue;
+            const i = t.indexOf('=');
+            if (i <= 0) throw new Error(`"${t}" isn't name=value.`);
+            const k = t.slice(0, i).trim();
+            if (known.length && !known.some(([n]) => n === k)) throw new Error(`${p.label} has no setting ${k} (it has: ${known.map(([n]) => n).join(', ')}).`);
+            let v = t.slice(i + 1).trim();
+            try { v = JSON.parse(v); } catch { /* text */ }
+            out[k] = v;
+          }
+          return out;
+        },
+      });
+      if (!r || r === true) return;
+      const patch = { ...Object.fromEntries(Object.keys(p.settings || {}).map((k) => [k, null])), ...r };
+      sessionUpdate({ settings: { [p.id]: patch } }, `Saved ${p.label}'s settings.`);
+    }
+
+    // The folder the session's agents work in (they read it, and run
+    // read-only commands there).
+    async function chooseWorkspace() {
+      if (!currentSession) return;
+      const cur = (currentSession.workspace && currentSession.workspace.path) || '';
+      const r = await openDialog({
+        title: 'The folder agents work in',
+        okLabel: 'Use this folder',
+        body: `<label for="wsPath" style="margin-top:0;">Folder</label>
+          <input id="wsPath" type="text" spellcheck="false" value="${esc(cur)}" placeholder="~/projects/my-app">
+          <p class="hint">The project the session is about. The session's agents read it, and run read-only commands in it, to answer; they don't change it. It's sent to their own accounts as they work.</p>`,
+        onOk: async (dlg) => {
+          const path = dlg.querySelector('#wsPath').value.trim();
+          if (!path) throw new Error('Give a folder.');
+          const s = await api('/api/sessions/update', { method: 'POST', body: JSON.stringify({ id: currentSession.id, patch: { workspace: path } }) });
+          return s;
+        },
+      });
+      if (!r || r === true) return;
+      showSession(r);
+      setStatus(`Agents work in ${r.workspace.path}.`, 'success');
+    }
+
+    // Above the message box, when the session has agents: their folder.
+    function renderWorkspaceLine() {
+      const el = document.getElementById('sessionWorkspace');
+      const s = currentSession;
+      if (!s || !sessionHasAgents(s)) { el.hidden = true; return; }
+      el.hidden = false;
+      const ws = s.workspace;
+      el.classList.toggle('missing', !ws);
+      el.innerHTML = ws
+        ? `<span>🤖 Agents work in</span><code>${esc(ws.path)}</code><span>(read-only)</span><button type="button" class="link-btn" data-act="workspace" data-cmd="session-workspace" data-tip="Change the folder the session's agents work in">Change…</button>`
+        : `<span>🤖 Choose the folder the session's agents work in</span><button type="button" class="link-btn" data-act="workspace" data-cmd="session-workspace" data-tip="The project the session is about: agents read it to answer">Choose…</button>`;
+    }
+
     async function sessionUpdate(patch, done) {
       try {
         const s = await api('/api/sessions/update', { method: 'POST', body: JSON.stringify({ id: currentSession.id, patch }) });
@@ -7168,8 +7256,8 @@
       sessionParticipantsEl.innerHTML = ps.map((p) => {
         const n = Object.keys(p.settings || {}).length;
         return `<span class="pick-chip on" data-tip="${esc(p.id)}: ${esc(participantSpec(p))}${n ? ` · settings: ${esc(Object.entries(p.settings).map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`).join(', '))}` : ''}">
-          <span class="pick-toggle" style="cursor:default;">${esc(p.label)}${searches(p) ? ' <span title="Searches the web">🔎</span>' : ''}</span>
-          <button type="button" class="pick-remove" data-act="settings" data-p="${esc(p.id)}" data-cmd="session-settings" aria-label="Settings" data-tip="This participant's settings, in its API's own field names${n ? ` (${n} set)` : ''}">⚙${n ? n : ''}</button>
+          <span class="pick-toggle" style="cursor:default;">${p.kind === 'agent' ? '🤖 ' : ''}${esc(p.label)}${p.kind !== 'agent' && searches(p) ? ' <span title="Searches the web">🔎</span>' : ''}</span>
+          <button type="button" class="pick-remove" data-act="settings" data-p="${esc(p.id)}" data-cmd="session-settings" aria-label="Settings" data-tip="${p.kind === 'agent' ? 'This agent\'s settings: a budget, a turn limit, effort' : 'This participant\'s settings, in its API\'s own field names'}${n ? ` (${n} set)` : ''}">⚙${n ? n : ''}</button>
           <button type="button" class="pick-remove" data-act="remove" data-p="${esc(p.id)}" data-cmd="session-remove-participant" aria-label="Remove" data-tip="Remove ${esc(p.label)} from the session (its replies stay)">×</button>
         </span>`;
       }).join('') + '<button type="button" class="icon-btn pick-add" id="sessionAddParticipant" data-cmd="session-add" aria-label="Add a participant" data-tip="Add a participant: a provider, and optionally a key and a model">+</button>';
@@ -7184,6 +7272,13 @@
       if (st.output_tokens !== undefined) parts.push(`${st.output_tokens} tokens`);
       if (st.tokens_per_sec !== undefined) parts.push(`${st.tokens_per_sec} tok/s`);
       return parts.join(' · ');
+    }
+    // An agent reply's extra stats: steps and its CLI's cost estimate.
+    function agentStats(r) {
+      if (r.kind !== 'agent') return '';
+      const n = (r.steps || []).length;
+      const cost = r.agent && typeof r.agent.cost_usd === 'number' ? ` · ~$${r.agent.cost_usd.toFixed(2)}` : '';
+      return `${n} step${n === 1 ? '' : 's'}${cost}`;
     }
 
     // The reply a turn carries, and why: chosen, else the synthesis, else the
@@ -7209,7 +7304,9 @@
       if (r.dropped) {
         body = '<div class="muted">Not kept: this session keeps only the carried reply once a turn is judged or synthesized. Its stats are still counted.</div>';
       } else if (!r.status || r.status === 'running') {
-        body = r.text ? '' : `<div class="muted">${r.participant === 'synthesis' ? 'Writing one answer from the replies…' : esc(r.live || 'Waiting for the reply…')}</div>`;
+        const steps = (r.liveSteps || []).slice(-6).map((x) => `<div>› ${esc(x)}</div>`).join('');
+        body = (r.text ? '' : `<div class="muted">${r.participant === 'synthesis' ? 'Writing one answer from the replies…' : esc(r.liveSteps && r.liveSteps.length ? `Working… (${r.liveSteps.length} step${r.liveSteps.length === 1 ? '' : 's'} so far)` : (r.live || 'Waiting for the reply…'))}</div>`)
+          + (steps ? `<div class="agent-live">${steps}</div>` : '');
       } else if (r.status !== 'done') {
         body = `<div class="reply-error">${esc(r.error || r.status)}</div>`;
       } else {
@@ -7231,8 +7328,14 @@
       const missing = (r.tools_missing || []).length
         ? `<div class="muted" style="font-size:0.82rem;margin-top:6px;">Without ${esc(r.tools_missing.join(', ').replace('web_search', 'web search'))}: its API doesn't have it.</div>` : '';
       const sources = (r.sources || []).length && !r.dropped ? '<div class="reply-sources" data-p="' + esc(r.participant) + '"></div>' : '';
-      return `<div class="reply-body" data-p="${esc(r.participant)}">${body}</div>${imgs ? `<div class="reply-images">${imgs}</div>` : ''}${sources}${missing}
-        <div class="reply-foot"><span>${esc(by || r.model || '')}</span><span>${esc(sessionStats(r.stats))}</span>${actions}</div>`;
+      // A coding agent's work: its steps, and what it wasn't allowed to do.
+      const steps = r.kind === 'agent' && r.status && r.status !== 'running' && (r.steps || []).length
+        ? `<details class="agent-steps"><summary>🤖 What it did: ${r.steps.length} step${r.steps.length === 1 ? '' : 's'}</summary><ol>${r.steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol></details>` : '';
+      const denied = r.kind === 'agent' && (r.denied || []).length
+        ? `<div class="agent-denied">⚠ Denied, since nobody could approve it: ${esc(r.denied.map((d) => d.tool_name || JSON.stringify(d)).join(', '))}</div>` : '';
+      const foot = [sessionStats(r.stats), agentStats(r)].filter(Boolean).join(' · ');
+      return `<div class="reply-body" data-p="${esc(r.participant)}">${body}</div>${imgs ? `<div class="reply-images">${imgs}</div>` : ''}${sources}${missing}${steps}${denied}
+        <div class="reply-foot"><span>${esc(by || r.model || '')}</span><span>${esc(foot)}</span>${actions}</div>`;
     }
 
     function judgementHtml(t) {
@@ -7418,7 +7521,7 @@
       if (sessionRunning) { setStatus('Wait for the turn to finish (or Stop it) first.', 'warn'); return; }
       let participants = sessionParticipantsForNew();
       if (!participants.length) {
-        await ensureImgProviders();
+        await Promise.all([ensureImgProviders(), ensureAgents()]);
         const pick = await choosePick('session', [], 'Start a session with…');
         if (!pick) return;
         participants = [{ provider: pick.provider, key: pick.key, model: pick.model }];
@@ -7426,7 +7529,7 @@
       try {
         const c = currentSession;
         const spec = { participants, system: c ? c.system : null };
-        if (c) Object.assign(spec, { judge: c.judge, synthesizer: c.synthesizer, auto_judge: c.auto_judge, auto_synthesize: c.auto_synthesize, keep: c.keep, tools: c.tools || [] });
+        if (c) Object.assign(spec, { judge: c.judge, synthesizer: c.synthesizer, auto_judge: c.auto_judge, auto_synthesize: c.auto_synthesize, keep: c.keep, tools: c.tools || [], workspace: c.workspace || null });
         for (const k of ['judge', 'synthesizer']) if (spec[k]) spec[k] = { provider: spec[k].provider, key: spec[k].key, model: spec[k].model };
         const s = await api('/api/sessions/new', { method: 'POST', body: JSON.stringify(spec) });
         await loadSessionListQuietly();
@@ -7445,7 +7548,7 @@
       const turn = {
         n: 0,
         message: { role: 'user', content: text },
-        replies: currentSession.participants.map((p) => ({ participant: p.id, label: p.label, status: 'running', text: '' })),
+        replies: currentSession.participants.map((p) => ({ participant: p.id, label: p.label, kind: p.kind, status: 'running', text: '' })),
         carried: null,
       };
       sessionRunning = { requestId, turn };
@@ -7502,7 +7605,11 @@
       if (ev.event === 'synthesized') { turn.synthesis = ev.synthesis; return true; }
       const r = (turn.replies || []).find((x) => x.participant === who);
       if (!r) return false;
-      if (ev.event === 'activity') { r.live = ev.label; return true; }
+      if (ev.event === 'activity') {
+        r.live = ev.label;
+        if (r.kind === 'agent') (r.liveSteps = r.liveSteps || []).push(ev.label);
+        return true;
+      }
       if (ev.event === 'delta') r.text += ev.text;
       else if (ev.event === 'done') Object.assign(r, ev.reply);
       return true;
@@ -7642,6 +7749,7 @@
     async function editParticipantSettings(pid) {
       const p = currentSession.participants.find((x) => x.id === pid);
       if (!p) return;
+      if (p.kind === 'agent') return editAgentSettings(p);
       const lines = Object.entries(p.settings || {}).map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`).join('\n');
       const own = Array.isArray(p.tools) ? (p.tools.includes('web_search') ? 'on' : 'off') : 'session';
       let toolChoice = own;
@@ -7753,9 +7861,11 @@
       const btn = e.target.closest('button');
       if (!btn || !currentSession) return;
       if (btn.id === 'sessionAddParticipant') {
-        await ensureImgProviders();
-        const pick = await choosePick('session', currentSession.participants.map((p) => p.label), 'Add a participant (a chat model, or one that makes images)');
-        if (pick) sessionUpdate({ add: [{ provider: pick.provider, key: pick.key, model: pick.model }] }, `Added ${pickLabel(pick)}.`);
+        await Promise.all([ensureImgProviders(), ensureAgents()]);
+        const pick = await choosePick('session', currentSession.participants.map((p) => p.label), 'Add a participant (a chat model, one that makes images, or a coding agent)');
+        if (!pick) return;
+        const s = await sessionUpdate({ add: [{ provider: pick.provider, key: pick.key, model: pick.model }] }, `Added ${pickLabel(pick)}.`);
+        if (s && sessionHasAgents(s) && !s.workspace) await chooseWorkspace();
       } else if (btn.dataset.act === 'remove') {
         if (currentSession.participants.length <= 1) { setStatus('A session needs at least one participant.', 'error'); return; }
         const p = currentSession.participants.find((x) => x.id === btn.dataset.p);
@@ -7763,6 +7873,9 @@
       } else if (btn.dataset.act === 'settings') {
         editParticipantSettings(btn.dataset.p);
       }
+    });
+    document.getElementById('sessionWorkspace').addEventListener('click', (e) => {
+      if (e.target.closest('button[data-act="workspace"]')) chooseWorkspace();
     });
     sessionTranscriptEl.addEventListener('click', async (e) => {
       const btn = e.target.closest('button[data-act]');
@@ -9404,13 +9517,30 @@
     function pickProviders(kind) {
       if (kind === 'chat') return CHAT_PROVIDERS.map((name) => ({ name, keys: providerKeys[name] }));
       if (kind === 'session') {
-        // A session's participants: chat models, and image models.
+        // A session's participants: chat models, image models, and coding
+        // agents (installed, or already a provider).
         const names = [...CHAT_PROVIDERS];
         imgProviders.filter((p) => p.images && !names.includes(p.name)).forEach((p) => names.push(p.name));
-        return names.map((name) => ({ name, keys: providerKeys[name] || (imgProviders.find((p) => p.name === name) || {}).keys }));
+        const out = names.map((name) => ({ name, keys: providerKeys[name] || (imgProviders.find((p) => p.name === name) || {}).keys }));
+        for (const a of AGENTS || []) {
+          for (const name of (a.providers && a.providers.length ? a.providers : (a.installed ? [a.name] : []))) {
+            if (!out.some((x) => x.name === name)) out.push({ name, agent: a, keys: { ready: true, agent: true, keys: [] } });
+          }
+        }
+        return out;
       }
       return imgProviders.filter((p) => p.images).map((p) => ({ name: p.name, keys: p.keys, default_model: p.default_model }));
     }
+
+    // The coding agents Lexi can run (`/api/agents`: installed, signed in,
+    // their models and settings), loaded once when a session pick needs them.
+    let AGENTS = null;
+    async function ensureAgents() {
+      if (AGENTS) return AGENTS;
+      try { AGENTS = (await api('/api/agents', { method: 'GET' })).agents || []; } catch { AGENTS = []; }
+      return AGENTS;
+    }
+    const agentOf = (provider) => (AGENTS || []).find((a) => a.name === provider || (a.providers || []).includes(provider));
 
     // A tab's models for a provider: {models: [{id, name}], defaultModel}.
     const pickModelCache = { chat: {}, images: {}, session: {} };
@@ -9579,7 +9709,7 @@
       const body = document.createElement('div');
       body.innerHTML = `
         <label for="pickProvider" style="margin-top:0;">Provider</label>
-        <select id="pickProvider">${choices.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('')}</select>
+        <select id="pickProvider">${choices.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}${c.agent || (c.keys && c.keys.agent) ? ' 🤖 agent' : ''}</option>`).join('')}</select>
         <label for="pickKey">Key</label>
         <select id="pickKey"></select>
         <label for="pickModel">Model</label>
@@ -9591,6 +9721,20 @@
       const hintEl = body.querySelector('#pickHint');
       const fill = async () => {
         const prov = choices.find((c) => c.name === provEl.value) || choices[0];
+        if (prov.agent || (prov.keys && prov.keys.agent)) {
+          // A coding agent: its own sign-in, the CLI's models.
+          const a = prov.agent || agentOf(prov.name) || {};
+          keyEl.innerHTML = '<option value="">Its own sign-in</option>';
+          keyEl.disabled = true;
+          modelEl.innerHTML = '<option value="">Default (its own)</option>' + (a.models || []).map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('');
+          hintEl.textContent = a.installed === false
+            ? `🤖 ${a.title || prov.name} isn't installed: ${((a.setup && a.setup.steps) || [])[0] || ''}`
+            : a.signed_in === false
+              ? `🤖 ${a.title || prov.name} isn't signed in: run its sign-in (${prov.name === 'claude-code' ? 'claude auth login' : 'see lexi agents'}) in a terminal.`
+              : `🤖 A coding agent: it works in the session's folder (it reads it, and runs read-only commands there), with its own sign-in — no API key. Its runs count against that account.`;
+          return;
+        }
+        keyEl.disabled = false;
         const info = prov.keys || {};
         const keys = Array.isArray(info.keys) ? info.keys : [];
         const v = info.variable && info.variable.set ? `$${info.variable.name}` : null;

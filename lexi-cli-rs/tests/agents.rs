@@ -1,0 +1,341 @@
+//! Coding agents as session participants (`docs/agent-design.md`, step A1):
+//! a fake `claude` (tests/fixtures/fake_claude.py, run through the
+//! provider's `command`) answers in the session's workspace, resumes its own
+//! session, reports its steps, gets the answer the conversation continued
+//! from, and is judged with its steps. No real agent runs here.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use common::{lexi, run, seeded_home, stderr, stdout};
+use serde_json::{json, Value};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn python() -> &'static str {
+    if cfg!(windows) {
+        "python"
+    } else {
+        "python3"
+    }
+}
+
+fn fake_agent() -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/fake_claude.py")
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// An Anthropic-style stream that writes `text`.
+fn messages_sse(text: &str) -> ResponseTemplate {
+    let ev = |name: &str, data: Value| format!("event: {name}\ndata: {data}\n\n");
+    let body = [
+        ev("message_start", json!({ "type": "message_start", "message": { "model": "m", "usage": { "input_tokens": 5 } } })),
+        ev("content_block_delta", json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": text } })),
+        ev("message_delta", json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 2 } })),
+        ev("message_stop", json!({ "type": "message_stop" })),
+    ]
+    .concat();
+    ResponseTemplate::new(200)
+        .insert_header("content-type", "text/event-stream")
+        .set_body_string(body)
+}
+
+struct Env {
+    server: MockServer,
+    home: tempfile::TempDir,
+    ws: tempfile::TempDir,
+    log: PathBuf,
+}
+
+/// `m` answers (Messages API), `j` judges (best: A), `claude-code` is the
+/// fake agent; the workspace has a README.
+async fn setup() -> Env {
+    let server = MockServer::start().await;
+    let verdict = r#"{"ranking": ["A", "B"], "best": "A", "reasons": {"A": "right", "B": "thin"}, "scores": {"A": 9, "B": 5}}"#;
+    for (p, text) in [("/m/messages", "from m"), ("/j/messages", verdict)] {
+        Mock::given(method("POST"))
+            .and(path(p))
+            .respond_with(messages_sse(text))
+            .mount(&server)
+            .await;
+    }
+    let home = seeded_home();
+    let url = server.uri();
+    let mut cfg = String::from("providers:\n");
+    for name in ["m", "j"] {
+        cfg.push_str(&format!(
+            "  {name}:\n    url: {url}/{name}\n    api: messages\n    api_key: k\n    default_model: {name}-model\n"
+        ));
+    }
+    cfg.push_str(&format!(
+        "  claude-code:\n    template: claude-code\n    command: ['{}', '{}']\n",
+        python(),
+        fake_agent()
+    ));
+    std::fs::write(home.path().join("providers/providers-config.yaml"), cfg).unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    std::fs::write(ws.path().join("README.md"), "# A project\n").unwrap();
+    let log = home.path().join("agent-log.jsonl");
+    Env {
+        server,
+        home,
+        ws,
+        log,
+    }
+}
+
+async fn lexi_run(env: &Env, args: &[&str]) -> std::process::Output {
+    let mut cmd = lexi(env.home.path());
+    cmd.args(args)
+        .env("FAKE_AGENT_LOG", &env.log)
+        // Lexi's own key must not reach the agent (it'd bill it, §6).
+        .env("ANTHROPIC_API_KEY", "sk-ant-lexi");
+    run(cmd).await
+}
+
+/// `--json` output whatever the exit status (a turn whose every reply
+/// failed exits 1).
+async fn any(env: &Env, args: &[&str]) -> Value {
+    let mut a = vec!["--json"];
+    a.extend_from_slice(args);
+    let o = lexi_run(env, &a).await;
+    serde_json::from_str(stdout(&o).trim()).unwrap_or_else(|_| panic!("{args:?}: {}", stderr(&o)))
+}
+
+async fn ok(env: &Env, args: &[&str]) -> Value {
+    let mut a = vec!["--json"];
+    a.extend_from_slice(args);
+    let o = lexi_run(env, &a).await;
+    assert!(o.status.success(), "{args:?}: {}", stderr(&o));
+    serde_json::from_str(stdout(&o).trim()).unwrap()
+}
+
+fn calls(env: &Env) -> Vec<Value> {
+    std::fs::read_to_string(&env.log)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn reply<'a>(turn: &'a Value, pid: &str) -> &'a Value {
+    turn["replies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["participant"] == pid)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_agent_answers_in_the_workspace_resumes_and_is_judged() {
+    let env = setup().await;
+    let ws = env.ws.path().to_string_lossy().to_string();
+    let s = ok(
+        &env,
+        &[
+            "session",
+            "new",
+            "--with",
+            "claude-code",
+            "--with",
+            "m",
+            "--judge",
+            "j",
+            "--workspace",
+            &ws,
+        ],
+    )
+    .await;
+    assert_eq!(s["participants"][0]["kind"], "agent", "{s}");
+    assert!(s["participants"][1]["kind"].is_null());
+    assert_eq!(s["workspace"]["access"], "read");
+
+    // Turn 1: the message alone, in the workspace, read-only, no Lexi key.
+    let o = lexi_run(&env, &["session", "send", "First question"]).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stderr(&o).contains("› Read README.md"), "{}", stderr(&o));
+    assert!(stdout(&o).contains("2 steps · ~$0.10"), "{}", stdout(&o));
+    let s = ok(&env, &["session", "show"]).await;
+    let a = reply(&s["turns"][0], "p1");
+    assert_eq!(a["status"], "done", "{a}");
+    assert_eq!(a["text"], "Answer: First question");
+    assert_eq!(a["steps"], json!(["Read README.md", "Bash ls -la"]));
+    assert_eq!(a["agent"]["session_id"], "sess-1");
+    assert_eq!(a["agent"]["cost_usd"], 0.1);
+    assert_eq!(a["stats"]["input_tokens"], 100);
+    assert!(a["stats"]["first_token_ms"].is_u64(), "{a}");
+    let c = &calls(&env)[0];
+    assert_eq!(c["stdin"], "First question");
+    let canon = std::fs::canonicalize(env.ws.path()).unwrap();
+    assert_eq!(
+        std::fs::canonicalize(c["cwd"].as_str().unwrap()).unwrap(),
+        canon
+    );
+    let argv: Vec<&str> = c["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(
+        argv.windows(2).any(|w| w == ["--permission-mode", "plan"]),
+        "{argv:?}"
+    );
+    assert!(!argv.contains(&"--resume"), "{argv:?}");
+    assert_eq!(c["anthropic_key"], false, "Lexi's key reached the agent");
+
+    // Turn 2: it resumes its session; this turn's cost is the difference.
+    ok(&env, &["session", "send", "Second"]).await;
+    let c = &calls(&env)[1];
+    let argv: Vec<&str> = c["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(
+        argv.windows(2).any(|w| w == ["--resume", "sess-1"]),
+        "{argv:?}"
+    );
+    assert_eq!(c["stdin"], "Second");
+    let s = ok(&env, &["session", "show"]).await;
+    assert_eq!(reply(&s["turns"][1], "p1")["agent"]["cost_usd"], 0.15);
+
+    // Carried on from the model's answer: the agent is told so.
+    ok(
+        &env,
+        &["session", "continue", "--turn", "2", "--with", "p2"],
+    )
+    .await;
+    ok(&env, &["session", "send", "Third"]).await;
+    let stdin = calls(&env)[2]["stdin"].as_str().unwrap().to_string();
+    assert!(
+        stdin.starts_with("[The conversation continued from another answer"),
+        "{stdin}"
+    );
+    assert!(
+        stdin.contains("from m") && stdin.ends_with("Third"),
+        "{stdin}"
+    );
+
+    // The judge reads its steps.
+    let j = ok(&env, &["session", "judge"]).await;
+    assert_eq!(j["status"], "done", "{j}");
+    let jb: Vec<Value> = env
+        .server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/j/messages")
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect();
+    let input = jb[0]["messages"][0]["content"].to_string();
+    assert!(input.contains("What it did to answer (2 steps"), "{input}");
+
+    // It manages its own context.
+    let u = ok(&env, &["session", "usage"]).await;
+    assert_eq!(u["agents"], json!(["claude-code"]), "{u}");
+}
+
+#[tokio::test]
+async fn agent_failures_are_kept_and_explained() {
+    let env = setup().await;
+    let ws = env.ws.path().to_string_lossy().to_string();
+    // An agent can't judge, and needs a workspace to work in.
+    let o = lexi_run(
+        &env,
+        &["session", "new", "--with", "m", "--judge", "claude-code"],
+    )
+    .await;
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("can't be the judge"), "{}", stderr(&o));
+    ok(&env, &["session", "new", "--with", "claude-code"]).await;
+    let t = any(&env, &["session", "send", "Hi"]).await;
+    let r = &t["turn"]["replies"][0];
+    assert_eq!(r["status"], "error");
+    assert!(
+        r["error"].as_str().unwrap().contains("no workspace folder"),
+        "{r}"
+    );
+
+    ok(&env, &["session", "edit", "--workspace", &ws]).await;
+    // (FAIL first: until the agent has run once, it's sent the conversation
+    // so far, which would carry the CRASH word along.)
+    for (msg, want) in [
+        ("FAIL now", "Reached the maximum number of turns"),
+        ("CRASH now", "boom: not signed in"),
+    ] {
+        let t = any(&env, &["session", "send", msg]).await;
+        let r = &t["turn"]["replies"][0];
+        assert_eq!(r["status"], "error", "{r}");
+        assert!(r["error"].as_str().unwrap().contains(want), "{r}");
+    }
+    // A denied action is listed.
+    let o = lexi_run(&env, &["session", "send", "DENY please"]).await;
+    assert!(
+        stdout(&o).contains("[denied, since nobody could approve it: Bash]"),
+        "{}",
+        stdout(&o)
+    );
+    // Silence past the time limit ends the run.
+    lexi_run(&env, &["config", "set", "request_timeout", "1"]).await;
+    let start = std::time::Instant::now();
+    let t = any(&env, &["session", "send", "HANG"]).await;
+    let r = &t["turn"]["replies"][0];
+    assert!(
+        r["error"]
+            .as_str()
+            .unwrap()
+            .contains("sent nothing for 1 s"),
+        "{r}"
+    );
+    assert!(start.elapsed().as_secs() < 20);
+}
+
+#[tokio::test]
+async fn naming_a_shipped_agent_adds_its_provider() {
+    let home = seeded_home();
+    let ws = tempfile::tempdir().unwrap();
+    let mut cmd = lexi(home.path());
+    cmd.args([
+        "--json",
+        "session",
+        "new",
+        "--with",
+        "claude-code",
+        "--workspace",
+        &ws.path().to_string_lossy(),
+    ]);
+    let o = run(cmd).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    let s: Value = serde_json::from_str(stdout(&o).trim()).unwrap();
+    assert_eq!(s["participants"][0]["kind"], "agent");
+    let cfg = std::fs::read_to_string(home.path().join("providers/providers-config.yaml")).unwrap();
+    assert!(cfg.contains("claude-code"), "{cfg}");
+    // It's ready without a key: it uses its own sign-in.
+    let mut cmd = lexi(home.path());
+    cmd.args(["--json", "providers", "keys", "list", "claude-code"]);
+    let o = run(cmd).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    let k: Value = serde_json::from_str(stdout(&o).trim()).unwrap();
+    assert_eq!(k["ready"], true, "{k}");
+    assert_eq!(k["agent"], true);
+    // `lexi agents` lists it (installed or not, here).
+    let mut cmd = lexi(home.path());
+    cmd.args(["--json", "agents"]);
+    let o = run(cmd).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    let a: Value = serde_json::from_str(stdout(&o).trim()).unwrap();
+    let cc = a
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["name"] == "claude-code")
+        .unwrap();
+    assert_eq!(cc["providers"], json!(["claude-code"]));
+}
