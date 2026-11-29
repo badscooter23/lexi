@@ -62,6 +62,19 @@ async fn api_stream(
     cancellable(request_id, backend::stream(body, on_event)).await
 }
 
+/// The Chat tab: send a turn of a session to every participant, streaming
+/// each start, piece of text and finished reply through `on_event`; returns
+/// the saved turn. Stop cancels it (the turn isn't saved).
+#[tauri::command]
+async fn session_send(
+    id: String,
+    message: serde_json::Value,
+    on_event: tauri::ipc::Channel<String>,
+    request_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    cancellable(request_id, backend::session_send(id, message, on_event)).await
+}
+
 /// The CLI tab: run one `lexi` command line, streaming its events (see
 /// [`console`]) through `on_event`. Stop cancels it like any request.
 #[tauri::command]
@@ -114,6 +127,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             api,
             api_stream,
+            session_send,
             cancel_request,
             cli_run,
             cli_input,

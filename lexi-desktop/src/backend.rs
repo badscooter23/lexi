@@ -28,6 +28,10 @@ pub async fn handle(method: &str, path: &str, body: Option<Value>) -> Result<Val
         ("POST", "/api/providers/check") => provider_check(body.unwrap_or(Value::Null)).await,
         ("POST", "/api/open-url") => open_url(body.unwrap_or(Value::Null)),
         ("GET", "/api/prompts") => prompts_list(),
+        ("GET", "/api/sessions") => lexi_host::sessions::list_sessions()
+            .map(|s| json!({ "sessions": s }))
+            .map_err(|e| e.to_string()),
+        ("POST", p) if p.starts_with("/api/sessions/") => session_op(p, body.unwrap_or(Value::Null)),
         ("GET", "/api/options") => lexi_host::options::list_options(None)
             .map(|o| json!({ "options": o }))
             .map_err(|e| e.to_string()),
@@ -1023,6 +1027,60 @@ fn prompt_save(body: Value) -> Result<Value, String> {
     prompts_list()
 }
 
+/// `POST /api/sessions/{get,new,update,remove,carry}` — chat sessions
+/// (`lexi_host::sessions`): `{id}`, `{participants, title?, system?}`,
+/// `{id, patch}`, `{id}`, `{id, turn, participant | null}`.
+fn session_op(path: &str, body: Value) -> Result<Value, String> {
+    use lexi_host::sessions;
+    let id = || {
+        body.get("id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| "id is required".to_string())
+    };
+    let r = match path.trim_start_matches("/api/sessions/") {
+        "get" => sessions::get_session(&id()?),
+        "new" => sessions::new_session(&body),
+        "update" => sessions::update_session(&id()?, body.get("patch").unwrap_or(&Value::Null)),
+        "remove" => {
+            let id = id()?;
+            sessions::remove_session(&id).map(|()| json!({ "removed": id }))
+        }
+        "carry" => {
+            let turn = body.get("turn").and_then(Value::as_u64).unwrap_or(0) as usize;
+            sessions::choose_reply(&id()?, turn, body.get("participant").and_then(Value::as_str))
+        }
+        other => return Err(format!("unknown sessions operation {other:?}")),
+    };
+    r.map_err(|e| e.to_string())
+}
+
+/// Send a turn of session `id`, streaming its events through `on_event` as
+/// JSON: `{event: "started", participant, label}`, `{event: "delta",
+/// participant, text}`, `{event: "done", reply}`. Returns the saved turn.
+pub async fn session_send(
+    id: String,
+    message: Value,
+    on_event: tauri::ipc::Channel<String>,
+) -> Result<Value, String> {
+    use lexi_host::sessions::SessionEvent;
+    let emit = move |ev: SessionEvent| {
+        let v = match ev {
+            SessionEvent::Started { participant, label } => {
+                json!({ "event": "started", "participant": participant, "label": label })
+            }
+            SessionEvent::Delta { participant, text } => {
+                json!({ "event": "delta", "participant": participant, "text": text })
+            }
+            SessionEvent::Done { reply } => json!({ "event": "done", "reply": reply }),
+        };
+        let _ = on_event.send(v.to_string());
+    };
+    lexi_host::sessions::send_turn(&id, &message, emit)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// `POST /api/prompts/active` — make the named prompt active, then refresh the list.
 fn prompt_active(body: Value) -> Result<Value, String> {
     let name = require_name(&body)?;
@@ -1866,7 +1924,7 @@ pub(crate) mod tests {
         }
         // Icon buttons on key and prompt rows: `keyIconBtn(act, key, 'CMD', …)`,
         // `promptIconBtn(act, name, 'CMD', …)`.
-        for helper in ["keyIconBtn('", "promptIconBtn('"] {
+        for helper in ["keyIconBtn('", "promptIconBtn('", "sessionIconBtn('"] {
             for part in html.split(helper).skip(1) {
                 // The third argument: helper('act', name, 'CMD', …).
                 if let Some(arg) = part.split(", ").nth(2) {

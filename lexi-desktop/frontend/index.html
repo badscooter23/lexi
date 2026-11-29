@@ -313,6 +313,53 @@
       .pane-split-divider::after { width: 40px; height: 3px; }
     }
     #tab-prompts.active { display: flex; flex-direction: column; }
+    #tab-session.active { display: flex; flex-direction: column; }
+    .session-view { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+    .session-view[hidden] { display: none; }
+    .session-participants { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
+    .session-participants .pick-chip { cursor: default; }
+    .session-transcript { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 4px; }
+    .session-turn { margin: 0 0 18px; }
+    .session-user {
+      margin-left: auto;
+      max-width: 85%;
+      background: var(--input-bg);
+      border: 1px solid var(--border);
+      border-radius: 12px 12px 2px 12px;
+      padding: 8px 12px;
+      white-space: pre-wrap;
+      width: fit-content;
+    }
+    .session-user-meta { text-align: right; font-size: 0.78rem; color: var(--muted); margin: 0 4px 3px; }
+    .reply-tabs { display: flex; flex-wrap: wrap; gap: 2px; margin-top: 10px; border-bottom: 1px solid var(--border); }
+    .reply-tab {
+      font: inherit;
+      font-size: 0.86rem;
+      background: none;
+      border: 1px solid transparent;
+      border-bottom: none;
+      border-radius: 8px 8px 0 0;
+      padding: 5px 10px;
+      color: var(--muted);
+      cursor: pointer;
+      margin-bottom: -1px;
+    }
+    .reply-tab:hover { color: var(--text); }
+    .reply-tab.active { color: var(--text); background: var(--card); border-color: var(--border); border-bottom-color: var(--card); }
+    .reply-tab .st { margin-left: 5px; }
+    .reply-tab .st.error { color: var(--danger); }
+    .reply-tab .st.carried { color: var(--warning, #f59e0b); }
+    .reply-panel { border: 1px solid var(--border); border-top: none; border-radius: 0 0 10px 10px; padding: 10px 12px; }
+    .reply-panel .reply-error { color: var(--danger); white-space: pre-wrap; }
+    .reply-panel .reply-images img { max-width: 100%; border-radius: 8px; margin-top: 8px; }
+    .reply-foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 0.8rem; color: var(--muted); flex-wrap: wrap; }
+    .reply-foot .reply-actions { margin-left: auto; display: flex; gap: 6px; }
+    .reply-foot .btn { padding: 3px 10px; font-size: 0.8rem; }
+    .session-composer { border-top: 1px solid var(--border); padding-top: 8px; margin-top: 6px; }
+    .session-composer textarea { width: 100%; resize: vertical; min-height: 60px; margin: 0; }
+    .session-composer-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+    .session-composer-actions #sessionComposerNote { margin-right: auto; font-size: 0.82rem; }
+    .session-row-meta { color: var(--muted); font-size: 0.82rem; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .prompt-list-head {
       display: flex;
       align-items: center;
@@ -2381,7 +2428,8 @@
         </div>
       </header>
       <div class="tabs">
-        <div class="tab active" data-tab="chat">Chat</div>
+        <div class="tab active" data-tab="session">Chat</div>
+        <div class="tab" data-tab="chat">Text</div>
         <div class="tab" data-tab="images">Images</div>
         <div class="tab" data-tab="prompts">Prompts</div>
         <div class="tab" data-tab="providers">Providers</div>
@@ -2433,7 +2481,43 @@
         </section>
       </div>
     </div>
-    <div class="content active" id="tab-chat">
+    <div class="content active" id="tab-session">
+      <div class="pane-split" id="sessionSplit">
+        <section class="pane-split-pane panel" id="sessionListPane">
+          <div class="prompt-list-head">
+            <h2>Sessions</h2>
+            <div class="prompt-list-tools">
+              <input id="sessionFilter" type="search" placeholder="Filter" autocomplete="off" spellcheck="false" data-tip="Show only the sessions whose title has this">
+              <button type="button" class="btn btn-primary" id="sessionNewBtn" data-cmd="session-new" data-tip="Start a new session with the same participants" style="padding:6px 12px;font-size:0.88rem;">+ New</button>
+            </div>
+          </div>
+          <div class="prompt-rows" id="sessionList"><div class="muted prompt-empty">No sessions yet.</div></div>
+        </section>
+
+        <div class="pane-split-divider" id="sessionSplitDivider" data-tip="Drag to give the list or the conversation more room"></div>
+
+        <section class="pane-split-pane panel" id="sessionPane">
+          <div class="prompt-editor-empty muted" id="sessionEmpty">No session open. Click <strong>+ New</strong> to start one.</div>
+          <div class="session-view" id="sessionView" hidden>
+            <div class="prompt-pane-head">
+              <input id="sessionTitle" class="prompt-name-input" type="text" spellcheck="false" placeholder="Untitled session" aria-label="Session title" data-tip="The session's title: edit it to rename the session">
+              <button type="button" class="icon-btn" id="sessionSystemBtn" data-cmd="session-system" aria-label="System prompt" data-tip="The system prompt every participant gets"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/></svg></button>
+            </div>
+            <div class="session-participants" id="sessionParticipants"></div>
+            <div class="session-transcript" id="sessionTranscript"></div>
+            <div class="session-composer">
+              <textarea id="sessionInput" rows="3" placeholder="Message every participant… (⌘↩ sends)"></textarea>
+              <div class="session-composer-actions">
+                <span class="muted" id="sessionComposerNote"></span>
+                <button type="button" class="btn btn-ghost" id="sessionStopBtn" data-cmd="none" data-tip="Stop this turn (it isn't saved)" hidden>Stop</button>
+                <button type="button" class="btn btn-primary" id="sessionSendBtn" data-cmd="session-send" data-tip="Send to every participant (⌘↩)">Send</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+    <div class="content" id="tab-chat">
       <div class="chat-prompt-section" id="chatPromptSection">
         <label for="chatPrompt">Prompt</label>
         <textarea id="chatPrompt" placeholder="Enter prompt"></textarea>
@@ -5333,6 +5417,42 @@
     // or null when there's nothing to show yet.
     const CLI_COMMANDS = {
       // Prompts tab
+      'session-new': () => {
+        const ps = sessionParticipantsForNew();
+        return {
+          cli: [cliLine('session new', ...(ps.length ? ps.map((p) => `--with ${shq(participantSpec(p))}`) : ['--with PROVIDER']))],
+          py: [pyCall('sessions.new', [ps.length ? ps.map(participantSpec) : [{ ph: 'PROVIDER' }]])],
+        };
+      },
+      'session-send': () => {
+        const t = sessionInputEl.value.trim();
+        return {
+          cli: [cliLine('session send', currentSession ? `--session ${currentSession.id}` : '', shArg(PH(t, 'MESSAGE')))],
+          py: [pyCall('sessions.send', [PH(t, 'MESSAGE')], { id: currentSession ? currentSession.id : undefined })],
+        };
+      },
+      'session-system': () => ({
+        cli: [cliLine('session edit', currentSession ? currentSession.id : 'ID', '--system', shArg(PH((currentSession && currentSession.system) || '', 'TEXT')))],
+        py: [pyCall('sessions.update', [currentSession ? currentSession.id : { ph: 'ID' }], { system: (currentSession && currentSession.system) || { ph: 'TEXT' } })],
+      }),
+      'session-add': () => ({
+        cli: [cliLine('session edit', currentSession ? currentSession.id : 'ID', '--add PROVIDER[#KEY][:MODEL]')],
+        py: [pyCall('sessions.update', [currentSession ? currentSession.id : { ph: 'ID' }], { add: [{ ph: '"PROVIDER"' }] })],
+      }),
+      'session-remove-participant': (el) => ({
+        cli: [cliLine('session edit', currentSession ? currentSession.id : 'ID', '--remove', el.dataset.p)],
+        py: [pyCall('sessions.update', [currentSession ? currentSession.id : { ph: 'ID' }], { remove: [el.dataset.p] })],
+      }),
+      'session-settings': (el) => ({
+        cli: [cliLine('session edit', currentSession ? currentSession.id : 'ID', `--set ${el.dataset.p}:FIELD=VALUE`)],
+        py: [pyCall('sessions.update', [currentSession ? currentSession.id : { ph: 'ID' }], { settings: { [el.dataset.p]: { ph: '{"FIELD": VALUE}' } } })],
+      }),
+      'session-carry': (el) => ({
+        cli: [cliLine('session continue', currentSession ? `--session ${currentSession.id}` : '', `--turn ${el.dataset.turn}`, `--with ${el.dataset.p}`)],
+        py: [pyCall('sessions.carry', [Number(el.dataset.turn), el.dataset.p], { id: currentSession ? currentSession.id : undefined })],
+      }),
+      'session-show': (el) => ({ cli: [cliLine('session show', el.dataset.id)], py: [pyCall('sessions.get', [el.dataset.id])] }),
+      'session-delete': (el) => ({ cli: [cliLine('session rm', el.dataset.id)], py: [pyCall('sessions.remove', [el.dataset.id])] }),
       'prompt-new': () => promptSave({ ph: 'NAME' }, ''),
       'prompt-save': () => {
         const e = collectEditor();
@@ -6525,6 +6645,400 @@
       });
     })();
 
+    // --- Chat tab: sessions (docs/session-design.md) ----------------------
+    // Left: the sessions, newest first. Right: the open one — its title, its
+    // participants (chips; + adds one, × removes, ⚙ its settings), the
+    // conversation (each turn: your message, then the replies in tabs, the
+    // carried one shown), and the message box. A turn goes to every
+    // participant at once (`session_send`, streamed): each tab fills as its
+    // reply arrives.
+    const sessionListEl = document.getElementById('sessionList');
+    const sessionFilterEl = document.getElementById('sessionFilter');
+    const sessionViewEl = document.getElementById('sessionView');
+    const sessionEmptyEl = document.getElementById('sessionEmpty');
+    const sessionTitleEl = document.getElementById('sessionTitle');
+    const sessionParticipantsEl = document.getElementById('sessionParticipants');
+    const sessionTranscriptEl = document.getElementById('sessionTranscript');
+    const sessionInputEl = document.getElementById('sessionInput');
+    const sessionSendBtn = document.getElementById('sessionSendBtn');
+    const sessionStopBtn = document.getElementById('sessionStopBtn');
+    const sessionNoteEl = document.getElementById('sessionComposerNote');
+    let sessionList = [];
+    let currentSession = null;      // the open session, as saved
+    let sessionRunning = null;      // {requestId, turn} while a turn runs
+    const replyTabShown = {};       // `${sessionId}:${turn}` → participant shown
+
+    const participantSpec = (p) => `${p.provider}${p.key ? `#${p.key}` : ''}${p.model ? `:${p.model}` : ''}`;
+    // A new session's participants: the open session's, else Text's picks.
+    function sessionParticipantsForNew() {
+      if (currentSession) return currentSession.participants.map((p) => ({ provider: p.provider, key: p.key, model: p.model, settings: p.settings }));
+      return (typeof activePicks === 'function' ? activePicks('chat') : []).map((p) => ({ provider: p.provider, key: p.key ?? null, model: p.model ?? null }));
+    }
+    const sessionIconBtn = (act, id, cmd, ico, tip) => `<button type="button" class="icon-btn session-act${act === 'delete' ? ' danger' : ''}" data-act="${act}" data-id="${esc(id)}" data-cmd="${cmd}" aria-label="${esc(tip)}" data-tip="${esc(tip)}">${icon(ico)}</button>`;
+    const when = (iso) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '');
+
+    async function loadSessions(announce = false) {
+      try {
+        sessionList = (await api('/api/sessions', { method: 'GET' })).sessions || [];
+        if (announce) setStatus(`Loaded ${sessionList.length} session${sessionList.length === 1 ? '' : 's'}.`);
+      } catch (err) {
+        setStatus(err.message, 'error');
+      }
+      renderSessionList();
+      if (!currentSession && sessionList.length) openSession(sessionList[0].id);
+      if (!sessionList.length && !currentSession) showSession(null);
+    }
+
+    function renderSessionList() {
+      const f = sessionFilterEl.value.trim().toLowerCase();
+      const shown = f ? sessionList.filter((x) => (x.title || '').toLowerCase().includes(f)) : sessionList;
+      if (!sessionList.length) {
+        sessionListEl.innerHTML = '<div class="muted prompt-empty">No sessions yet. Click <strong>+ New</strong> to start one.</div>';
+        return;
+      }
+      if (!shown.length) {
+        sessionListEl.innerHTML = `<div class="muted prompt-empty">No session has “${esc(sessionFilterEl.value.trim())}”.</div>`;
+        return;
+      }
+      sessionListEl.innerHTML = shown.map((x) => `<div class="prompt-row${currentSession && currentSession.id === x.id ? ' selected' : ''}" data-id="${esc(x.id)}">
+          <div class="prompt-row-main">
+            <div class="prompt-row-head"><span class="prompt-name">${esc(x.title || 'Untitled session')}</span></div>
+            <div class="session-row-meta">${esc(when(x.updated))} · ${x.turns} turn${x.turns === 1 ? '' : 's'} · ${esc((x.participants || []).join(', '))}</div>
+          </div>
+          <div class="prompt-row-actions">
+            ${sessionIconBtn('delete', x.id, 'session-delete', 'trash', 'Delete the session')}
+          </div>
+        </div>`).join('');
+    }
+
+    function showSession(s) {
+      currentSession = s;
+      sessionViewEl.hidden = !s;
+      sessionEmptyEl.hidden = !!s;
+      if (!s) return;
+      sessionTitleEl.value = s.title || '';
+      renderParticipants();
+      renderTranscript();
+      renderSessionList();
+      updateSessionComposer();
+    }
+
+    async function openSession(id) {
+      if (sessionRunning) { setStatus('Wait for the turn to finish (or Stop it) first.', 'warn'); return; }
+      try {
+        showSession(await api('/api/sessions/get', { method: 'POST', body: JSON.stringify({ id }) }));
+        sessionTranscriptEl.scrollTop = sessionTranscriptEl.scrollHeight;
+      } catch (err) {
+        setStatus(err.message, 'error');
+      }
+    }
+
+    async function sessionUpdate(patch, done) {
+      try {
+        const s = await api('/api/sessions/update', { method: 'POST', body: JSON.stringify({ id: currentSession.id, patch }) });
+        showSession(s);
+        loadSessionListQuietly();
+        if (done) setStatus(done, 'success');
+        return s;
+      } catch (err) {
+        setStatus(err.message, 'error');
+        return null;
+      }
+    }
+    async function loadSessionListQuietly() {
+      try { sessionList = (await api('/api/sessions', { method: 'GET' })).sessions || []; } catch { /* keep */ }
+      renderSessionList();
+    }
+
+    function renderParticipants() {
+      const ps = currentSession.participants || [];
+      sessionParticipantsEl.innerHTML = ps.map((p) => {
+        const n = Object.keys(p.settings || {}).length;
+        return `<span class="pick-chip on" data-tip="${esc(p.id)}: ${esc(participantSpec(p))}${n ? ` · settings: ${esc(Object.entries(p.settings).map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`).join(', '))}` : ''}">
+          <span class="pick-toggle" style="cursor:default;">${esc(p.label)}</span>
+          <button type="button" class="pick-remove" data-act="settings" data-p="${esc(p.id)}" data-cmd="session-settings" aria-label="Settings" data-tip="This participant's settings, in its API's own field names${n ? ` (${n} set)` : ''}">⚙${n ? n : ''}</button>
+          <button type="button" class="pick-remove" data-act="remove" data-p="${esc(p.id)}" data-cmd="session-remove-participant" aria-label="Remove" data-tip="Remove ${esc(p.label)} from the session (its replies stay)">×</button>
+        </span>`;
+      }).join('') + '<button type="button" class="icon-btn pick-add" id="sessionAddParticipant" data-cmd="session-add" aria-label="Add a participant" data-tip="Add a participant: a provider, and optionally a key and a model">+</button>';
+    }
+
+    function sessionStats(st) {
+      if (!st) return '';
+      const sec = (ms) => `${(ms / 1000).toFixed(1)} s`;
+      const parts = [];
+      if (st.first_token_ms !== undefined) parts.push(`${sec(st.first_token_ms)} to first token`);
+      if (st.total_ms !== undefined) parts.push(sec(st.total_ms));
+      if (st.output_tokens !== undefined) parts.push(`${st.output_tokens} tokens`);
+      if (st.tokens_per_sec !== undefined) parts.push(`${st.tokens_per_sec} tok/s`);
+      return parts.join(' · ');
+    }
+
+    // The reply a turn carries: the chosen one, else (shown) the first that finished.
+    const carriedOf = (t) => (t.carried && t.carried.participant) || null;
+
+    function replyPanelHtml(t, r) {
+      let body;
+      if (!r.status || r.status === 'running') {
+        body = r.text ? '' : '<div class="muted">Waiting for the reply…</div>';
+      } else if (r.status !== 'done') {
+        body = `<div class="reply-error">${esc(r.error || r.status)}</div>`;
+      } else {
+        body = '';
+      }
+      // Files the reply made (images are shown here in a later step).
+      const imgs = (r.artifacts || []).map((a) => `<div class="muted" style="font-size:0.85rem;">Saved ${esc(a.type || 'file')}: ${esc(a.path)}</div>`).join('');
+      const carried = carriedOf(t) === r.participant;
+      const actions = r.status === 'done' && t.n
+        ? `<span class="reply-actions">
+             ${carried ? '<span class="st carried">★ carried into the conversation</span>' : `<button type="button" class="btn btn-ghost" data-act="carry" data-turn="${t.n}" data-p="${esc(r.participant)}" data-cmd="session-carry" data-tip="Every participant sees this reply as the answer to this turn from now on">Continue with this</button>`}
+             <button type="button" class="btn btn-ghost" data-act="copy" data-turn="${t.n}" data-p="${esc(r.participant)}" data-cmd="none" data-tip="Copy the reply">Copy</button>
+           </span>`
+        : '';
+      return `<div class="reply-body" data-p="${esc(r.participant)}">${body}</div>${imgs ? `<div class="reply-images">${imgs}</div>` : ''}
+        <div class="reply-foot"><span>${esc(r.model || '')}</span><span>${esc(sessionStats(r.stats))}</span>${actions}</div>`;
+    }
+
+    function turnHtml(t) {
+      const key = `${currentSession.id}:${t.n || 'running'}`;
+      const replies = t.replies || [];
+      const shownP = replyTabShown[key] || carriedOf(t) || (replies.find((r) => r.status === 'done') || replies[0] || {}).participant;
+      const msg = typeof t.message.content === 'string' ? t.message.content
+        : (t.message.content || []).filter((x) => x.type === 'text').map((x) => x.text).join('\n');
+      const tabs = replies.map((r) => {
+        const st = !r.status || r.status === 'running' ? '<span class="st">…</span>'
+          : r.status !== 'done' ? '<span class="st error">!</span>'
+          : carriedOf(t) === r.participant ? '<span class="st carried">★</span>' : '';
+        return `<button type="button" class="reply-tab${r.participant === shownP ? ' active' : ''}" data-act="tab" data-key="${esc(key)}" data-p="${esc(r.participant)}" data-cmd="none" data-tip="${esc(r.label)}${r.model ? ` (${esc(r.model)})` : ''}">${esc(r.label)}${st}</button>`;
+      }).join('');
+      const shown = replies.find((r) => r.participant === shownP);
+      return `<div class="session-turn" data-n="${t.n || ''}">
+          <div class="session-user-meta">You${t.n ? ` · turn ${t.n}` : ''}${t.at ? ` · ${esc(when(t.at))}` : ''}</div>
+          <div class="session-user">${esc(msg)}</div>
+          <div class="reply-tabs">${tabs}</div>
+          <div class="reply-panel">${shown ? replyPanelHtml(t, shown) : ''}</div>
+        </div>`;
+    }
+
+    // Markdown into each shown reply body (after the HTML is in place).
+    function fillReplyBodies(root, turns) {
+      root.querySelectorAll('.session-turn').forEach((el) => {
+        const t = turns.find((x) => String(x.n || '') === el.dataset.n);
+        const body = el.querySelector('.reply-body');
+        if (!t || !body) return;
+        const r = (t.replies || []).find((x) => x.participant === body.dataset.p);
+        if (r && r.text) { body.innerHTML = ''; body.appendChild(renderMarkdown(r.text)); }
+      });
+    }
+
+    function sessionTurnsShown() {
+      const turns = [...(currentSession.turns || [])];
+      if (sessionRunning) turns.push(sessionRunning.turn);
+      return turns;
+    }
+
+    function renderTranscript() {
+      const turns = sessionTurnsShown();
+      if (!turns.length) {
+        sessionTranscriptEl.innerHTML = '<div class="muted prompt-empty">Write a message below: it goes to every participant, and their replies come back side by side, in tabs.</div>';
+        return;
+      }
+      sessionTranscriptEl.innerHTML = turns.map(turnHtml).join('');
+      fillReplyBodies(sessionTranscriptEl, turns);
+    }
+
+    function updateSessionComposer() {
+      const running = !!sessionRunning;
+      sessionSendBtn.disabled = running || !(currentSession && currentSession.participants.length);
+      sessionStopBtn.hidden = !running;
+      sessionInputEl.disabled = running;
+      const sys = currentSession && currentSession.system;
+      sessionNoteEl.textContent = running ? 'Waiting for the replies…'
+        : sys ? `System prompt: ${sys.length > 60 ? `${sys.slice(0, 60)}…` : sys}` : '';
+    }
+
+    async function newSession() {
+      if (sessionRunning) { setStatus('Wait for the turn to finish (or Stop it) first.', 'warn'); return; }
+      let participants = sessionParticipantsForNew();
+      if (!participants.length) {
+        const pick = await choosePick('chat', [], 'Start a session with…');
+        if (!pick) return;
+        participants = [{ provider: pick.provider, key: pick.key, model: pick.model }];
+      }
+      try {
+        const s = await api('/api/sessions/new', { method: 'POST', body: JSON.stringify({ participants, system: currentSession ? currentSession.system : null }) });
+        await loadSessionListQuietly();
+        showSession(s);
+        sessionInputEl.focus();
+        setStatus(`Started a session with ${s.participants.map((p) => p.label).join(', ')}.`, 'success');
+      } catch (err) {
+        setStatus(err.message, 'error');
+      }
+    }
+
+    async function sendSessionTurn() {
+      const text = sessionInputEl.value.trim();
+      if (!currentSession || !text || sessionRunning) return;
+      const requestId = `session-${Date.now()}`;
+      const turn = {
+        n: 0,
+        message: { role: 'user', content: text },
+        replies: currentSession.participants.map((p) => ({ participant: p.id, label: p.label, status: 'running', text: '' })),
+        carried: null,
+      };
+      sessionRunning = { requestId, turn };
+      updateSessionComposer();
+      renderTranscript();
+      sessionTranscriptEl.scrollTop = sessionTranscriptEl.scrollHeight;
+      setStatus(`Sent to ${turn.replies.length} participant${turn.replies.length === 1 ? '' : 's'}…`, 'busy');
+      const channel = new window.__TAURI__.core.Channel();
+      let pending = null;
+      const redraw = () => {
+        if (pending) return;
+        pending = requestAnimationFrame(() => {
+          pending = null;
+          const atEnd = sessionTranscriptEl.scrollHeight - sessionTranscriptEl.scrollTop - sessionTranscriptEl.clientHeight < 40;
+          renderTranscript();
+          if (atEnd) sessionTranscriptEl.scrollTop = sessionTranscriptEl.scrollHeight;
+        });
+      };
+      channel.onmessage = (raw) => {
+        let ev;
+        try { ev = JSON.parse(raw); } catch { return; }
+        const r = turn.replies.find((x) => x.participant === (ev.participant || (ev.reply && ev.reply.participant)));
+        if (!r) return;
+        if (ev.event === 'delta') r.text += ev.text;
+        else if (ev.event === 'done') Object.assign(r, ev.reply);
+        redraw();
+      };
+      try {
+        await window.__TAURI__.core.invoke('session_send', { id: currentSession.id, message: { role: 'user', content: text }, onEvent: channel, requestId });
+        sessionInputEl.value = '';
+        const ok = turn.replies.filter((x) => x.status === 'done').length;
+        setStatus(`${ok} of ${turn.replies.length} replied.`, ok ? 'success' : 'error');
+      } catch (e) {
+        const msg = (e && e.message) || String(e);
+        setStatus(msg === 'stopped' ? 'Stopped the turn (it wasn\'t saved).' : msg, msg === 'stopped' ? 'muted' : 'error');
+      }
+      sessionRunning = null;
+      updateSessionComposer();
+      try {
+        showSession(await api('/api/sessions/get', { method: 'POST', body: JSON.stringify({ id: currentSession.id }) }));
+      } catch { renderTranscript(); }
+      sessionTranscriptEl.scrollTop = sessionTranscriptEl.scrollHeight;
+      loadSessionListQuietly();
+      sessionInputEl.focus();
+    }
+
+    async function editParticipantSettings(pid) {
+      const p = currentSession.participants.find((x) => x.id === pid);
+      if (!p) return;
+      const lines = Object.entries(p.settings || {}).map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`).join('\n');
+      const r = await openDialog({
+        title: `Settings for ${p.label}`,
+        okLabel: 'Save',
+        body: `<p class="hint" style="margin-top:0;">One per line, <code>field=value</code>, in its API's own field names (the API definition lists them; <code>lexi api show API</code>). Values are read as JSON when they can be. Only these are sent, beside what the API requires.</p>
+          <textarea id="psSettings" rows="6" spellcheck="false" style="width:100%;font-family:var(--mono, monospace);">${esc(lines)}</textarea>`,
+        onOk: (dlg) => {
+          const out = {};
+          for (const line of dlg.querySelector('#psSettings').value.split('\n')) {
+            const t = line.trim();
+            if (!t) continue;
+            const i = t.indexOf('=');
+            if (i <= 0) throw new Error(`"${t}" isn't field=value.`);
+            const k = t.slice(0, i).trim();
+            const raw = t.slice(i + 1).trim();
+            let v = raw;
+            try { v = JSON.parse(raw); } catch { /* text */ }
+            out[k] = v;
+          }
+          return out;
+        },
+      });
+      if (!r || r === true) return;
+      const patch = { ...Object.fromEntries(Object.keys(p.settings || {}).map((k) => [k, null])), ...r };
+      sessionUpdate({ settings: { [pid]: patch } }, `Saved ${p.label}'s settings.`);
+    }
+
+    async function editSessionSystem() {
+      const cur = currentSession.system || '';
+      const r = await openDialog({
+        title: 'System prompt',
+        okLabel: 'Save',
+        body: `<p class="hint" style="margin-top:0;">Every participant gets it, each in its API's own way. Changes apply from the next turn.</p>
+          <textarea id="ssSystem" rows="5" style="width:100%;">${esc(cur)}</textarea>`,
+        onOk: (dlg) => dlg.querySelector('#ssSystem').value.trim(),
+      });
+      if (r === null || r === true) return;
+      sessionUpdate({ system: r || null }, r ? 'Saved the system prompt.' : 'Removed the system prompt.');
+    }
+
+    sessionListEl.addEventListener('click', async (e) => {
+      const row = e.target.closest('.prompt-row');
+      if (!row) return;
+      const btn = e.target.closest('.session-act');
+      if (btn && btn.dataset.act === 'delete') {
+        const x = sessionList.find((y) => y.id === row.dataset.id);
+        if (!(await confirmDialog('Delete the session?', `Delete "${(x && x.title) || 'Untitled session'}" and its replies? This can't be undone.`, 'Delete'))) return;
+        try {
+          await api('/api/sessions/remove', { method: 'POST', body: JSON.stringify({ id: row.dataset.id }) });
+          if (currentSession && currentSession.id === row.dataset.id) showSession(null);
+          await loadSessionListQuietly();
+          if (!currentSession && sessionList.length) openSession(sessionList[0].id);
+          setStatus('Deleted the session.', 'success');
+        } catch (err) { setStatus(err.message, 'error'); }
+        return;
+      }
+      openSession(row.dataset.id);
+    });
+    sessionParticipantsEl.addEventListener('click', async (e) => {
+      const btn = e.target.closest('button');
+      if (!btn || !currentSession) return;
+      if (btn.id === 'sessionAddParticipant') {
+        const pick = await choosePick('chat', currentSession.participants.map((p) => p.label), 'Add a participant');
+        if (pick) sessionUpdate({ add: [{ provider: pick.provider, key: pick.key, model: pick.model }] }, `Added ${pickLabel(pick)}.`);
+      } else if (btn.dataset.act === 'remove') {
+        if (currentSession.participants.length <= 1) { setStatus('A session needs at least one participant.', 'error'); return; }
+        const p = currentSession.participants.find((x) => x.id === btn.dataset.p);
+        sessionUpdate({ remove: [btn.dataset.p] }, `Removed ${p ? p.label : btn.dataset.p}.`);
+      } else if (btn.dataset.act === 'settings') {
+        editParticipantSettings(btn.dataset.p);
+      }
+    });
+    sessionTranscriptEl.addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn || !currentSession) return;
+      if (btn.dataset.act === 'tab') {
+        replyTabShown[btn.dataset.key] = btn.dataset.p;
+        renderTranscript();
+      } else if (btn.dataset.act === 'carry') {
+        try {
+          const s = await api('/api/sessions/carry', { method: 'POST', body: JSON.stringify({ id: currentSession.id, turn: Number(btn.dataset.turn), participant: btn.dataset.p }) });
+          showSession(s);
+          setStatus(`Turn ${btn.dataset.turn} now carries this reply into the conversation for everyone.`, 'success');
+        } catch (err) { setStatus(err.message, 'error'); }
+      } else if (btn.dataset.act === 'copy') {
+        const t = (currentSession.turns || []).find((x) => String(x.n) === btn.dataset.turn);
+        const r = t && t.replies.find((x) => x.participant === btn.dataset.p);
+        if (r) { await navigator.clipboard.writeText(r.text || ''); setStatus('Copied the reply.', 'success'); }
+      }
+    });
+    sessionTitleEl.addEventListener('change', () => {
+      if (currentSession && sessionTitleEl.value.trim() !== (currentSession.title || '')) sessionUpdate({ title: sessionTitleEl.value.trim() }, 'Renamed the session.');
+    });
+    sessionTitleEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') sessionTitleEl.blur(); });
+    sessionInputEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendSessionTurn(); }
+    });
+    sessionSendBtn.addEventListener('click', sendSessionTurn);
+    sessionStopBtn.addEventListener('click', () => {
+      if (sessionRunning) window.__TAURI__.core.invoke('cancel_request', { requestId: sessionRunning.requestId }).catch(() => {});
+    });
+    document.getElementById('sessionNewBtn').addEventListener('click', newSession);
+    document.getElementById('sessionSystemBtn').addEventListener('click', () => currentSession && editSessionSystem());
+    sessionFilterEl.addEventListener('input', renderSessionList);
+    makeSplit(document.getElementById('sessionSplit'), document.getElementById('sessionListPane'),
+      document.getElementById('sessionPane'), document.getElementById('sessionSplitDivider'), 'lexi.session.split', 0.28);
+
     // --- Images Tab ---
     // The same pipeline as `lexi generate` (`respond --output image`), sent to
     // each ticked provider: that provider's image API and model, the API's
@@ -7462,6 +7976,7 @@
     // --- Init ---
     loadThemes();
     runStartup();
+    loadSessions();
     renderProviderSelector();
     fetchProvidersList();
     fetchConfig();
@@ -7744,6 +8259,9 @@
           loadPrompts();
           refreshChatModels();
         }
+        if (target === 'session') {
+          loadSessions();
+        }
         if (target === 'images') {
           refreshImagesTab();
         }
@@ -7772,7 +8290,8 @@
     // a tab to hide or move it, drag it to reorder, and use + (the last item)
     // to show a hidden one. The APIs tab is hidden until you show it.
     const TAB_TIPS = {
-      chat: 'Send a prompt to one or more providers, and compare their answers side by side',
+      session: 'Chat with several models at once: each message goes to all of them, and the conversation is kept',
+      chat: 'One prompt, text answers from one or more providers side by side',
       images: 'Make images with one or more providers, each with its own model and settings',
       prompts: 'Write and save the prompts you reuse, and choose the active one ($$)',
       providers: 'Your providers and their API keys: add a key, choose the default, check that it works',
@@ -7986,7 +8505,9 @@
     applyTabLayout();
     api('/api/config', { method: 'GET' }).then((cfg) => {
       if (Array.isArray(cfg.hidden_tabs)) hiddenTabs = new Set(cfg.hidden_tabs);
-      applyTabLayout(Array.isArray(cfg.tab_order) ? cfg.tab_order : null);
+      const order = Array.isArray(cfg.tab_order) ? [...cfg.tab_order] : null;
+      if (order && !order.includes('session')) order.splice(Math.max(0, order.indexOf('chat')), 0, 'session');
+      applyTabLayout(order);
     }).catch(() => {});
 
     // --- Provider picks (Chat and Images) ---
@@ -8176,9 +8697,11 @@
     }
 
     // + : choose a provider, and optionally a key and a model.
-    async function openPickDialog(kind, onChange) {
+    // Choose a provider, and optionally a key and a model (resolves the pick,
+    // or null if cancelled). `taken`: labels already there.
+    async function choosePick(kind, taken, title) {
       const choices = pickProviders(kind);
-      if (!choices.length) return;
+      if (!choices.length) { setStatus('No provider is ready: add a key on the Providers tab first.', 'error'); return null; }
       const body = document.createElement('div');
       body.innerHTML = `
         <label for="pickProvider" style="margin-top:0;">Provider</label>
@@ -8215,17 +8738,21 @@
         }
       };
       provEl.addEventListener('change', fill);
-      const added = await openDialog({
-        title: `Add a provider to ${PICK_TABS[kind]}`,
+      return openDialog({
+        title,
         okLabel: 'Add',
         body,
         onOpen: () => fill(),
         onOk: () => {
           const pick = { provider: provEl.value, key: keyEl.value === '' ? null : keyEl.value, model: modelEl.value || null, on: true };
-          if (PICKS[kind].some((p) => pickLabel(p) === pickLabel(pick))) throw new Error(`${pickLabel(pick)} is already there.`);
+          if (taken.includes(pickLabel(pick))) throw new Error(`${pickLabel(pick)} is already there.`);
           return pick;
         },
       });
+    }
+
+    async function openPickDialog(kind, onChange) {
+      const added = await choosePick(kind, PICKS[kind].map(pickLabel), `Add a provider to ${PICK_TABS[kind]}`);
       if (!added) return;
       PICKS[kind].push(added);
       added.problem = pickProblem(kind, added);
