@@ -61,7 +61,9 @@ not enforced). The wheel's engine functions (`lexi.compose_request_body`, …) w
 | Send a turn to every participant (each with the shared thread) | `send_turn`, `session_thread` | `session send` | `lexi.sessions.send` | — |
 | List / show chat sessions | `list_sessions`, `get_session`, `latest_session_id` | `session list`, `session show` | `lexi.sessions.list`, `lexi.sessions.get` | — |
 | Change a session (title, system prompt, participants, settings) | `update_session` | `session edit` | `lexi.sessions.update` | — |
-| Choose the reply a turn carries into the conversation | `choose_reply` | `session continue` | `lexi.sessions.carry` | — |
+| Choose the reply a turn carries into the conversation | `choose_reply`, `carried_reply` | `session continue` | `lexi.sessions.carry` | Chat |
+| Judge a turn's replies (blind ranking, reasons, scores) | `judge_turn` | `session judge` | `lexi.sessions.judge` | Chat |
+| Synthesize one answer from a turn's replies | `synthesize_turn` | `session synthesize` | `lexi.sessions.synthesize` | Chat |
 | Delete chat sessions | `remove_session` | `session rm` | `lexi.sessions.remove` | — |
 | List prompts | `load_prompts`, `prompt_summaries` | `prompts list` | `lexi.prompts.list`, `lexi.prompts.get` | Prompts |
 | Save / remove / activate prompts | `save_prompt`, `delete_prompt`, `set_active_prompt`, `update_prompt` | `prompts set`, `prompts rm`, `prompts activate` | `lexi.prompts.save`, `lexi.prompts.remove`, `lexi.prompts.activate` | Prompts |

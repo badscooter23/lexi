@@ -1061,30 +1061,64 @@ fn session_op(path: &str, body: Value) -> Result<Value, String> {
     r.map_err(|e| e.to_string())
 }
 
-/// Send a turn of session `id`, streaming its events through `on_event` as
-/// JSON: `{event: "started", participant, label}`, `{event: "delta",
-/// participant, text}`, `{event: "done", reply}`. Returns the saved turn.
+/// A session event as the JSON the Chat tab reads: `{event: "started",
+/// participant, label}`, `{event: "delta", participant, text}`, `{event:
+/// "done", reply}`, `{event: "judged", turn, judgement}`, `{event:
+/// "synthesized", turn, synthesis}`. The judge and the synthesizer are
+/// participants `judge` and `synthesis`.
+fn session_event_json(ev: lexi_host::sessions::SessionEvent) -> Value {
+    use lexi_host::sessions::SessionEvent;
+    match ev {
+        SessionEvent::Started { participant, label } => {
+            json!({ "event": "started", "participant": participant, "label": label })
+        }
+        SessionEvent::Delta { participant, text } => {
+            json!({ "event": "delta", "participant": participant, "text": text })
+        }
+        SessionEvent::Done { reply } => json!({ "event": "done", "reply": reply }),
+        SessionEvent::Judged { turn, judgement } => {
+            json!({ "event": "judged", "turn": turn, "judgement": judgement })
+        }
+        SessionEvent::Synthesized { turn, synthesis } => {
+            json!({ "event": "synthesized", "turn": turn, "synthesis": synthesis })
+        }
+    }
+}
+
+/// Send a turn of session `id`, streaming its events through `on_event`
+/// ([`session_event_json`]; judging and synthesis follow when the session
+/// does them automatically). Returns the saved turn.
 pub async fn session_send(
     id: String,
     message: Value,
     on_event: tauri::ipc::Channel<String>,
 ) -> Result<Value, String> {
-    use lexi_host::sessions::SessionEvent;
-    let emit = move |ev: SessionEvent| {
-        let v = match ev {
-            SessionEvent::Started { participant, label } => {
-                json!({ "event": "started", "participant": participant, "label": label })
-            }
-            SessionEvent::Delta { participant, text } => {
-                json!({ "event": "delta", "participant": participant, "text": text })
-            }
-            SessionEvent::Done { reply } => json!({ "event": "done", "reply": reply }),
-        };
-        let _ = on_event.send(v.to_string());
+    let emit = move |ev| {
+        let _ = on_event.send(session_event_json(ev).to_string());
     };
     lexi_host::sessions::send_turn(&id, &message, emit)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Judge (`kind: "judge"`) or synthesize (`"synthesize"`) turn `turn` of
+/// session `id` (default: the last), streaming its events. Returns the
+/// judgement or the synthesis.
+pub async fn session_review(
+    id: String,
+    kind: String,
+    turn: Option<usize>,
+    on_event: tauri::ipc::Channel<String>,
+) -> Result<Value, String> {
+    let emit = move |ev| {
+        let _ = on_event.send(session_event_json(ev).to_string());
+    };
+    let r = match kind.as_str() {
+        "judge" => lexi_host::sessions::judge_turn(&id, turn, emit).await,
+        "synthesize" => lexi_host::sessions::synthesize_turn(&id, turn, emit).await,
+        other => return Err(format!("unknown review {other:?}")),
+    };
+    r.map_err(|e| e.to_string())
 }
 
 /// `POST /api/prompts/active` — make the named prompt active, then refresh the list.

@@ -1,6 +1,6 @@
 # Chat Sessions, Judging and Synthesis — Design
 
-**Status:** accepted · 2026-11-28 · decisions settled (§13) · steps 1 (the thread format), 2 (sessions in the runtime, CLI and Python) and 3 (the desktop Chat tab) implemented
+**Status:** accepted · 2026-11-28 · decisions settled (§13) · steps 1 (the thread format), 2 (sessions in the runtime, CLI and Python) 3 (the desktop Chat tab) and 4 (judging and synthesis) implemented
 **Scope:** multi-turn, multi-model chat sessions: the session record, what
 each model sees, judging and synthesizing replies, per-reply stats and a
 scoreboard — in the runtime (`lexi-host`), the CLI, the Python library and
@@ -152,8 +152,12 @@ says which ones those are.
   reply as input. Auto-judge is off by default.
 
 The judge's instructions are a shipped template
-(`lexi-core/sessions/judge.md`) that you can override in your Lexi home, so
-the criteria can change without code.
+(`lexi-core/sessions/judge.md`) that you can override with
+`session-templates/judge.md` in your Lexi home (and the synthesizer's with
+`session-templates/synthesize.md`), so the criteria can change without code.
+The verdict is read from the first `{` to the last `}` of the judge's reply,
+so a code fence or a sentence around it doesn't matter; a reply without one
+is saved as a failed judgement with its text.
 
 ## 5. Synthesis
 

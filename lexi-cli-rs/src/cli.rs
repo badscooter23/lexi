@@ -284,6 +284,40 @@ pub enum SessionCmd {
         /// P:path=value, P a participant id (p1) or provider (repeatable).
         #[arg(long = "set", value_name = "P:PATH=VALUE")]
         set: Vec<String>,
+        /// The model that judges replies: PROVIDER[#KEY][:MODEL].
+        #[arg(long, value_name = "PROVIDER[#KEY][:MODEL]")]
+        judge: Option<String>,
+        /// The model that writes one answer from the replies (default: the judge).
+        #[arg(long, value_name = "PROVIDER[#KEY][:MODEL]")]
+        synthesizer: Option<String>,
+        /// Judge every turn once its replies are in.
+        #[arg(long)]
+        auto_judge: bool,
+        /// Synthesize every turn once its replies are in (after judging).
+        #[arg(long)]
+        auto_synthesize: bool,
+        /// Keep every reply (all), or only the carried one once a turn is
+        /// judged or synthesized (carried); dropped replies keep their stats.
+        #[arg(long, value_name = "all|carried")]
+        keep: Option<String>,
+    },
+    /// Have the judge rank a turn's replies (default: the last turn).
+    Judge {
+        /// The session (default: the latest).
+        #[arg(long, short)]
+        session: Option<String>,
+        /// The turn (1, 2, …).
+        #[arg(long)]
+        turn: Option<usize>,
+    },
+    /// Have the synthesizer write one answer from a turn's replies.
+    Synthesize {
+        /// The session (default: the latest).
+        #[arg(long, short)]
+        session: Option<String>,
+        /// The turn (1, 2, …).
+        #[arg(long)]
+        turn: Option<usize>,
     },
     /// Send a message to every participant; each reply prints as it finishes.
     Send {
@@ -328,6 +362,21 @@ pub enum SessionCmd {
         /// Remove a participant's setting: P:path (repeatable).
         #[arg(long = "unset", value_name = "P:PATH")]
         unset: Vec<String>,
+        /// The judge: PROVIDER[#KEY][:MODEL], or `none`.
+        #[arg(long, value_name = "PROVIDER[#KEY][:MODEL]|none")]
+        judge: Option<String>,
+        /// The synthesizer: PROVIDER[#KEY][:MODEL], or `none` (the judge).
+        #[arg(long, value_name = "PROVIDER[#KEY][:MODEL]|none")]
+        synthesizer: Option<String>,
+        /// Judge every turn: on or off.
+        #[arg(long, value_name = "on|off")]
+        auto_judge: Option<String>,
+        /// Synthesize every turn: on or off.
+        #[arg(long, value_name = "on|off")]
+        auto_synthesize: Option<String>,
+        /// Keep all replies, or only the carried one: all or carried.
+        #[arg(long, value_name = "all|carried")]
+        keep: Option<String>,
     },
     /// Choose the reply a turn carries into the conversation (what every
     /// participant sees next); without --with, clear the choice.
@@ -338,7 +387,8 @@ pub enum SessionCmd {
         /// The turn (1, 2, …).
         #[arg(long)]
         turn: usize,
-        /// The participant whose reply to carry: its id (p1) or label.
+        /// The participant whose reply to carry: its id (p1) or label, or
+        /// `synthesis`.
         #[arg(long = "with", value_name = "P")]
         with: Option<String>,
     },

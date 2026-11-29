@@ -332,6 +332,39 @@ fn _session_send<'py>(
     to_py(py, &turn)
 }
 
+/// Judge (`kind="judge"`) or synthesize (`"synthesize"`) turn `turn` of
+/// session `id` (default: the latest, its last turn); returns the judgement
+/// or the synthesis.
+#[pyfunction]
+#[pyo3(signature = (id, kind, turn=None))]
+fn _session_review<'py>(
+    py: Python<'py>,
+    id: Option<String>,
+    kind: &str,
+    turn: Option<usize>,
+) -> PyResult<Bound<'py, PyAny>> {
+    ensure_home()?;
+    let id = match id {
+        Some(id) => id,
+        None => lexi_host::sessions::latest_session_id()
+            .map_err(lexi_err)?
+            .ok_or_else(|| lexi_err("no sessions yet: start one with lexi.sessions.new()"))?,
+    };
+    let synthesize = match kind {
+        "judge" => false,
+        "synthesize" => true,
+        other => return Err(PyValueError::new_err(format!("unknown review {other:?}"))),
+    };
+    let out = block_on(py, async move {
+        if synthesize {
+            lexi_host::sessions::synthesize_turn(&id, turn, |_| {}).await
+        } else {
+            lexi_host::sessions::judge_turn(&id, turn, |_| {}).await
+        }
+    })?;
+    to_py(py, &out)
+}
+
 #[pyfunction]
 fn _submit<'py>(
     py: Python<'py>,
@@ -1057,6 +1090,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_prepare, m)?)?;
     m.add_function(wrap_pyfunction!(_respond, m)?)?;
     m.add_function(wrap_pyfunction!(_session_send, m)?)?;
+    m.add_function(wrap_pyfunction!(_session_review, m)?)?;
     m.add_function(wrap_pyfunction!(_submit, m)?)?;
     m.add_function(wrap_pyfunction!(_stream, m)?)?;
     m.add_function(wrap_pyfunction!(_job_status, m)?)?;
