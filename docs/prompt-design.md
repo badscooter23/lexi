@@ -106,7 +106,7 @@ Every field except `messages` is optional:
 | `system` | System instructions. An option (§5) rather than a message, because each API carries it differently. |
 | `messages` | The turns: `{role, content}`. `content` is a string (one text part) or a list of parts (§4). |
 | `options` | Common options (§5.1). |
-| `by_api` | API-specific body fields, keyed by API name: `{api: {path: value}}`, the same paths as `--set` (§5.3). |
+| `by_api` | API-specific body fields, keyed by API name: `{api: {path: value}}`, the same paths as `--set` (§5.4). |
 | `variables` | `{{name}}` placeholders in text parts, each with an optional `default` and `description` (§7). |
 | `tools` | Tool presets, as `--tool` (applied where the API has them; elsewhere a note). |
 
@@ -269,23 +269,40 @@ lists them. The tightest limit wins.
 ### 5.1 Common options
 
 Common options are a **closed vocabulary**, like the tags: one name per
-meaning, shipped as data in `lexi-core/options.yaml` (embedded). Each entry
-has a type, a description, the kinds of model it applies to, and its CLI flag:
+meaning, shipped as data in `lexi-core/options.yaml` (embedded). Each entry is
+the option's **generic spec**: what the value *is*, independent of any API.
+
+| Field | Meaning |
+|---|---|
+| `type` | `integer`, `number`, `string`, `boolean`, a list, or a structure (`{width: integer, height: integer}`) |
+| `minimum` / `maximum` / `enum` | the bounds that hold for the idea itself (a token cap is at least 1; a temperature isn't negative). Each API narrows them (§5.3) |
+| `default` | usually absent, meaning "send nothing, so the provider's own default applies". Set only where Lexi wants the same default everywhere |
+| `unit` | `tokens`, `seconds`, `pixels`…, for display |
+| `over_maximum` | what happens when a value that came from a default or a saved prompt is above a pick's maximum: `refuse` (the default) or `lower` (lower it to the maximum, with a note). An explicit value is always refused |
+| `for` | the kinds of model it applies to (`chat`, `image-generation`, …) |
+| `flag`, `alias` | the CLI flag, and other names it is read as (version-1 prompts, `--set`) |
+| `control` | a hint for the desktop: `number`, `slider` (with `step`), `select`, `text` |
+| `description` | shown in help, `options list` and hover help |
 
 ```yaml
 max_output_tokens:
   type: integer
   minimum: 1
+  unit: tokens
+  over_maximum: lower              # today's behaviour for token caps
   for: [chat]
   flag: --max-tokens
-  alias: [-m, max_tokens]          # also read as this name (version-1 prompts, --set)
+  alias: [-m, max_tokens]
+  control: number
   description: "The most tokens the reply may use."
 temperature:
   type: number
+  minimum: 0
   for: [chat]
   flag: --temperature
   alias: [-t]
-  description: "Sampling temperature. The range is the API's (Anthropic 0–1, OpenAI 0–2)."
+  control: { slider: { step: 0.1 } }
+  description: "Sampling temperature. The upper end is the API's (Anthropic 1, OpenAI 2)."
 reasoning:
   type: string
   enum: [none, low, medium, high]
@@ -311,7 +328,7 @@ size:
 - `voice`, `format` and `duration` for audio and video.
 
 A name is added when a second API carries the same meaning. Until then the
-option stays API-specific (§5.3).
+option stays API-specific (§5.4).
 
 **Names are neutral and explicit**, not one vendor's. `max_output_tokens`
 rather than `max_tokens`, because the latter is easy to confuse with the
@@ -338,8 +355,9 @@ instructions:      { type: string,  x-option: system }
 max_tokens:   { type: integer, x-option: max_output_tokens }
 ```
 
-Composing a request fills each property marked `x-option` from the common
-option of that name. It doesn't matter what the property is called, or how
+Composing a request **folds** each common option into the property marked
+with its name: the value is checked against the pick's spec (§5.3), mapped if
+the mark says how (below), and written at that property's path. It doesn't matter what the property is called, or how
 deep it is (`reasoning.effort` is a nested property with
 `x-option: reasoning`). So one prompt option, `max_output_tokens: 2000`,
 becomes:
@@ -431,7 +449,7 @@ Values are checked against the target property's schema (minimum, maximum,
 enum). A value out of range refuses **that pick only**, naming the API's
 range: "anthropic: temperature 1.5 is above messages' maximum (1); set it per
 API with by_api.messages.temperature". One option that differs per API goes
-in `by_api` (§5.3), which wins over the common one.
+in `by_api` (§5.4), which wins over the common one.
 
 **An option the chosen API doesn't carry** (no property marked for it) is left
 out with a note: "seed: messages has no seed; not sent". It isn't an error,
@@ -440,7 +458,66 @@ a setting. A name that isn't in the vocabulary *is* an error when you save
 the prompt (a typo would otherwise be silently ignored); `by_api` is the
 place for anything else.
 
-### 5.3 API-specific options: `by_api`
+### 5.3 What an option is for one pick
+
+The generic spec says what an option is. Its default and range **for a given
+provider, key and model** come from folding every layer that knows something,
+in this order:
+
+| Layer | What it adds | Example |
+|---|---|---|
+| the vocabulary (`options.yaml`) | type, generic bounds, generic default | `max_output_tokens`: integer ≥ 1 |
+| the API definition | the field it's sent as (`x-option`), and that property's own `minimum` / `maximum` / `default` / `enum` (already in the definitions) | messages: field `max_tokens`, default 4096 |
+| the provider template | anything it overrides in the definition | NVIDIA: field `max_tokens` |
+| the model's `request` override, or a tag rule | its own default, a moved or dropped mark (§5.2) | an OpenAI reasoning model drops `temperature` |
+| the catalog's `limits` | the model's real maximum | `max_output_tokens` limit for that model |
+
+The rules:
+- **Bounds:** the tightest of all the layers wins.
+- **Default:** the most specific layer that has one wins (model, then
+  provider, then API, then vocabulary). None at all means the option isn't
+  sent.
+- **Enum:** an API's enum is read back through `values` into the vocabulary's
+  words. So responses' `minimal` shows as `none`, and a vocabulary value the
+  API can't take is left out of the pick's choices.
+
+Each value keeps where it came from, so a listing can say why. The engine
+function is `lexi_core::option_specs(effective, vocabulary, limits)`. The host
+entry point is `options::for_pick(provider, model)`, which resolves the model
+as `respond` does. It returns, per option (the numbers are only an illustration):
+
+```json
+{ "name": "max_output_tokens", "sent_as": "max_tokens", "type": "integer",
+  "minimum": 1, "maximum": 64000, "default": 4096,
+  "from": { "maximum": "catalog", "default": "api:messages" } }
+```
+
+The same call answers three questions:
+- **sending:** check a value, lower or refuse it, fold it;
+- **the CLI:** `options show PROVIDER[#KEY] [--model M]`, a table of name,
+  sent as, default, range and source;
+- **the desktop:** each control is drawn from it, with its range and
+  default. With several picks, a common option shows one control. A pick
+  whose range or default differs, or that doesn't carry the option, says so
+  on its chip.
+
+**A worked example.** `max_output_tokens: 8000` and `temperature: 1.5`, sent
+to three picks:
+
+| Pick | `max_output_tokens` | `temperature` |
+|---|---|---|
+| anthropic (messages) | sent as `max_tokens: 8000`; default would have been 4096 | range 0–1 (messages): refused for this pick, naming the range |
+| openai (responses) | sent as `max_output_tokens: 8000` | range 0–2: sent as `temperature: 1.5` |
+| nvidia (chat-completions) | sent as `max_tokens: 8000`; if the catalog's limit is 4096, lowered to 4096 with a note (`over_maximum: lower`, since it came from the prompt) | sent, if the model's range allows it |
+
+With `--max-tokens 8000` on the command line instead, the NVIDIA pick is
+refused rather than lowered, because an explicit value is never changed.
+
+The current special case for token caps (`OUTPUT_TOKEN_KEYS` and the
+lower-or-refuse code in `prepare_chat`) becomes this general rule, driven by
+`over_maximum`.
+
+### 5.4 API-specific options: `by_api`
 
 `by_api: {<api>: {<path>: value}}` holds body fields, by the same dotted paths
 as `--set`, applied only when a pick uses that API: `top_k` for messages,
@@ -449,15 +526,16 @@ new or richer API's settings are used from day one, before (or instead of) a
 common name. A `by_api` key that names no known API is an error when you
 save.
 
-### 5.4 Precedence
+### 5.5 Precedence
 
 Lowest to highest:
 
-1. the schema's `default`;
-2. the model's default (its `request` override);
-3. the prompt's `options`;
-4. the prompt's `by_api` for this API;
-5. what the command gives: common-option flags, the API's own `x-cli` flags,
+1. the pick's default for the option (§5.3: model, then provider, then API,
+   then vocabulary), or the schema's `default` for a field that isn't a
+   common option;
+2. the prompt's `options`;
+3. the prompt's `by_api` for this API;
+4. what the command gives: common-option flags, the API's own `x-cli` flags,
    `--params`, tool presets, `--set` and `--unset`. Their order among
    themselves is unchanged.
 
@@ -469,7 +547,7 @@ default is lowered to the limit, and an explicit one is refused, as today. A
 saved prompt's `max_output_tokens` counts as the prompt's, so it is lowered,
 not refused.
 
-### 5.5 Flags
+### 5.6 Flags
 
 The CLI gets each common option's `flag` on `respond`, `prompts set` and
 `chat`, for every API:
@@ -519,12 +597,14 @@ it is implemented.
 - `respond … [--attach PATH|URL]…` attaches for one send. `--image` stays,
   as the same flag. `--var name=value` fills variables.
 - `options list [--api API]` shows the vocabulary, and which field of each API
-  carries each option (§5.2). `api show API` lists its `x-option` marks.
+  carries each option (§5.2). `options show PROVIDER[#KEY] [--model M]` shows
+  each option's spec for that pick: sent as, default, range, and where each
+  came from (§5.3). `api show API` lists its `x-option` marks.
 
 **Python:**
 - `lexi.prompts.save(name, text=None, attach=[...], options={...}, by_api={...}, output=None)`;
 - `lexi.respond(provider, text, attach=[...], options={...}, vars={...})`;
-- `lexi.options.list(api=None)`.
+- `lexi.options.list(api=None)` and `lexi.options.show(provider, model=None)`.
 
 The results use the CLI's `--json` shapes, built in `lexi-host`.
 
@@ -585,6 +665,8 @@ All three follow the surface rule (`docs/surface-matrix.md`): each new
   - `option/`: each common option to each shipped API's body, including
     `values` maps, `format`, sub-fields, `as: system_message`, `x-option:
     null` overrides, and a value out of range;
+  - `option-spec/`: the folded spec (bounds, default and their sources)
+    for each shipped API, with provider, model and catalog layers;
   - `message/`: v0.2 parts, shorthand expansion and the media-type
     mapping;
   - `request/*-document-*`, `*-audio-*`: lowering by source.
@@ -607,10 +689,11 @@ All three follow the surface rule (`docs/surface-matrix.md`): each new
 Each step is its own PR, and useful on its own:
 
 1. **Options:**
-   - `options.yaml` and `x-option` (engine and spec);
+   - `options.yaml`, `x-option` and the per-pick spec (`option_specs`;
+     engine and spec);
    - the marks on the 6 shipped definitions;
    - `by_api`, the precedence and the common flags;
-   - `options list`;
+   - `options list` and `options show`;
    - the version-2 reader, and the old-defaults migration.
 
    This fixes problems 2–4 with no new media.
