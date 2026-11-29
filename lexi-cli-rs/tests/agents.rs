@@ -21,11 +21,16 @@ fn python() -> &'static str {
     }
 }
 
-fn fake_agent() -> String {
+fn fixture(name: &str) -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/fake_claude.py")
+        .join("tests/fixtures")
+        .join(name)
         .to_string_lossy()
         .replace('\\', "/")
+}
+
+fn fake_agent() -> String {
+    fixture("fake_claude.py")
 }
 
 /// An Anthropic-style stream that writes `text`.
@@ -75,6 +80,11 @@ async fn setup() -> Env {
         python(),
         fake_agent()
     ));
+    cfg.push_str(&format!(
+        "  codex:\n    template: codex\n    command: ['{}', '{}']\n",
+        python(),
+        fixture("fake_codex.py")
+    ));
     std::fs::write(home.path().join("providers/providers-config.yaml"), cfg).unwrap();
     let ws = tempfile::tempdir().unwrap();
     std::fs::write(ws.path().join("README.md"), "# A project\n").unwrap();
@@ -91,8 +101,10 @@ async fn lexi_run(env: &Env, args: &[&str]) -> std::process::Output {
     let mut cmd = lexi(env.home.path());
     cmd.args(args)
         .env("FAKE_AGENT_LOG", &env.log)
-        // Lexi's own key must not reach the agent (it'd bill it, §6).
-        .env("ANTHROPIC_API_KEY", "sk-ant-lexi");
+        // Lexi's own keys must not reach the agents (they'd bill them, §6).
+        .env("ANTHROPIC_API_KEY", "sk-ant-lexi")
+        .env("OPENAI_API_KEY", "sk-lexi")
+        .env("CODEX_API_KEY", "sk-codex-lexi");
     run(cmd).await
 }
 
@@ -338,4 +350,91 @@ async fn naming_a_shipped_agent_adds_its_provider() {
         .find(|x| x["name"] == "claude-code")
         .unwrap();
     assert_eq!(cc["providers"], json!(["claude-code"]));
+}
+
+#[tokio::test]
+async fn codex_answers_beside_claude_code_and_resumes_its_thread() {
+    let env = setup().await;
+    let ws = env.ws.path().to_string_lossy().to_string();
+    let s = ok(
+        &env,
+        &[
+            "session",
+            "new",
+            "--with",
+            "codex",
+            "--with",
+            "claude-code",
+            "--workspace",
+            &ws,
+        ],
+    )
+    .await;
+    assert_eq!(s["participants"][0]["kind"], "agent", "{s}");
+    let t = ok(&env, &["session", "send", "First question"]).await;
+    let c = reply(&t["turn"], "p1");
+    assert_eq!(c["status"], "done", "{c}");
+    // Whole messages: the last is the answer.
+    assert_eq!(c["text"], "Codex: First question");
+    assert_eq!(c["steps"], json!(["Ran bash -lc ls"]));
+    assert_eq!(c["agent"]["session_id"], "thr-1");
+    assert_eq!(c["stats"]["output_tokens"], 40);
+    assert!(c["stats"]["first_token_ms"].is_u64(), "{c}");
+    assert_eq!(reply(&t["turn"], "p2")["status"], "done");
+
+    let codex_calls = || -> Vec<Value> {
+        calls(&env)
+            .into_iter()
+            .filter(|c| c["agent"] == "codex")
+            .collect()
+    };
+    let first = &codex_calls()[0];
+    let argv: Vec<&str> = first["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        argv,
+        [
+            "--sandbox",
+            "read-only",
+            "--json",
+            "--skip-git-repo-check",
+            "-"
+        ],
+        "{argv:?}"
+    );
+    assert_eq!(first["stdin"], "First question");
+    assert_eq!(first["keys"], json!([]), "Lexi's keys reached Codex");
+
+    // The next turn resumes its thread: --sandbox before `resume`, the rest after.
+    ok(&env, &["session", "send", "Second"]).await;
+    let second = &codex_calls()[1];
+    let argv: Vec<&str> = second["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        argv,
+        [
+            "--sandbox",
+            "read-only",
+            "resume",
+            "thr-1",
+            "--json",
+            "--skip-git-repo-check",
+            "-"
+        ],
+        "{argv:?}"
+    );
+
+    // A failed turn says why.
+    let t = any(&env, &["session", "send", "FAIL please"]).await;
+    let c = reply(&t["turn"], "p1");
+    assert_eq!(c["status"], "error");
+    assert_eq!(c["error"], "You've hit your usage limit.");
 }

@@ -1,0 +1,64 @@
+# OpenAI's Codex, run headless as a session participant (docs/agent-design.md
+# §3.3): `codex exec` with JSON Lines out, the message on standard input, in
+# the session's workspace. Checked against `codex exec --help` and `codex
+# exec resume --help` (codex-cli 0.147.0) and Codex's non-interactive docs:
+# --sandbox goes before `resume`; --json, --model and --skip-git-repo-check
+# are options of both `exec` and `exec resume`, so they come after it.
+name: codex
+description: "OpenAI Codex, headless (codex exec): a coding agent"
+transport: process
+command: [codex, exec]
+args:
+  # read: a read-only sandbox (Codex's default); write (worktrees, a later
+  # step): edits within the workspace.
+  - { flag: --sandbox, from: access, map: { read: read-only, write: workspace-write } }
+  - { before: [resume], from: agent_session }
+  - { flag: --json }
+  - { flag: --skip-git-repo-check }
+  - { flag: --model, from: model }
+  - { flag: -c, from: settings.effort, format: "model_reasoning_effort={}" }
+# `-`: the message is on standard input.
+prompt: { as: stdin, arg: "-" }
+# Codex's own sign-in (`codex login`), not a key of Lexi's: CODEX_API_KEY
+# would be used ahead of it.
+env:
+  remove: [CODEX_API_KEY, OPENAI_API_KEY]
+events:
+  session_id:
+    match: { type: thread.started }
+    path: thread_id
+  # Codex sends whole messages (no deltas); the last is the answer.
+  text:
+    match: { type: item.completed, item.type: agent_message }
+    path: item.text
+  # Item fields as in Codex's SDK types (command_execution: command;
+  # file_change: changes [{path, kind}]; mcp_tool_call: server, tool;
+  # web_search: query).
+  steps:
+    - match: { type: item.started, item.type: command_execution }
+      label: "Ran {item.command}"
+    - match: { type: item.completed, item.type: file_change }
+      items_path: item.changes
+      label: "Changed {path}"
+    - match: { type: item.started, item.type: mcp_tool_call }
+      label: "{item.server} {item.tool}"
+    - match: { type: item.started, item.type: web_search }
+      label: "Searched the web {item.query}"
+  errors:
+    - match: { type: turn.failed }
+      path: error.message
+    - match: { type: error }
+      path: message
+  final:
+    match: { type: turn.completed }
+    metadata:
+      input_tokens: usage.input_tokens
+      cached_input_tokens: usage.cached_input_tokens
+      output_tokens: usage.output_tokens
+      reasoning_tokens: usage.reasoning_output_tokens
+capabilities:
+  kind: agent
+  input: [text]
+  output: [text]
+settings:
+  effort: { type: string, enum: [minimal, low, medium, high, xhigh], description: "Reasoning effort (model_reasoning_effort)" }

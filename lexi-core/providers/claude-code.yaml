@@ -18,6 +18,7 @@ detect:
 
 setup:
   title: Claude Code
+  signin: claude auth login
   steps:
     - "Install Claude Code: curl -fsSL https://claude.ai/install.sh | bash (or see https://code.claude.com/docs/en/setup)."
     - "Sign in: run `claude auth login` in a terminal, with your Claude subscription or Console account."
