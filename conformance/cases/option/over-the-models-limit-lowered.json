@@ -1,0 +1,27 @@
+{
+  "name": "over-the-models-limit-lowered",
+  "description": "A token cap from a saved prompt above the model's limit is lowered to it, with a note.",
+  "api": "messages",
+  "fold": {
+    "limits": {
+      "max_output_tokens": 1000
+    },
+    "options": {
+      "max_output_tokens": 2000
+    },
+    "lower": true
+  },
+  "expect": {
+    "paths": [
+      [
+        "max_tokens",
+        1000
+      ]
+    ],
+    "prepend": [],
+    "ignored": [],
+    "notes": [
+      "max_output_tokens 2000 is more than this model allows; lowered to 1000"
+    ]
+  }
+}

@@ -259,7 +259,8 @@ async fn requests_are_checked_against_the_model_before_sending() {
     .await;
     assert_eq!(o.status.code(), Some(1));
     assert!(
-        stderr(&o).contains("max_tokens 5000 is more than claude-a allows (1000)"),
+        stderr(&o)
+            .contains("claude-a): max_output_tokens 5000 is more than this model allows (1000)"),
         "{}",
         stderr(&o)
     );

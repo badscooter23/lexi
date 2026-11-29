@@ -1,0 +1,13 @@
+{
+  "name": "not-a-common-option",
+  "description": "A name the vocabulary doesn't have is an error (an API's own field goes in by_api).",
+  "api": "responses",
+  "fold": {
+    "limits": {},
+    "options": {
+      "max_tokens": 5
+    },
+    "lower": false
+  },
+  "expect_error": "\"max_tokens\" isn't a common option"
+}

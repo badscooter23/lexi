@@ -5,7 +5,9 @@ use serde_json::{json, Value};
 use crate::cli::PromptsCmd;
 use crate::output::{pretty, scalar, table, Io};
 
-use lexi_host::admin::{prompt_defaults, prompt_value as prompt_json};
+use lexi_host::admin::{
+    check_prompt, prompt_defaults, prompt_value as prompt_json, set_prompt_text,
+};
 use lexi_host::config::ACTIVE_PROMPT;
 
 pub(crate) fn run(io: &mut Io<'_>, cmd: PromptsCmd) -> u8 {
@@ -23,43 +25,36 @@ pub(crate) fn run(io: &mut Io<'_>, cmd: PromptsCmd) -> u8 {
     }
 }
 
-/// Apply prompt text and options to `base` (the Python CLI's
-/// `parse_prompt_options`): bare words and `--prompt` values form the text;
-/// `-m/--max_tokens`, `-t/--temperature`, `-r/--role`, `--set path=value`,
-/// `--unset path` edit fields.
+/// Apply prompt text and options to `base` (a prompt in the current
+/// format): bare words and `--prompt` values form the text; the common
+/// options' flags (`-m/--max-tokens`, `-t/--temperature`, `--reasoning`,
+/// `--system`, …) set `options`; `-r/--role` the first message's role;
+/// `--set path=value` / `--unset path` edit the prompt file by path.
 fn apply_prompt_options(
     tokens: &[String],
     mut base: Value,
     require_prompt: bool,
 ) -> Result<Value, String> {
     let mut text: Vec<&str> = Vec::new();
+    let mut options = base
+        .get("options")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    // A repeated option given here replaces the saved list.
+    let mut fresh: Vec<String> = Vec::new();
     let mut i = 0;
     let value = |i: usize, what: &str| -> Result<&String, String> {
         tokens
             .get(i + 1)
             .ok_or_else(|| format!("{what} requires a value"))
     };
+    let mut edits: Vec<(String, Option<Value>)> = Vec::new();
     while i < tokens.len() {
         let tok = tokens[i].as_str();
         match tok {
-            "--max_tokens" | "--max-tokens" | "-m" => {
-                let v = value(i, "max_tokens")?;
-                let n: i64 = v
-                    .parse()
-                    .map_err(|_| "max_tokens must be an integer".to_string())?;
-                base["max_tokens"] = Value::from(n);
-                i += 2;
-            }
-            "--temperature" | "-t" => {
-                let v = value(i, "temperature")?;
-                let t: f64 = v
-                    .parse()
-                    .map_err(|_| "temperature must be numeric".to_string())?;
-                base["temperature"] = Value::from(t);
-                i += 2;
-            }
             "--role" | "-r" => {
-                base["role"] = Value::from(value(i, "role")?.as_str());
+                base["messages"][0]["role"] = Value::from(value(i, "role")?.as_str());
                 i += 2;
             }
             "--prompt" => {
@@ -68,11 +63,24 @@ fn apply_prompt_options(
             }
             "--set" => {
                 let (path, v) = crate::coerce::parse_set_arg(value(i, "--set")?)?;
-                lexi_core::path::set_path(&mut base, &path, v);
+                edits.push((path, Some(v)));
                 i += 2;
             }
             "--unset" => {
-                lexi_core::path::unset_path(&mut base, value(i, "--unset")?);
+                edits.push((value(i, "--unset")?.clone(), None));
+                i += 2;
+            }
+            _ if tok.starts_with('-') && tok != "-" => {
+                let Some((name, spec)) = super::options::option_for_flag(tok) else {
+                    return Err(format!(
+                        "unknown option {tok:?} (the common options are in `lexi options list`)"
+                    ));
+                };
+                if !fresh.contains(&name) {
+                    options.remove(&name);
+                    fresh.push(name.clone());
+                }
+                super::options::set_option(&mut options, &name, &spec, value(i, tok)?)?;
                 i += 2;
             }
             _ => {
@@ -81,10 +89,24 @@ fn apply_prompt_options(
             }
         }
     }
+    if options.is_empty() {
+        if let Some(o) = base.as_object_mut() {
+            o.remove("options");
+        }
+    } else {
+        base["options"] = Value::Object(options);
+    }
     let text = text.join(" ").trim().replace("\\n", "\n");
     if !text.is_empty() {
-        base["prompt"] = Value::from(text);
+        set_prompt_text(&mut base, &text);
     }
+    for (path, v) in edits {
+        match v {
+            Some(v) => lexi_core::path::set_path(&mut base, &path, v),
+            None => lexi_core::path::unset_path(&mut base, &path),
+        }
+    }
+    let base = lexi_host::config::normalize_prompt(&base);
     if require_prompt && scalar(base.get("prompt")).is_empty() {
         return Err("prompt text is required".into());
     }
@@ -98,22 +120,23 @@ fn set(io: &mut Io<'_>, args: &[String]) -> u8 {
         Some(first) if !first.starts_with('-') && args.len() >= 2 => (first.as_str(), &args[1..]),
         _ => (ACTIVE_PROMPT, args),
     };
-    let existing = match lexi_host::config::load_prompts() {
-        Ok(p) => p.into_iter().find(|(n, _)| n == name).map(|(_, b)| b),
+    let base = match lexi_host::config::load_prompts() {
+        Ok(p) => p
+            .into_iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, b)| b)
+            .unwrap_or_else(prompt_defaults),
         Err(e) => return io.fail(e),
     };
-    let mut base = prompt_defaults();
-    if let Some(Value::Object(fields)) = existing {
-        for (k, v) in fields {
-            base[k.as_str()] = v;
-        }
-    }
     let body = match apply_prompt_options(rest, base, false) {
         Ok(b) => b,
         Err(e) => return io.fail(e),
     };
     if scalar(body.get("prompt")).is_empty() {
         return io.fail("prompts set requires prompt text (use --prompt or supply text)");
+    }
+    if let Err(e) = check_prompt(&body) {
+        return io.fail(e);
     }
     match lexi_host::config::save_prompt(name, &body) {
         Ok(()) => io.result(format!("Saved prompt '{name}'."), prompt_json(name, &body)),
@@ -153,15 +176,40 @@ fn adhoc(io: &mut Io<'_>, args: &[String]) -> u8 {
     }
 }
 
+/// A prompt's options as `name=value …` (`by_api` fields as `api:path=value`).
+fn options_text(body: &Value) -> String {
+    let mut parts: Vec<String> = body
+        .get("options")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .map(|(k, v)| format!("{k}={}", scalar(Some(v))))
+        .collect();
+    for (api, fields) in body
+        .get("by_api")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        for (path, v) in fields.as_object().into_iter().flatten() {
+            parts.push(format!("{api}:{path}={}", scalar(Some(v))));
+        }
+    }
+    parts.join(" ")
+}
+
 fn line(name: &str, body: &Value, detailed: bool) -> String {
     let marker = if name == ACTIVE_PROMPT { "* " } else { "" };
     let mut s = format!("{marker}{name}: {}", scalar(body.get("prompt")));
     if detailed {
+        let opts = options_text(body);
         s.push_str(&format!(
-            "\n    max_tokens={} temperature={} role={}",
-            scalar(body.get("max_tokens")),
-            scalar(body.get("temperature")),
-            scalar(body.get("role")),
+            "\n    {}",
+            if opts.is_empty() {
+                "(no options: each provider's defaults)".to_string()
+            } else {
+                opts
+            }
         ));
     }
     s
@@ -170,19 +218,11 @@ fn line(name: &str, body: &Value, detailed: bool) -> String {
 fn table_rows(prompts: &[(String, Value)]) -> Vec<Vec<String>> {
     prompts
         .iter()
-        .map(|(name, body)| {
-            vec![
-                name.clone(),
-                scalar(body.get("prompt")),
-                scalar(body.get("max_tokens")),
-                scalar(body.get("temperature")),
-                scalar(body.get("role")),
-            ]
-        })
+        .map(|(name, body)| vec![name.clone(), scalar(body.get("prompt")), options_text(body)])
         .collect()
 }
 
-const HEADERS: &[&str] = &["Name", "Prompt", "max_tokens", "temperature", "role"];
+const HEADERS: &[&str] = &["Name", "Prompt", "Options"];
 
 fn list(io: &mut Io<'_>, name: Option<String>, raw: bool, detailed: bool, as_table: bool) -> u8 {
     let mut prompts = match lexi_host::config::load_prompts() {

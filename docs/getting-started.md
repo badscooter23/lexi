@@ -185,17 +185,26 @@ This creates a prompt named `myq` and sets it as the **active prompt** (`$$`).
 ```bash
 prompts list                    # List all saved prompts
 prompts list myq                # Show details for a specific prompt
-prompts list --detailed         # Include max_tokens / temperature / role
+prompts list --detailed         # Include each prompt's options
 prompts activate myq            # Make a saved prompt the active one
 ```
 
 ### Prompt Options
 
-Prompts can include parameters that override provider defaults:
+A prompt can save **common options**: the same names for every provider, each sent as the field that provider's API calls it (Anthropic's `max_tokens`, OpenAI's `max_output_tokens`), and ignored by an API that has none. With no options, each provider's own defaults apply.
 
 ```bash
-prompts set creative --prompt "Write a haiku about recursion" --temperature 1.2 --max_tokens 100 --role user
+prompts set creative --prompt "Write a haiku about recursion" --max-tokens 100 --temperature 1.2 --reasoning low
+prompts set review "Review this code" --system "You are a careful reviewer."
+
+options list               # the common options, and the field each API sends each as
+options show anthropic     # what each is for a provider's model: field, default, range
+options show --api messages   # …or for an API definition alone, before a provider or model adjusts it
 ```
+
+The common options are `--max-tokens` (`max_output_tokens`), `--temperature`, `--top-p`, `--stop`, `--seed`, `--reasoning` (`none`, `low`, `medium`, `high`) and `--system`. An API's own setting goes under `by_api`, used only when that API serves the request: `prompts set review --set by_api.responses.store=false` (OpenAI: don't keep the response on its servers) or `--set by_api.messages.metadata.user_id=team-a` (Anthropic: tag the requests). A value outside an API's range is refused for that provider (a saved prompt's token cap above a model's limit is lowered to it instead).
+
+Prompts saved by earlier versions of Lexi keep only their text: their `max_tokens`, `temperature` and `role` were nearly always the old defaults, and are ignored.
 
 ## Sending Prompts to Providers
 
@@ -214,8 +223,9 @@ respond openai --prompt myq
 # Override the model
 respond anthropic --model claude-sonnet-4-5-20250929
 
-# Override temperature and max tokens
+# Common options: the same flags for every provider (they win over the prompt's)
 respond openai --temperature 0.2 --max-tokens 2000
+respond anthropic --reasoning high --system "Answer in one paragraph."
 
 # Stream the response as it arrives
 respond anthropic --stream
@@ -224,7 +234,7 @@ respond anthropic --stream
 respond anthropic --raw
 ```
 
-Flags like `--temperature` and `--max-tokens` come from the API definition serving the request — `api show <api>` lists them (the `cli=` entries). `respond` also takes `--set path=value` / `--unset path` for arbitrary body fields, `--params FILE`, `--tool <preset>`, `--image URL|PATH`, `--cite`, and `--verbose`. Long-running requests can run with `--background`; add `--detach` to return a job id immediately and check it later with `jobs status <provider> <id>` or `jobs wait <provider> <id>`. See the [CLI Reference](cli-reference.md#respond) for the full list.
+The common options' flags work with every API (`options list`); other flags come from the API definition serving the request — `api show <api>` lists them (the `cli=` entries). `respond` also takes `--set path=value` / `--unset path` for arbitrary body fields, `--params FILE`, `--tool <preset>`, `--image URL|PATH`, `--cite`, and `--verbose`. Long-running requests can run with `--background`; add `--detach` to return a job id immediately and check it later with `jobs status <provider> <id>` or `jobs wait <provider> <id>`. See the [CLI Reference](cli-reference.md#respond) for the full list.
 
 Beyond text:
 

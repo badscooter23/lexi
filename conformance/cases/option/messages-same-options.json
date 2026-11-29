@@ -1,0 +1,36 @@
+{
+  "name": "messages-same-options",
+  "description": "The common options go to messages' own fields: max_tokens, output_config.effort (none is low), system; temperature isn't carried, so it's ignored.",
+  "api": "messages",
+  "fold": {
+    "limits": {},
+    "options": {
+      "max_output_tokens": 2000,
+      "temperature": 0.5,
+      "reasoning": "none",
+      "system": "Be brief."
+    },
+    "lower": false
+  },
+  "expect": {
+    "paths": [
+      [
+        "max_tokens",
+        2000
+      ],
+      [
+        "output_config.effort",
+        "low"
+      ],
+      [
+        "system",
+        "Be brief."
+      ]
+    ],
+    "prepend": [],
+    "ignored": [
+      "temperature"
+    ],
+    "notes": []
+  }
+}

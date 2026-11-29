@@ -50,17 +50,19 @@ pub(crate) fn endpoint_url(effective_cfg: &Value) -> String {
     format!("{base}{path}")
 }
 
-/// Compose a request body from a prompt payload (`{prompt, role, max_tokens,
-/// temperature, …}`) via the engine: the payload's text (plus any images)
-/// becomes a canonical message lowered through the API's `content_mapping`;
-/// the payload's other fields stay available as bindings. Precedence (low →
-/// high): schema default → payload → `overrides` → tool presets → `set_paths`
-/// → `unset_paths`.
+/// Compose a request body from a prompt (`{prompt, role?}`, or a saved
+/// prompt, of which only its text and first message's role are read here)
+/// via the engine: the text (plus any images) becomes a canonical message
+/// lowered through the API's `content_mapping`. `layer` is what the prompt's
+/// options and `by_api` fields add ([`prepare_chat`] folds them). Precedence
+/// (low → high): schema default → `layer` → `overrides` → tool presets →
+/// `set_paths` → `unset_paths`.
 #[allow(clippy::too_many_arguments)]
 pub fn compose_chat_body(
     effective_cfg: &Value,
     payload: &Value,
     images: &[ResolvedImage],
+    layer: &lexi_core::PromptLayer,
     overrides: &Value,
     tool_presets: &[String],
     set_paths: &[(String, Value)],
@@ -70,6 +72,7 @@ pub fn compose_chat_body(
     let text = payload.get("prompt").and_then(Value::as_str).unwrap_or("");
     let role = payload
         .get("role")
+        .or_else(|| payload.pointer("/messages/0/role"))
         .and_then(Value::as_str)
         .unwrap_or("user");
     let mut content = vec![json!({ "type": "text", "text": text })];
@@ -80,13 +83,16 @@ pub fn compose_chat_body(
     let msg = lexi_core::message_from_dict(&message);
     let lowered = lexi_core::lower_message(&msg, effective_cfg.get("content_mapping"));
 
-    let mut bindings = payload.as_object().cloned().unwrap_or_default();
+    let mut bindings = Map::new();
+    bindings.insert("prompt".into(), Value::from(text));
+    bindings.insert("role".into(), Value::from(role));
     if let Value::Object(l) = lowered {
         bindings.extend(l);
     }
-    lexi_core::compose_request_body(
+    lexi_core::compose_request_body_layered(
         effective_cfg,
         &Value::Object(bindings),
+        layer,
         overrides,
         tool_presets,
         set_paths,
@@ -108,6 +114,7 @@ pub(crate) fn compose_body(
         effective_cfg,
         &json!({ "prompt": prompt, "role": role }),
         images,
+        &lexi_core::PromptLayer::default(),
         overrides,
         &[],
         &[],
@@ -640,8 +647,12 @@ pub async fn respond_background_text(
 /// Everything a full chat can carry beyond the provider name.
 #[derive(Debug, Clone, Default)]
 pub struct ChatRequest {
-    /// The prompt payload: `{prompt, role?, max_tokens?, temperature?, …}`.
+    /// The prompt: `{prompt, role?}`, or a saved prompt (`config::resolve_prompt`:
+    /// its text, first message's role, `options` and `by_api`).
     pub prompt: Value,
+    /// Common options given for this request (the CLI's `--max-tokens`,
+    /// `--reasoning`, …): over the prompt's own, and never lowered.
+    pub options: Map<String, Value>,
     /// Model override (an alias or configured id).
     pub model: Option<String>,
     pub images: Vec<ResolvedImage>,
@@ -678,8 +689,10 @@ pub struct PreparedChat {
     /// The prompt text (names saved artifacts).
     pub prompt_text: String,
     /// Things worth telling the user that don't stop the request (e.g. the
-    /// model is deprecated).
+    /// model is deprecated, or a prompt's option was lowered to the model's limit).
     pub warnings: Vec<String>,
+    /// Common options this API doesn't carry, so they weren't sent.
+    pub ignored_options: Vec<String>,
     api_key: String,
 }
 
@@ -848,39 +861,94 @@ pub fn prepare_chat(
             overrides.insert("background".into(), Value::Bool(true));
         }
     }
+    // The prompt's options (lowered to the model's limit when over it) and
+    // its `by_api` fields for this API, then the request's own options
+    // (refused when over it), which win.
+    let vocab = crate::options::vocabulary();
+    let limits = Value::Object(resolved.limits.clone());
+    let check = !req.skip_validation;
+    let fold = |opts: &Map<String, Value>, lower: bool| {
+        lexi_core::fold_options(&eff, vocab, &limits, opts, lower, check).map_err(|e| {
+            let hint = if check {
+                " (or pass --no-validate)"
+            } else {
+                ""
+            };
+            HostError::Invalid(format!("{provider} ({model}): {e}{hint}"))
+        })
+    };
+    let mut prompt_opts = req
+        .prompt
+        .get("options")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for k in req.options.keys() {
+        prompt_opts.remove(k);
+    }
+    let from_prompt = fold(&prompt_opts, true)?;
+    let from_request = fold(&req.options, false)?;
+    let mut layer = lexi_core::PromptLayer {
+        paths: from_prompt.paths,
+        prepend: from_prompt.prepend,
+    };
+    if let Some(fields) = req
+        .prompt
+        .pointer(&format!(
+            "/by_api/{}",
+            api.replace('~', "~0").replace('/', "~1")
+        ))
+        .and_then(Value::as_object)
+    {
+        layer
+            .paths
+            .extend(fields.iter().map(|(p, v)| (p.clone(), v.clone())));
+    }
+    layer.prepend.extend(from_request.prepend);
+    let set_paths: Vec<(String, Value)> = from_request
+        .paths
+        .into_iter()
+        .chain(req.set_paths.iter().cloned())
+        .collect();
+    let mut ignored_options = from_prompt.ignored;
+    ignored_options.extend(from_request.ignored);
+    let mut notes = from_prompt.notes;
+
     let body = compose_chat_body(
         &eff,
         &req.prompt,
         &req.images,
+        &layer,
         &Value::Object(overrides),
         &req.tool_presets,
-        &req.set_paths,
+        &set_paths,
         &req.unset_paths,
         req.skip_validation,
     )?;
-    // A default output-token count (from the schema or a saved prompt) above
-    // the model's limit is lowered to it; one the caller set explicitly
-    // (flag, --set, --params) is checked — and refused — below.
+    // The output-token cap: a default (the schema's) above the model's limit
+    // is lowered to it; one set explicitly (flag, --set, --params) is checked
+    // — and refused — below.
     let mut body = body;
-    if let Some(limit) = resolved
-        .limits
-        .get("max_output_tokens")
-        .and_then(Value::as_u64)
-    {
-        for key in crate::models::OUTPUT_TOKEN_KEYS {
-            let explicit =
-                req.overrides.contains_key(*key) || req.set_paths.iter().any(|(p, _)| p == key);
-            let over = body
-                .get(*key)
-                .and_then(Value::as_u64)
-                .is_some_and(|n| n > limit);
-            if over && !explicit {
-                body[*key] = Value::from(limit);
-            }
+    let cap = lexi_core::option_field(&eff, "max_output_tokens");
+    if let (Some(limit), Some(field)) = (
+        resolved
+            .limits
+            .get("max_output_tokens")
+            .and_then(Value::as_u64),
+        cap.as_deref(),
+    ) {
+        let explicit =
+            req.overrides.contains_key(field) || set_paths.iter().any(|(p, _)| p == field);
+        let over = lexi_core::get_path(&body, field)
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n > limit);
+        if over && !explicit {
+            lexi_core::set_path(&mut body, field, Value::from(limit));
         }
     }
     // Check the request against the model's tags and limits.
-    let (errors, warnings) = resolved.check_request(&body, !req.images.is_empty());
+    let (errors, mut warnings) = resolved.check_request(&body, !req.images.is_empty());
+    warnings.append(&mut notes);
     if !req.skip_validation && !errors.is_empty() {
         return Err(HostError::Unsupported(errors.join("\n")));
     }
@@ -892,6 +960,7 @@ pub fn prepare_chat(
         body,
         prompt_text: text.to_string(),
         warnings,
+        ignored_options,
         api_key,
     })
 }

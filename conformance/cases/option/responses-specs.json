@@ -1,0 +1,36 @@
+{
+  "name": "responses-specs",
+  "description": "The Responses API's bounds: temperature 0-2 from the API, top_p 0-1 from the vocabulary.",
+  "api": "responses",
+  "specs": {
+    "limits": {}
+  },
+  "expect_specs": {
+    "max_output_tokens": {
+      "sent_as": "max_output_tokens",
+      "minimum": 1,
+      "from": {
+        "minimum": "vocabulary"
+      }
+    },
+    "temperature": {
+      "sent_as": "temperature",
+      "minimum": 0,
+      "maximum": 2,
+      "from": {
+        "minimum": "vocabulary",
+        "maximum": "api"
+      }
+    },
+    "top_p": {
+      "sent_as": "top_p",
+      "maximum": 1
+    },
+    "seed": {
+      "sent_as": null
+    },
+    "system": {
+      "sent_as": "instructions"
+    }
+  }
+}

@@ -17,6 +17,8 @@ r["text"], r["model"], r["metadata"]          # metadata: token counts, stop rea
 lexi.respond("anthropic", prompt="review")     # a saved prompt (default: the active one)
 lexi.respond("openai", "Summarize", model="mini", images=["chart.png"],
              set={"temperature": 0.2}, tools=["web_search"], cite=True)
+# Common options: the same names for every provider (lexi.options.list())
+lexi.respond("anthropic", "Summarize", options={"max_output_tokens": 300, "reasoning": "low"})
 
 for ev in lexi.stream("anthropic", "Count to five"):
     if ev["event"] == "delta":
@@ -62,7 +64,7 @@ lexi.models.list("openai"); lexi.models.hosted("openai")
 lexi.models.add("openai", "gpt-4.1", name="GPT-4.1", default=True)
 lexi.models.set_alias("openai", "fast", "gpt-4.1-mini")
 
-lexi.prompts.save("review", "Review this code", temperature=0.2)
+lexi.prompts.save("review", "Review this code", options={"temperature": 0.2, "max_output_tokens": 800})
 lexi.prompts.activate("review")               # the default for respond()
 lexi.config.set("edit_mode", "emacs")
 

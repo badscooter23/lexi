@@ -448,3 +448,50 @@ fn models() {
     }
     finish("model", failures);
 }
+
+fn load_vocabulary() -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("options.yaml");
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
+    serde_yaml::from_str(&text).unwrap_or_else(|e| panic!("parse {path:?}: {e}"))
+}
+
+#[test]
+fn common_options() {
+    let vocab = load_vocabulary();
+    let mut failures = Vec::new();
+    let files = case_files("option");
+    assert!(!files.is_empty(), "no option cases found");
+    for path in files {
+        let case = load_json(&path);
+        let name = name_of(&path);
+        let api = load_api(case["api"].as_str().unwrap());
+        if let Some(fold) = case.get("fold") {
+            let opts: Map<String, Value> = fold["options"].as_object().cloned().unwrap_or_default();
+            let lower = fold["lower"].as_bool().unwrap_or(false);
+            let got = core::fold_options(&api, &vocab, &fold["limits"], &opts, lower, true);
+            match (got, case.get("expect"), case.get("expect_error")) {
+                (Ok(f), Some(want), _) if f.to_value() == *want => {}
+                (Ok(f), Some(want), _) => {
+                    failures.push(format!("{name}: got {} want {want}", f.to_value()))
+                }
+                (Err(e), _, Some(want)) if e.contains(want.as_str().unwrap()) => {}
+                (got, _, _) => failures.push(format!("{name}: unexpected {got:?}")),
+            }
+        }
+        if let Some(specs) = case.get("specs") {
+            let got = core::option_specs(&api, &vocab, &specs["limits"]);
+            for (opt, want) in case["expect_specs"].as_object().unwrap() {
+                let Some(spec) = got.iter().find(|s| s["name"] == *opt) else {
+                    failures.push(format!("{name}: no spec for {opt}"));
+                    continue;
+                };
+                for (k, v) in want.as_object().unwrap() {
+                    if spec.get(k).unwrap_or(&Value::Null) != v {
+                        failures.push(format!("{name}: {opt}.{k} is {} want {v}", spec[k]));
+                    }
+                }
+            }
+        }
+    }
+    finish("option", failures);
+}

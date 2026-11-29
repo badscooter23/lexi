@@ -3,7 +3,7 @@
 //! ```text
 //! respond <provider> [TEXT…|-] [--prompt NAME] [--model M] [--output KIND]
 //!         [--out DIR] [--role R] [--stream] [--background [--detach]]
-//!         [--image URL|PATH]… [<schema flags>] [--set path=value]…
+//!         [--image URL|PATH]… [<common options>] [<schema flags>] [--set path=value]…
 //!         [--unset path]… [--tool preset[,preset]]… [--params FILE]
 //!         [--cite] [--raw|-r] [--verbose|-v] [--no-validate]
 //! ```
@@ -13,7 +13,10 @@
 //! (`docs/provider-model-design.md`); `--output image` asks for the provider's
 //! image API and default image model. Schema flags come from *that* API's
 //! definition (`x-cli`; see `lexi api show <api>`), so they're parsed here
-//! rather than declared to clap. Images and other artifacts are saved to
+//! rather than declared to clap. The common options' flags (`--max-tokens`,
+//! `--reasoning`, `--system`, …; `lexi options list`) work with every API:
+//! each is sent as the field that API calls it, or ignored where it has none
+//! (`-v` says which). An API's own flag of the same name wins. Images and other artifacts are saved to
 //! `--out` (default: the current directory) and never overwrite a file.
 
 use serde_json::{json, Map, Value};
@@ -35,6 +38,8 @@ struct Plan {
     images: Vec<String>,
     set_paths: Vec<(String, Value)>,
     unset_paths: Vec<String>,
+    /// Common options (`--reasoning high`, …).
+    options: Map<String, Value>,
     tools: Vec<String>,
     params_file: Option<String>,
     cite: bool,
@@ -65,7 +70,14 @@ fn normalize(tok: &str) -> String {
     }
 }
 
-fn parse(args: &[String], flag_specs: &[Value], presets: &[String]) -> Result<Plan, String> {
+/// `marked`: `(option, field)` for each common option this API carries; an
+/// API flag on that same field is that common option.
+fn parse(
+    args: &[String],
+    flag_specs: &[Value],
+    presets: &[String],
+    marked: &[(String, String)],
+) -> Result<Plan, String> {
     let mut flag_map: std::collections::HashMap<String, &Value> = Default::default();
     for spec in flag_specs {
         for key in ["flag", "alias"] {
@@ -128,10 +140,14 @@ fn parse(args: &[String], flag_specs: &[Value], presets: &[String]) -> Result<Pl
                 words.push(raw_tok);
                 step = 1;
             }
+            _ if common_option(&tok, flag_map.get(&tok).copied(), marked).is_some() => {
+                let (name, spec) =
+                    common_option(&tok, flag_map.get(&tok).copied(), marked).unwrap();
+                super::options::set_option(&mut plan.options, &name, &spec, &value(i, &tok)?)?;
+            }
+            _ if !flag_map.contains_key(&tok) => return Err(format!("unknown option {raw_tok:?}")),
             _ => {
-                let Some(spec) = flag_map.get(&tok) else {
-                    return Err(format!("unknown option {raw_tok:?}"));
-                };
+                let spec = flag_map[&tok];
                 let path = spec
                     .get("path")
                     .and_then(Value::as_str)
@@ -172,6 +188,26 @@ fn parse(args: &[String], flag_specs: &[Value], presets: &[String]) -> Result<Pl
         return Err("--detach needs --background".into());
     }
     Ok(plan)
+}
+
+/// The common option `tok` is, when it's one and the API has no flag of its
+/// own by that name — or has one on the very field that carries the option.
+fn common_option(
+    tok: &str,
+    api_flag: Option<&Value>,
+    marked: &[(String, String)],
+) -> Option<(String, Map<String, Value>)> {
+    let (name, spec) = super::options::option_for_flag(tok)?;
+    match api_flag {
+        None => Some((name, spec)),
+        Some(f) => {
+            let path = f.get("path").and_then(Value::as_str);
+            marked
+                .iter()
+                .any(|(n, p)| *n == name && Some(p.as_str()) == path)
+                .then_some((name, spec))
+        }
+    }
 }
 
 /// The prompt payload: the text (stdin for `-`), else the `--prompt` or active
@@ -258,7 +294,11 @@ pub(crate) async fn respond(io: &mut Io<'_>, provider: &str, label: &str, args: 
         };
     let flags = lexi_core::cli_flags(&flag_cfg);
     let presets = lexi_core::tool_preset_names(&flag_cfg);
-    let plan = match parse(args, &flags, &presets) {
+    let marked: Vec<(String, String)> = lexi_host::options::option_names()
+        .into_iter()
+        .filter_map(|n| lexi_core::option_field(&flag_cfg, &n).map(|f| (n, f)))
+        .collect();
+    let plan = match parse(args, &flags, &presets, &marked) {
         Ok(p) => p,
         Err(e) => return io.fail(e),
     };
@@ -283,6 +323,7 @@ pub(crate) async fn respond(io: &mut Io<'_>, provider: &str, label: &str, args: 
         tool_presets: plan.tools.clone(),
         set_paths: plan.set_paths.clone(),
         unset_paths: plan.unset_paths.clone(),
+        options: plan.options.clone(),
         skip_validation: plan.no_validate,
         output: plan.output.clone(),
     };
@@ -299,6 +340,19 @@ pub(crate) async fn respond(io: &mut Io<'_>, provider: &str, label: &str, args: 
     };
     for w in &chat.warnings {
         let _ = writeln!(io.err, "warning: {w}");
+    }
+    if plan.verbose && !chat.ignored_options.is_empty() && !io.json {
+        let line = format!(
+            "[not sent: {} — the {} API doesn't carry {}]",
+            chat.ignored_options.join(", "),
+            chat.api,
+            if chat.ignored_options.len() == 1 {
+                "it"
+            } else {
+                "them"
+            }
+        );
+        let _ = writeln!(io.err, "{}", crate::output::dim(&line, io.color));
     }
 
     if plan.detach {
@@ -436,6 +490,10 @@ pub(crate) async fn respond(io: &mut Io<'_>, provider: &str, label: &str, args: 
 mod tests {
     use super::*;
 
+    fn parse_test(a: &[String], flags: &[Value], presets: &[String]) -> Result<Plan, String> {
+        parse(a, flags, presets, &[])
+    }
+
     fn args(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| x.to_string()).collect()
     }
@@ -448,7 +506,7 @@ mod tests {
             json!({"flag": "--logprobs", "path": "logprobs", "type": "boolean"}),
         ];
         let presets = vec!["web_search".to_string()];
-        let plan = parse(
+        let plan = parse_test(
             &args(&[
                 "--prompt",
                 "greet",
@@ -486,19 +544,21 @@ mod tests {
         assert_eq!(plan.tools, vec!["web_search".to_string()]);
         assert!(plan.raw && plan.cite);
 
-        assert!(parse(&args(&["--nope"]), &flags, &presets)
+        assert!(parse_test(&args(&["--nope"]), &flags, &presets)
             .unwrap_err()
             .contains("unknown option"));
-        assert!(parse(&args(&["--tool", "x"]), &flags, &presets)
+        assert!(parse_test(&args(&["--tool", "x"]), &flags, &presets)
             .unwrap_err()
             .contains("unknown preset"));
-        assert!(parse(&args(&["--max-tokens", "lots"]), &flags, &presets)
-            .unwrap_err()
-            .contains("integer"));
-        assert!(parse(&args(&["n", "--text", "t"]), &flags, &presets).is_err());
-        assert!(parse(&args(&["hi", "--prompt", "greet"]), &flags, &presets).is_err());
+        assert!(
+            parse_test(&args(&["--max-tokens", "lots"]), &flags, &presets)
+                .unwrap_err()
+                .contains("integer")
+        );
+        assert!(parse_test(&args(&["n", "--text", "t"]), &flags, &presets).is_err());
+        assert!(parse_test(&args(&["hi", "--prompt", "greet"]), &flags, &presets).is_err());
         // Bare words anywhere are the prompt text; flag values aren't.
-        let plan = parse(
+        let plan = parse_test(
             &args(&["a", "watercolor", "--max_tokens", "5", "fox"]),
             &flags,
             &presets,
@@ -506,7 +566,7 @@ mod tests {
         .unwrap();
         assert_eq!(plan.text.as_deref(), Some("a watercolor fox"));
         assert_eq!(plan.set_paths, vec![("max_tokens".into(), json!(5))]);
-        assert!(parse(&args(&["--stream", "--background"]), &flags, &presets).is_err());
+        assert!(parse_test(&args(&["--stream", "--background"]), &flags, &presets).is_err());
     }
 
     #[test]

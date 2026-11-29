@@ -45,6 +45,8 @@ MESSAGE = _cases("message")
 CAPABILITY = _cases("capability")
 DEFINITION = _cases("definition")
 OPERATION = _cases("operation")
+OPTION = _cases("option")
+VOCABULARY = yaml.safe_load((ROOT / "lexi-core" / "options.yaml").read_text(encoding="utf-8"))
 UPLOAD = _cases("upload")
 STREAM = _cases("stream")
 MODEL = _cases("model")
@@ -122,6 +124,26 @@ def test_capability(path: Path) -> None:
         assert cap == case["expect_capabilities"], case["name"]
     if "expect_errors" in case:
         assert lexi.validate_message(cap, case["message"]) == case["expect_errors"], case["name"]
+
+
+@pytest.mark.parametrize("path", OPTION, ids=[_id(p) for p in OPTION])
+def test_option(path: Path) -> None:
+    case = _load_json(path)
+    api = _load_api(case["api"])
+    if "fold" in case:
+        f = case["fold"]
+        if "expect_error" in case:
+            with pytest.raises(ValueError) as err:
+                lexi.fold_options(api, VOCABULARY, f["limits"], f["options"], f["lower"])
+            assert case["expect_error"] in str(err.value), case["name"]
+        else:
+            got = lexi.fold_options(api, VOCABULARY, f["limits"], f["options"], f["lower"])
+            assert got == case["expect"], case["name"]
+    if "specs" in case:
+        specs = {s["name"]: s for s in lexi.option_specs(api, VOCABULARY, case["specs"]["limits"])}
+        for name, want in case["expect_specs"].items():
+            for k, v in want.items():
+                assert specs[name].get(k) == v, (case["name"], name, k)
 
 
 @pytest.mark.parametrize("path", OPERATION, ids=[_id(p) for p in OPERATION])
@@ -212,4 +234,4 @@ def test_model(path: Path) -> None:
 
 def test_suite_non_empty() -> None:
     assert REQUEST and RESPONSE and MESSAGE and CAPABILITY and OPERATION and UPLOAD and STREAM
-    assert DEFINITION and MODEL
+    assert DEFINITION and MODEL and OPTION

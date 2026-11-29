@@ -1,6 +1,6 @@
 # Prompts: Inputs and Options — Design
 
-**Status:** accepted · 2026-11-28 · decisions settled (§12); not implemented
+**Status:** accepted · 2026-11-28 · decisions settled (§12) · step 1 (options) implemented
 **Scope:** what a saved prompt can hold (text, images, documents, audio,
 video, other files) and how a prompt's options reach each API: the engine
 (`lexi-core`), the runtime (`lexi-host`), the CLI, the Python library and the
@@ -31,7 +31,7 @@ five problems:
    |---|---|---|---|
    | output-token cap | `max_tokens` | `max_output_tokens` | `max_tokens` / `max_completion_tokens` |
    | system prompt | `system` | `instructions` | a `system` message |
-   | reasoning | `thinking: {type, budget_tokens}` | `reasoning.effort` | `reasoning_effort` |
+   | reasoning | `output_config.effort` (older models: `thinking: {type, budget_tokens}`) | `reasoning.effort` | `reasoning_effort` |
 
    So a saved prompt's `max_tokens` is **silently ignored by the Responses
    API**, OpenAI's default. The CLI hides this: `responses.yaml` gives
@@ -87,7 +87,8 @@ outputs in prompts (outputs are artifacts, `generate::save_artifacts`).
   ],
   "options": { "max_output_tokens": 2000, "temperature": 0.3, "reasoning": "medium" },
   "by_api": {
-    "messages": { "top_k": 40 },
+    "messages": { "metadata.user_id": "team-a" },
+    "responses": { "store": false },
     "image-generations": { "style": "vivid" }
   },
   "variables": { "focus": { "default": "termination clauses" } },
@@ -320,11 +321,16 @@ size:
   flag: --size
 ```
 
-**The first list:**
-- `max_output_tokens`, `temperature`, `top_p`, `stop`, `seed`, `reasoning` and
-  `system` for chat;
-- `n`, `size`, `aspect_ratio`, `quality` and `negative_prompt` for images;
-- `voice`, `format` and `duration` for audio and video.
+**The first list** (shipped in step 1): `max_output_tokens`, `temperature`,
+`top_p`, `stop`, `seed`, `reasoning` and `system`. Image, audio and video
+options (`n`, `size`, `aspect_ratio`, `quality`, `negative_prompt`, `voice`,
+`format`, `duration`) come with the structured-option transforms below
+(`format`, sub-fields), which step 1 doesn't ship: step 1 has `values` and
+`as: system_message`.
+
+On the messages API, `temperature` and `top_p` aren't marked: current Claude
+models refuse sampling parameters, so a prompt's are ignored there. The API's
+own `--temperature` flag still sends one, for older models.
 
 A name is added when a second API carries the same meaning. Until then the
 option stays API-specific (§5.4).
@@ -370,16 +376,15 @@ limit check finds the property marked `x-option: max_output_tokens`.
 **When the values differ as well as the name,** `x-option` can map them:
 
 ```yaml
-# messages.yaml: Anthropic's thinking is an object with a budget
-thinking:
-  type: object
-  x-option:
-    name: reasoning
-    values:
-      none:   null                                   # null: leave the field out
-      low:    { type: enabled, budget_tokens: 4096 }
-      medium: { type: enabled, budget_tokens: 16000 }
-      high:   { type: enabled, budget_tokens: 32000 }
+# messages.yaml: Anthropic's effort; current models can't turn thinking
+# off, so "none" is the lowest effort. (A value can also be an object, e.g.
+# older models' { type: enabled, budget_tokens: N }; null leaves it out.)
+output_config:
+  properties:
+    effort:
+      type: string
+      enum: [low, medium, high, xhigh, max]
+      x-option: { name: reasoning, values: { none: low } }
 
 # responses.yaml: same words, but "none" is spelled "minimal"
 reasoning:
@@ -521,8 +526,10 @@ lower-or-refuse code in `prepare_chat`) becomes this general rule, driven by
 ### 5.4 API-specific options: `by_api`
 
 `by_api: {<api>: {<path>: value}}` holds body fields, by the same dotted paths
-as `--set`, applied only when a pick uses that API: `top_k` for messages,
-`style` for image-generations, `text.verbosity` for responses. This is how a
+as `--set`, applied only when a pick uses that API: `metadata.user_id` for messages,
+`style` for image-generations, `store` for responses. (A field like
+messages' `top_k` can go here too, but current Claude models refuse
+sampling settings, so only older models would accept it.) This is how a
 new or richer API's settings are used from day one, before (or instead of) a
 common name. A `by_api` key that names no known API is an error when you
 save.
@@ -592,7 +599,7 @@ it is implemented.
   `[--detach N|NAME]… [--max-tokens N] [--temperature T] [--system S]`
   `[--reasoning R] [--output KIND] [--set path=value]…`
   - `--set` edits the prompt document itself, as it does today, so
-    `--set by_api.messages.top_k=40` works.
+    `--set by_api.responses.store=false` works.
 - `prompts list NAME --detailed` lists the parts (type, name, size, copied
   or linked) and the options.
 - `respond … [--attach PATH|URL]…` attaches for one send. `--image` stays,
@@ -690,7 +697,9 @@ Each step is its own PR, and useful on its own:
    - `options list` and `options show`;
    - the version-2 reader (a version-1 prompt keeps only its text).
 
-   This fixes problems 2–4 with no new media.
+   This fixes problems 2–4 with no new media. **Done.** The desktop's Prompts
+   tab edits four of the options (max output tokens, temperature, reasoning,
+   system); a common-options row on the Chat tab is left for step 2.
 2. **Saved images and files:**
    - the folder form, the `file`/`image` parts, copy or link, and the
      media-type check;

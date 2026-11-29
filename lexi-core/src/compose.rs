@@ -132,11 +132,58 @@ fn deep_merge_concat(base: &mut Map<String, Value>, overlay: &Map<String, Value>
     }
 }
 
+/// What a saved prompt adds to a body beyond its text: its options and
+/// `by_api` fields as body paths (see [`crate::fold_options`]), and items to
+/// put first in a body list (a system message). Applied after each
+/// property's default, payload value and override, and before tool presets
+/// and `set_paths` — except a path whose top-level field `overrides` sets,
+/// which the override keeps.
+#[derive(Debug, Clone, Default)]
+pub struct PromptLayer {
+    pub paths: Vec<(String, Value)>,
+    pub prepend: Vec<(String, Value)>,
+}
+
+/// Put `item` first in the list at `path` (a list of one if there is none).
+pub(crate) fn prepend_at(body: &mut Value, path: &str, item: Value) {
+    match crate::path::get_path(body, path).cloned() {
+        Some(Value::Array(mut items)) => {
+            items.insert(0, item);
+            set_path(body, path, Value::Array(items));
+        }
+        _ => set_path(body, path, Value::Array(vec![item])),
+    }
+}
+
 /// Compose a JSON request body from a schema-driven API definition.
 #[allow(clippy::too_many_arguments)]
 pub fn compose_request_body(
     api_def: &Value,
     prompt_payload: &Value,
+    overrides: &Value,
+    tool_presets_selected: &[String],
+    set_paths: &[(String, Value)],
+    unset_paths: &[String],
+    skip_validation: bool,
+) -> Result<Value, String> {
+    compose_request_body_layered(
+        api_def,
+        prompt_payload,
+        &PromptLayer::default(),
+        overrides,
+        tool_presets_selected,
+        set_paths,
+        unset_paths,
+        skip_validation,
+    )
+}
+
+/// [`compose_request_body`] with a saved prompt's [`PromptLayer`].
+#[allow(clippy::too_many_arguments)]
+pub fn compose_request_body_layered(
+    api_def: &Value,
+    prompt_payload: &Value,
+    layer: &PromptLayer,
     overrides: &Value,
     tool_presets_selected: &[String],
     set_paths: &[(String, Value)],
@@ -193,6 +240,23 @@ pub fn compose_request_body(
         }
         body.insert(prop_name.clone(), value);
     }
+
+    let mut body_value = Value::Object(body);
+    let overridden = |path: &str| {
+        let top = path.split('.').next().unwrap_or(path);
+        ov.get(top).is_some_and(|v| !v.is_null())
+    };
+    for (path, value) in &layer.paths {
+        if !overridden(path) {
+            set_path(&mut body_value, path, value.clone());
+        }
+    }
+    for (path, item) in &layer.prepend {
+        prepend_at(&mut body_value, path, item.clone());
+    }
+    let Value::Object(mut body) = body_value else {
+        unreachable!("the body is an object")
+    };
 
     let presets_block = api_def
         .get("tool_presets")

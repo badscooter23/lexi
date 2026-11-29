@@ -121,14 +121,19 @@ def test_models_and_aliases(home):
 
 
 def test_prompts(home):
-    saved = lexi.prompts.save("review", "Review this", temperature=0.1)
+    saved = lexi.prompts.save("review", "Review this", options={"temperature": 0.1})
     assert saved == {
-        "name": "review", "active": False, "prompt": "Review this",
-        "max_tokens": 256, "temperature": 0.1, "role": "user",
+        "name": "review", "active": False, "version": 2, "prompt": "Review this",
+        "messages": [{"role": "user", "content": "Review this"}],
+        "options": {"temperature": 0.1},
     }
-    # Updating keeps the fields not given.
-    assert lexi.prompts.save("review", max_tokens=99)["temperature"] == 0.1
-    assert lexi.prompts.get("review")["max_tokens"] == 99
+    # Updating keeps what isn't given; options merge (None removes one).
+    saved = lexi.prompts.save("review", options={"max_output_tokens": 99}, by_api={"responses": {"store": False}})
+    assert saved["options"] == {"temperature": 0.1, "max_output_tokens": 99}
+    assert lexi.prompts.save("review", options={"temperature": None})["options"] == {"max_output_tokens": 99}
+    assert lexi.prompts.get("review")["by_api"] == {"responses": {"store": False}}
+    with pytest.raises(lexi.LexiError, match="isn't a common option"):
+        lexi.prompts.save("review", options={"max_tokens": 5})
 
     assert lexi.prompts.activate("review") == {"active": "review"}
     first = lexi.prompts.list()[0]
@@ -140,6 +145,15 @@ def test_prompts(home):
         lexi.prompts.get("review")
     with pytest.raises(lexi.LexiError, match="prompt text"):
         lexi.prompts.save("empty")
+
+
+def test_options(home):
+    names = [o["name"] for o in lexi.options.list()]
+    assert names[:2] == ["max_output_tokens", "temperature"]
+    mot = next(o for o in lexi.options.list() if o["name"] == "max_output_tokens")
+    assert mot["apis"]["messages"] == "max_tokens"
+    assert mot["apis"]["responses"] == "max_output_tokens"
+    assert mot["apis"]["embeddings"] is None
 
 
 def test_config(home):

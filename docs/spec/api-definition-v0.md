@@ -82,6 +82,7 @@ Anything else is ignored (lenient). Unknown `type` names validate as true.
 - **`x-render: { template: <any> }`** — the value is the `template` with `{{var}}` placeholders substituted from bindings (see §3.3). Always considered present.
 - **`x-include: <mode>`** — controls whether a resolved value is emitted. See §3.4.
 - **`x-cli: { flag, alias, repeat, invert, enum_map, description }`** — exposes the property as a CLI flag. Consumed by CLI front-ends (flag introspection), **not** by body composition. The composer ignores it.
+- **`x-option: <name>`** or **`x-option: { name, values?, as? }`** — this property carries the **common option** `<name>` (§3.6). `values` maps the option's words to this API's (`{ none: minimal }`; `null` leaves the field out; unlisted words pass through); `as: system_message` (on a message-list property) puts `{role: system, content: <value>}` first in the list instead of setting the property. `x-option: null` (e.g. in a model's override) unmarks it.
 
 ### 3.2 Composition algorithm
 
@@ -118,6 +119,16 @@ return body
 4. else if `prop_name` in `prompt_payload` (non-null): use it.
 5. else if `default` present: use it.
 6. else omit.
+
+### 3.6 Common options (`x-option`)
+
+The common options are a closed vocabulary shipped as data in `lexi-core/options.yaml` — one name per meaning across APIs (`max_output_tokens`, `temperature`, `top_p`, `stop`, `seed`, `reasoning`, `system`), each with a generic spec (`type`, generic `minimum`/`maximum`/`enum`, optional `default`, `limit` — the catalog `limits` key that caps it — `over_maximum: refuse | lower`, `flag`, `alias`, `for`, `control`, `description`). The design is `docs/prompt-design.md` §5.
+
+- **`option_specs(api_def, vocabulary, limits)`** — per vocabulary option: `sent_as` (the marked property's dotted path, or `null` when this API has none), `as`, the folded `minimum`/`maximum` (the tightest of the vocabulary's, the property's and `limits[spec.limit]`), `enum` (the vocabulary's words this API takes, through `values`), `default` (the property's, read back through `values`, else the vocabulary's), and `from` (`vocabulary` | `api` | `model` for each).
+- **`fold_options(api_def, vocabulary, limits, options, lower, check)`** — `{paths: [[path, value]…], prepend: [[path, item]…], ignored: [name…], notes: [text…]}`, in vocabulary order. A name the vocabulary lacks, a wrong type, a value below the minimum or not one of the words is an error; above the maximum is an error unless `lower` and the option's `over_maximum` is `lower` (then it's lowered, with a note); an option with no marked property goes in `ignored` (not sent; not an error); a mapped value the property's `enum` lacks is an error. With `check` false (`--no-validate`) values are typed and mapped but not bounded.
+- **Composition** (`compose_request_body_layered`, a `PromptLayer {paths, prepend}`): a saved prompt's folded `paths` (then its `by_api` fields for this API) are set after each property's default/payload/override — except where `overrides` sets the path's top-level field — and its `prepend` items go first in their lists; then tool presets, `set_paths` (a request's own options are folded into the front of these) and `unset_paths`, as before.
+
+Pinned by `conformance/cases/option/`.
 
 ### 3.3 Template rendering (`x-render`, and `{{var}}` anywhere)
 

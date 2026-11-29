@@ -1,0 +1,84 @@
+# Lexi's common options: one name per meaning, the same across every API.
+#
+# Each entry is the option's generic spec: what the value is, independent of
+# any API. An API definition says which of its body fields carries an option
+# with `x-option: <name>` on that property (docs/prompt-design.md §5.2); a
+# pick's own range and default come from folding this spec with that
+# property's schema and the model's catalog limits (§5.3).
+#
+# Fields:
+#   type          integer | number | string | boolean | strings (a list of strings)
+#   minimum, maximum, enum
+#                 bounds that hold for the idea itself; each API narrows them
+#   default       usually absent: send nothing, so the provider's default applies
+#   unit          for display
+#   limit         the catalog `limits` key that caps it for a model
+#   over_maximum  refuse (default) | lower: a value from a saved prompt or a
+#                 default above a pick's maximum is lowered to it, with a note
+#                 (an explicit value is always refused)
+#   for           the kinds of model it applies to
+#   flag, alias   the CLI flag and its other spellings
+#   control       a hint for the desktop: number | slider | select | text
+#   description   help text
+
+max_output_tokens:
+  type: integer
+  minimum: 1
+  unit: tokens
+  limit: max_output_tokens
+  over_maximum: lower
+  for: [chat]
+  flag: --max-tokens
+  alias: [-m]
+  control: number
+  description: "The most tokens the reply may use."
+
+temperature:
+  type: number
+  minimum: 0
+  for: [chat]
+  flag: --temperature
+  alias: [-t]
+  control: slider
+  step: 0.1
+  description: "Sampling temperature: higher is more varied. The upper end is the API's."
+
+top_p:
+  type: number
+  minimum: 0
+  maximum: 1
+  for: [chat]
+  flag: --top-p
+  control: slider
+  step: 0.05
+  description: "Nucleus sampling: only the most likely tokens whose probabilities add up to this."
+
+stop:
+  type: strings
+  for: [chat]
+  flag: --stop
+  repeat: true
+  control: text
+  description: "Text that ends the reply when the model writes it."
+
+seed:
+  type: integer
+  for: [chat, image-generation]
+  flag: --seed
+  control: number
+  description: "A fixed seed, for repeatable output where the API supports it."
+
+reasoning:
+  type: string
+  enum: [none, low, medium, high]
+  for: [chat]
+  flag: --reasoning
+  control: select
+  description: "How much the model thinks before answering."
+
+system:
+  type: string
+  for: [chat]
+  flag: --system
+  control: text
+  description: "Instructions that frame the conversation (a system prompt)."

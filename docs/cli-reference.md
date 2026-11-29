@@ -126,6 +126,36 @@ Show the model tag vocabulary (namespaces, kinds and what they imply)
 lexi tags
 ```
 
+## `options`
+
+Common options: one name per meaning across APIs (`--max-tokens`, `--reasoning`, `--system`, …), each sent as the field the API calls it
+
+#### `options list`
+
+Aliases: `ls`
+
+List the common options and the field each API sends each one as (an API that doesn't carry one ignores it)
+
+```
+lexi options list [OPTIONS]
+```
+
+- `--api` — Only this API definition
+- `-t, --table` — Render as a table: one column per API (those that carry any option)
+
+#### `options show`
+
+What each option is for a provider's model — the field it's sent as, its default and range, and where they come from — or, with `--api`, for an API definition alone (no provider, model or catalog limit)
+
+```
+lexi options show [OPTIONS] [PROVIDER]
+```
+
+- `<PROVIDER>` — Provider name (or give --api instead)
+- `--api` — An API definition instead of a provider (`messages`, `responses`, …)
+- `--model` — The model (default: the provider's default for --output)
+- `--output` — The output kind whose default model to use (text, image, …)
+
 ## `version`
 
 #### `version`
@@ -279,14 +309,14 @@ lexi prompts list [OPTIONS] [NAME]
 
 - `<NAME>` — Show only this prompt
 - `-r, --raw` — Print the prompt JSON
-- `-d, --detailed` — Include max_tokens / temperature / role
+- `-d, --detailed` — Include the prompt's options
 - `-t, --table` — Render as a table
 
 #### `prompts set`
 
 Aliases: `save`
 
-Save or update a prompt: `prompts set [name] [text…] [--prompt TEXT] [-m|--max_tokens N] [-t|--temperature T] [-r|--role ROLE] [--set path=value] [--unset path]`. With one bare word and no name, it is the text of the active prompt. Text `\n` becomes a newline
+Save or update a prompt: `prompts set [name] [text…] [--prompt TEXT] [common options: -m|--max-tokens N, -t|--temperature T, --reasoning R, --system S, …] [-r|--role ROLE] [--set path=value] [--unset path]` (`--set` edits the prompt file by path, e.g. `by_api.responses.store=false`). With one bare word and no name, it is the text of the active prompt. Text `\n` becomes a newline
 
 ```
 lexi prompts set [ARGS]...

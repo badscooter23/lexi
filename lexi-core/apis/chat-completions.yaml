@@ -19,6 +19,7 @@ request:
       messages:
         type: array
         description: "Chat history. Content is lowered from the active message via content_mapping."
+        x-option: { name: system, as: system_message }
         x-render:
           template:
             - role: "{{role}}"
@@ -29,12 +30,14 @@ request:
         maximum: 2
         description: "Sampling temperature."
         x-cli: { flag: --temperature, alias: -t }
+        x-option: temperature
       top_p:
         type: number
         minimum: 0
         maximum: 1
         description: "Nucleus sampling cutoff."
         x-cli: { flag: --top-p }
+        x-option: top_p
       n:
         type: integer
         minimum: 1
@@ -55,11 +58,15 @@ request:
         type: [string, array]
         description: "Up to 4 stop sequences."
         x-cli: { flag: --stop, repeat: true }
+        x-option: stop
       max_tokens:
         type: integer
         minimum: 1
         description: "Maximum tokens to generate (deprecated for o-series; use --max-completion-tokens)."
         x-cli: { flag: --max-tokens, alias: -m }
+        # The field most servers of this API take; a provider or model can move
+        # the mark to max_completion_tokens.
+        x-option: max_output_tokens
       max_completion_tokens:
         type: integer
         minimum: 1
@@ -82,6 +89,7 @@ request:
         type: integer
         description: "Deterministic sampling seed."
         x-cli: { flag: --seed }
+        x-option: seed
       logprobs:
         type: boolean
         x-cli: { flag: --logprobs }
@@ -115,6 +123,7 @@ request:
         enum: [minimal, low, medium, high]
         description: "Reasoning effort (newer reasoning models on Chat Completions)."
         x-cli: { flag: --reasoning-effort }
+        x-option: { name: reasoning, values: { none: minimal } }
       modalities:
         type: array
         items: { type: string }

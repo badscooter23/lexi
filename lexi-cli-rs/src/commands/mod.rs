@@ -7,6 +7,7 @@ pub(crate) mod config;
 mod embed;
 mod jobs;
 mod models;
+pub(crate) mod options;
 mod prompts;
 mod providers;
 mod respond;
@@ -145,6 +146,7 @@ pub(crate) async fn dispatch(cmd: Cmd, io: &mut Io<'_>, opts: RunOptions) -> u8 
         },
         Cmd::Jobs { cmd } => Box::pin(jobs::run(io, cmd)).await,
         Cmd::Tags => models::vocabulary(io),
+        Cmd::Options { cmd } => options::run(io, cmd),
         Cmd::Version => chat::version(io),
         Cmd::Help { topic } => Box::pin(shell_cmds::help(io, topic, opts)).await,
         Cmd::Alias { cmd } => shell_cmds::alias(io, cmd),
