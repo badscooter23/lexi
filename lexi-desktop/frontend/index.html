@@ -320,11 +320,15 @@
     .session-participants .pick-chip { cursor: default; }
     .session-transcript { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 4px; }
     .session-turn { margin: 0 0 18px; }
+    /* Your messages stand out from the answers: tinted with the theme's
+       accent (plain input colour where color-mix isn't supported). */
     .session-user {
       margin-left: auto;
       max-width: 85%;
       background: var(--input-bg);
+      background: color-mix(in srgb, var(--accent-2) 18%, var(--card));
       border: 1px solid var(--border);
+      border-color: color-mix(in srgb, var(--accent-2) 50%, var(--border));
       border-radius: 12px 12px 2px 12px;
       padding: 8px 12px;
       white-space: pre-wrap;
