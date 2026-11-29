@@ -269,7 +269,7 @@ async fn options_show_says_what_each_option_is_for_a_provider() {
     let t = stdout(&o);
     assert!(t.starts_with("Common options"), "{t}");
     assert!(
-        t.contains("output_config.effort") && t.contains("reasoning_effort"),
+        t.contains("stop_sequences") && t.contains("instructions"),
         "{t}"
     );
     assert!(
