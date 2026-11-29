@@ -71,8 +71,38 @@ def new(
 
 def list() -> List[Dict[str, Any]]:
     """Every session's summary (``{id, title, created, updated, turns,
-    participants}``), the most recently used first."""
+    participants, pinned, size}``; ``size`` in bytes, its files included),
+    the most recently used first."""
     return call("sessions.list")
+
+
+def limits(
+    *,
+    keep: Optional[int] = None,
+    max_size: Union[int, str, None] = None,
+    keep_threshold: Optional[int] = None,
+    size_threshold: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Show or change the session limits. ``keep``: how many unpinned
+    sessions to keep (0 = all; default 100); ``max_size``: the disk space all
+    sessions may use (``"2 GB"`` or bytes; 0 = no limit; default 1 GB);
+    starting a session past either removes the least recently used unpinned
+    ones. ``keep_threshold`` / ``size_threshold``: the percent of each limit
+    at which the Chat tab offers its cleanup tools (default 80). Returns how
+    full the store is: ``{count, pinned, unpinned, size, keep, max_size,
+    keep_percent, size_percent, keep_threshold, size_threshold, near_keep,
+    near_size, near}`` (sizes in bytes; ``*_percent`` how much of each limit
+    is used, ``None`` without one)."""
+    given = {"keep": keep, "max_size": max_size, "keep_threshold": keep_threshold, "size_threshold": size_threshold}
+    return call("sessions.limits", limits={k: v for k, v in given.items() if v is not None})
+
+
+def pin(id: Optional[str] = None, pinned: bool = True) -> Dict[str, Any]:
+    """Pin session ``id`` (default: the latest), or unpin it with
+    ``pinned=False``. A pinned session is never removed to stay within the
+    limits (see ``limits()``) or by ``remove(older_than=)``.
+    Pinning doesn't move it up the list. Returns the session."""
+    return call("sessions.update", id=id, patch={"pinned": bool(pinned)})
 
 
 def get(id: Optional[str] = None) -> Dict[str, Any]:
@@ -202,6 +232,12 @@ def new_from(id: Optional[str] = None, *, summarizer: Optional[Participant] = No
     return _lexi._session_summarize(id, "new", None, who)
 
 
-def remove(id: str) -> Dict[str, Any]:
-    """Delete a session and its files."""
-    return call("sessions.remove", id=id)
+def remove(*ids: str, older_than: Optional[str] = None, dry_run: bool = False) -> Dict[str, Any]:
+    """Delete sessions and their files: the ones named (pinned or not), and
+    with ``older_than`` every unpinned one last used before then (``"30d"``,
+    or a UTC date like ``"2026-11-01"``). ``dry_run`` only says what would
+    go. Returns ``{removed: [id…], freed: bytes, kept_pinned: [id…],
+    dry_run}``."""
+    if not ids and older_than is None:
+        raise ValueError("name the sessions to remove, or give older_than")
+    return call("sessions.remove", ids=[*ids], older_than=older_than, dry_run=dry_run)

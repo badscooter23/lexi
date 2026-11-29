@@ -348,9 +348,45 @@ pub enum SessionCmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         text: Vec<String>,
     },
-    /// List the sessions, the most recently used first.
+    /// List the sessions, the most recently used first, with each one's
+    /// size on disk and the total.
     #[command(visible_alias = "ls")]
-    List,
+    List {
+        /// The order: recent (the most recently used first) or size (the
+        /// largest first).
+        #[arg(long, value_name = "recent|size", default_value = "recent")]
+        sort: String,
+    },
+    /// Show or change the session limits: how many unpinned sessions to
+    /// keep and how much disk space all of them may use (starting a session
+    /// past either removes the oldest unpinned ones), and the share of each
+    /// at which the Chat tab offers its cleanup tools.
+    Limits {
+        /// How many unpinned sessions to keep (0 = all; default 100).
+        #[arg(long, value_name = "N")]
+        keep: Option<String>,
+        /// The disk space all sessions may use: 500MB, 2GB, … (0 = no
+        /// limit; default 1GB).
+        #[arg(long, value_name = "SIZE")]
+        max_size: Option<String>,
+        /// Percent of --keep at which the cleanup tools show (default 80).
+        #[arg(long, value_name = "PCT")]
+        keep_threshold: Option<String>,
+        /// Percent of --max-size at which the cleanup tools show (default 80).
+        #[arg(long, value_name = "PCT")]
+        size_threshold: Option<String>,
+    },
+    /// Pin a session: it's never removed to stay within the limits
+    /// (`session limits`) or by `session rm --older-than`.
+    Pin {
+        /// The session (default: the latest).
+        id: Option<String>,
+    },
+    /// Unpin a session.
+    Unpin {
+        /// The session (default: the latest).
+        id: Option<String>,
+    },
     /// Show a session's transcript (default: the latest).
     Show {
         id: Option<String>,
@@ -453,11 +489,19 @@ pub enum SessionCmd {
         #[arg(long)]
         turns: usize,
     },
-    /// Delete sessions and their files.
+    /// Delete sessions and their files: the ones named (pinned or not),
+    /// and with --older-than every unpinned one last used before then.
     #[command(visible_aliases = ["del", "delete"])]
     Rm {
-        #[arg(required = true)]
+        #[arg(required_unless_present = "older_than")]
         ids: Vec<String>,
+        /// Also every unpinned session last used before this: a number of
+        /// days (30d) or a UTC date (2026-11-01).
+        #[arg(long, value_name = "30d|DATE")]
+        older_than: Option<String>,
+        /// Only say what would be deleted.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 

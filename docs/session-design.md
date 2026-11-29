@@ -1,6 +1,6 @@
 # Chat Sessions, Judging and Synthesis — Design
 
-**Status:** accepted · 2026-11-28 · decisions settled (§13) · steps 1 (the thread format), 2 (sessions in the runtime, CLI and Python) 3 (the desktop Chat tab), 4 (judging and synthesis), tools (§3.7) and 5 (image replies, and the near-the-limit notice with compress and prune) implemented
+**Status:** accepted · 2026-11-28 · decisions settled (§13) · steps 1 (the thread format), 2 (sessions in the runtime, CLI and Python) 3 (the desktop Chat tab), 4 (judging and synthesis), tools (§3.7), 5 (image replies, and the near-the-limit notice with compress and prune) and 6 (retention and space) implemented
 **Scope:** multi-turn, multi-model chat sessions: the session record, what
 each model sees, judging and synthesizing replies, per-reply stats and a
 scoreboard — in the runtime (`lexi-host`), the CLI, the Python library and
@@ -288,6 +288,50 @@ judges they came from.
 - **Deleting:** one at a time, or several: tick sessions in the list and
   delete them, or delete those older than a date; pinned ones are skipped
   unless ticked.
+
+**As built (step 6).** The index (`sessions/index.json`, `{version: 1,
+sessions: {id: {mtime, len, summary}}}`) is only a cache: an entry is used
+while its `session.json` has the same modification time and length, else
+the file is read again, so nothing that writes a session has to update it.
+A summary is `{id, title, created, updated, turns, participants, pinned,
+size}`; `size` counts every file in the session's folder (a reply's files
+are written with the session, so the file changes with them). Pinned
+sessions don't count toward `sessions_keep`: it's the last N *unpinned*
+ones that are kept, by `updated`, and the one just started is never
+removed. A second limit, `sessions_max_size` (default 1 GB; `500 MB`,
+`2GB` or bytes; powers of 1000), covers all sessions' space: past it,
+the oldest unpinned ones are removed until they fit (pinned ones count
+toward the space but are never removed). `set_session_limits({keep?, max_size?, keep_threshold?,
+size_threshold?})` saves them (config.json; CLI `session limits`, Python
+`lexi.sessions.limits()`, the Configure tab's **Chat sessions**, the
+status line's dialog) and, like `sessions_space()`, says how full
+the store is (`{count, pinned, unpinned, size, keep, max_size,
+keep_percent, size_percent, keep_threshold, size_threshold, near_keep,
+near_size, near}`; the status line shows each share: "2 of 100 sessions
+(2%) · 157 KB of 1.0 GB (0.02%)"); `near_*` is
+at or past `sessions_keep_threshold` / `sessions_size_threshold` (a percent
+of the limit, default 80; 0 for a limit is none, and never near); `new_session` (and `new_session_from_summary`) return the ids
+removed as `removed_sessions` (not saved), which the CLI and the app say.
+Pinning is `update_session {pinned}` and leaves `updated` alone, so it
+doesn't move the session up the list. `updated` and `created` are written
+to the millisecond, so sessions used in the same second still sort by when
+(older files have whole seconds). `remove_sessions(ids, older_than,
+dry_run)` deletes the named ones, pinned or not, and the unpinned ones last
+used before `older_than` (`30d`, or a UTC date or time, compared with
+`updated`), returning `{removed, freed, kept_pinned, dry_run}`. CLI: `session
+list [--sort size]` (a Size column and the total), `session pin|unpin`,
+`session rm [ID…] [--older-than 30d|DATE] [--dry-run]`, `config set
+sessions_keep N`. `session list` ends with the same line
+("10 of 100 sessions (+2 pinned) · 34 MB of 1.0 GB."), and what to do when
+near. Desktop: each row's size, a pin button and a pin mark; under the
+list's divider, one status line (sessions and space against the limits,
+the near one in the warning colour; a click opens **Session limits**: the
+two limits and their thresholds, and deleting the unpinned sessions not
+used for some days, previewed with a dry run). The list, and so the line,
+is reloaded on opening the Chat tab and when the window comes back into
+focus, so limits changed elsewhere show. Only when either is near
+do the tools show below it: **Recent/Largest**, **Select** (tick rows,
+**Delete N**) and **Clean up…**.
 
 ## 8. Participants and settings
 

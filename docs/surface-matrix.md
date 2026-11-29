@@ -61,6 +61,7 @@ not enforced). The wheel's engine functions (`lexi.compose_request_body`, …) w
 | Send a turn to every participant (each with the shared thread) | `send_turn`, `session_thread` | `session send` | `lexi.sessions.send` | — |
 | List / show chat sessions | `list_sessions`, `get_session`, `latest_session_id` | `session list`, `session show` | `lexi.sessions.list`, `lexi.sessions.get` | — |
 | Change a session (title, system prompt, participants, settings) | `update_session` | `session edit` | `lexi.sessions.update` | — |
+| Pin a session (never removed to keep the last `sessions_keep`) | `update_session` | `session pin`, `session unpin` | `lexi.sessions.pin` | Chat |
 | Choose the reply a turn carries into the conversation | `choose_reply`, `carried_reply` | `session continue` | `lexi.sessions.carry` | Chat |
 | Judge a turn's replies (blind ranking, reasons, scores) | `judge_turn` | `session judge` | `lexi.sessions.judge` | Chat |
 | Synthesize one answer from a turn's replies | `synthesize_turn` | `session synthesize` | `lexi.sessions.synthesize` | Chat |
@@ -68,7 +69,8 @@ not enforced). The wheel's engine functions (`lexi.compose_request_body`, …) w
 | Compress a session (summarize its oldest turns; the summary is sent instead) | `compress_session` | `session compress` | `lexi.sessions.compress` | Chat |
 | Leave a session's oldest turns out of what's sent | `prune_session` | `session prune` | `lexi.sessions.prune` | Chat |
 | Start a new session from a summary of another | `new_session_from_summary` | `session new` (--from ID) | `lexi.sessions.new_from` | Chat |
-| Delete chat sessions | `remove_session` | `session rm` | `lexi.sessions.remove` | — |
+| Show or change the session limits (how many, how much space, when the tools show) | `sessions_space`, `set_session_limits` | `session limits`, `session list` | `lexi.sessions.limits` | Chat, Configure |
+| Delete chat sessions (several, or the unpinned ones older than a date) | `remove_session`, `remove_sessions` | `session rm` | `lexi.sessions.remove` | Chat |
 | List prompts | `load_prompts`, `prompt_summaries` | `prompts list` | `lexi.prompts.list`, `lexi.prompts.get` | Prompts |
 | Save / remove / activate prompts | `save_prompt`, `delete_prompt`, `set_active_prompt`, `update_prompt` | `prompts set`, `prompts rm`, `prompts activate` | `lexi.prompts.save`, `lexi.prompts.remove`, `lexi.prompts.activate` | Prompts |
 | List / show API definitions | `list_api_defs`, `load_api_raw`, `embedded_api_names`, `api_summaries` | `api list`, `api show` | `lexi.apis.list`, `lexi.apis.show` | API definitions |

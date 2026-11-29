@@ -224,6 +224,11 @@ session edit --keep carried                  # keep only the reply the conversat
 session edit --tool web_search               # everyone searches the web where its API can (sources listed)
 session edit --participant-tools p2:none     # …except p2 (p2:session follows the session again)
 session rm 20261128-153012-4f2a
+session pin                                  # keep the latest session until you delete it
+session list --sort size                     # the largest first, with the total
+session rm --older-than 30d --dry-run        # which unpinned sessions haven't been used for 30 days
+session limits                               # how many sessions and how much space, against the limits
+session limits --keep 50 --max-size 2GB      # keep the last 50 unpinned sessions, in at most 2 GB (0 = no limit)
 
 session new --with openai --with openai:gpt-image-2.5-flare   # an image model answers with images
 session usage                                # how much of each model's context window the next turn uses

@@ -51,7 +51,15 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
             prompt,
             text,
         } => send(io, session, prompt, &text).await,
-        SessionCmd::List => list(io),
+        SessionCmd::List { sort } => list(io, &sort),
+        SessionCmd::Limits {
+            keep,
+            max_size,
+            keep_threshold,
+            size_threshold,
+        } => limits(io, keep, max_size, keep_threshold, size_threshold),
+        SessionCmd::Pin { id } => pin(io, id, true),
+        SessionCmd::Unpin { id } => pin(io, id, false),
         SessionCmd::Show { id, turn } => show(io, id, turn),
         SessionCmd::Edit {
             id,
@@ -101,7 +109,11 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
             clear,
         } => compress(io, session, turns, with.as_deref(), clear).await,
         SessionCmd::Prune { session, turns } => prune(io, session, turns),
-        SessionCmd::Rm { ids } => rm(io, &ids),
+        SessionCmd::Rm {
+            ids,
+            older_than,
+            dry_run,
+        } => rm(io, &ids, older_than.as_deref(), dry_run),
     }
 }
 
@@ -255,6 +267,7 @@ async fn new_from(
         Ok(s) => s,
         Err(e) => return io.fail(e),
     };
+    removed_note(io, &s);
     let id = scalar(s.get("id"));
     let s = match title {
         Some(t) => match sessions::update_session(&id, &json!({ "title": t })) {
@@ -417,6 +430,7 @@ fn new(
         Ok(s) => s,
         Err(e) => return io.fail(e),
     };
+    removed_note(io, &s);
     let id = scalar(s.get("id"));
     let s = if set.is_empty() {
         s
@@ -768,11 +782,35 @@ async fn send(
     }
 }
 
-fn list(io: &mut Io<'_>) -> u8 {
-    let all = match sessions::list_sessions() {
+/// `1.2 MB` / `850 KB` / `120 B`.
+fn size_text(n: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if n < 1000 {
+        return format!("{n} B");
+    }
+    let mut v = n as f64 / 1000.0;
+    let mut u = 0;
+    while v >= 1000.0 && u < UNITS.len() - 1 {
+        v /= 1000.0;
+        u += 1;
+    }
+    if v < 10.0 {
+        format!("{v:.1} {}", UNITS[u])
+    } else {
+        format!("{v:.0} {}", UNITS[u])
+    }
+}
+
+fn list(io: &mut Io<'_>, sort: &str) -> u8 {
+    let mut all = match sessions::list_sessions() {
         Ok(v) => v,
         Err(e) => return io.fail(e),
     };
+    match sort {
+        "recent" => {}
+        "size" => all.sort_by_key(|s| std::cmp::Reverse(s["size"].as_u64().unwrap_or(0))),
+        other => return io.fail(format_args!("--sort is recent or size, not {other:?}")),
+    }
     let human = if all.is_empty() {
         "No sessions yet: start one with `lexi session new --with PROVIDER`.".to_string()
     } else {
@@ -781,12 +819,18 @@ fn list(io: &mut Io<'_>) -> u8 {
             .map(|s| {
                 vec![
                     scalar(s.get("id")),
-                    scalar(s.get("title")),
+                    format!(
+                        "{}{}",
+                        if s["pinned"] == true { "📌 " } else { "" },
+                        scalar(s.get("title"))
+                    ),
                     scalar(s.get("updated"))
                         .replace('T', " ")
-                        .trim_end_matches('Z')
-                        .to_string(),
+                        .chars()
+                        .take(19)
+                        .collect::<String>(),
                     scalar(s.get("turns")),
+                    size_text(s["size"].as_u64().unwrap_or(0)),
                     s["participants"]
                         .as_array()
                         .into_iter()
@@ -797,13 +841,202 @@ fn list(io: &mut Io<'_>) -> u8 {
                 ]
             })
             .collect();
-        table(
-            "Sessions",
-            &["Id", "Title", "Updated (UTC)", "Turns", "Participants"],
-            rows,
+        format!(
+            "{}\n{}",
+            table(
+                "Sessions",
+                &[
+                    "Id",
+                    "Title",
+                    "Updated (UTC)",
+                    "Turns",
+                    "Size",
+                    "Participants"
+                ],
+                rows,
+            ),
+            sessions::sessions_space()
+                .map(|sp| space_line(&sp))
+                .unwrap_or_default()
         )
     };
     io.result(human, Value::Array(all))
+}
+
+/// A share of a limit: `0.02%`, `4.5%`, `80%`.
+fn percent_text(v: &Value) -> String {
+    let p = v.as_f64().unwrap_or(0.0);
+    if p > 0.0 && p < 0.01 {
+        "<0.01%".to_string()
+    } else if p < 1.0 && p > 0.0 {
+        format!("{p:.2}%")
+    } else if p < 10.0 && p.fract() != 0.0 {
+        format!("{p:.1}%")
+    } else {
+        format!("{}%", p.round())
+    }
+}
+
+/// `10 of 100 sessions (10%, +2 pinned) · 34 MB of 1.0 GB (3.4%).`, and
+/// what to do when either is past its threshold.
+fn space_line(sp: &Value) -> String {
+    let n = |k: &str| sp[k].as_u64().unwrap_or(0);
+    let pinned = if n("pinned") > 0 {
+        format!(", +{} pinned", n("pinned"))
+    } else {
+        String::new()
+    };
+    let count = if n("keep") > 0 {
+        format!(
+            "{} of {} sessions ({}{pinned})",
+            n("unpinned"),
+            n("keep"),
+            percent_text(&sp["keep_percent"])
+        )
+    } else if pinned.is_empty() {
+        format!("{} sessions, no limit", n("count"))
+    } else {
+        format!("{} sessions ({} pinned), no limit", n("count"), n("pinned"))
+    };
+    let size = if n("max_size") > 0 {
+        format!(
+            "{} of {} ({})",
+            size_text(n("size")),
+            size_text(n("max_size")),
+            percent_text(&sp["size_percent"])
+        )
+    } else {
+        format!("{}, no limit", size_text(n("size")))
+    };
+    let mut line = format!("{count} · {size}.");
+    if sp["near"] == true {
+        line.push_str(&format!(
+            " Near the limit{}: starting a session removes the oldest unpinned ones. Pin the ones to keep, see `lexi session rm --older-than 30d --dry-run`, or change the limits with `lexi session limits`.",
+            match (sp["near_keep"] == true, sp["near_size"] == true) {
+                (true, true) => " (sessions and space)",
+                (true, false) => " (sessions)",
+                _ => " (space)",
+            }
+        ));
+    }
+    line
+}
+
+fn limits(
+    io: &mut Io<'_>,
+    keep: Option<String>,
+    max_size: Option<String>,
+    keep_threshold: Option<String>,
+    size_threshold: Option<String>,
+) -> u8 {
+    let mut patch = Map::new();
+    for (k, v) in [
+        ("keep", keep),
+        ("max_size", max_size),
+        ("keep_threshold", keep_threshold),
+        ("size_threshold", size_threshold),
+    ] {
+        if let Some(v) = v {
+            patch.insert(k.into(), Value::from(v));
+        }
+    }
+    let changed = !patch.is_empty();
+    let sp = match sessions::set_session_limits(&Value::Object(patch)) {
+        Ok(sp) => sp,
+        Err(e) => return io.fail(e),
+    };
+    let n = |k: &str| sp[k].as_u64().unwrap_or(0);
+    let limit = |v: u64, text: String| if v == 0 { "no limit".to_string() } else { text };
+    let rows = vec![
+        vec![
+            "Sessions (unpinned)".to_string(),
+            if n("keep") > 0 {
+                format!("{} ({})", n("unpinned"), percent_text(&sp["keep_percent"]))
+            } else {
+                n("unpinned").to_string()
+            },
+            limit(n("keep"), n("keep").to_string()),
+            format!("{}%", n("keep_threshold")),
+            if sp["near_keep"] == true { "near" } else { "" }.to_string(),
+        ],
+        vec![
+            "Disk space (all)".to_string(),
+            if n("max_size") > 0 {
+                format!(
+                    "{} ({})",
+                    size_text(n("size")),
+                    percent_text(&sp["size_percent"])
+                )
+            } else {
+                size_text(n("size"))
+            },
+            limit(n("max_size"), size_text(n("max_size"))),
+            format!("{}%", n("size_threshold")),
+            if sp["near_size"] == true { "near" } else { "" }.to_string(),
+        ],
+    ];
+    let mut human = table(
+        "Session limits",
+        &["", "Now", "Limit", "Tools at", ""],
+        rows,
+    );
+    if n("pinned") > 0 {
+        human.push_str(&format!(
+            "\n{} pinned session{} (never removed; counted in the space).",
+            n("pinned"),
+            if n("pinned") == 1 { "" } else { "s" }
+        ));
+    }
+    if changed {
+        human.push_str(
+            "\nSaved. Starting a session removes the oldest unpinned sessions past a limit.",
+        );
+    }
+    io.result(human, sp)
+}
+
+/// Say which old sessions starting `s` removed (`removed_sessions`).
+fn removed_note(io: &mut Io<'_>, s: &Value) {
+    let Some(ids) = s["removed_sessions"].as_array().filter(|a| !a.is_empty()) else {
+        return;
+    };
+    let n = ids.len();
+    let limits = sessions::sessions_space()
+        .map(|sp| {
+            let n = |k: &str| sp[k].as_u64().unwrap_or(0);
+            let mut l = Vec::new();
+            if n("keep") > 0 {
+                l.push(format!("the last {} sessions", n("keep")));
+            }
+            if n("max_size") > 0 {
+                l.push(format!("{} in all", size_text(n("max_size"))));
+            }
+            l.join(", ")
+        })
+        .unwrap_or_default();
+    io.warn(format_args!(
+        "removed {n} old session{} to stay within {limits} ({}); pin a session to keep it, or change the limits with `lexi session limits`",
+        if n == 1 { "" } else { "s" },
+        ids.iter().map(|v| scalar(Some(v))).collect::<Vec<_>>().join(", ")
+    ));
+}
+
+fn pin(io: &mut Io<'_>, id: Option<String>, on: bool) -> u8 {
+    let id = match which(id) {
+        Ok(id) => id,
+        Err(e) => return io.fail(e),
+    };
+    match sessions::update_session(&id, &json!({ "pinned": on })) {
+        Ok(s) => io.result(
+            if on {
+                format!("Pinned session {id}: it's kept until you delete it.")
+            } else {
+                format!("Unpinned session {id}.")
+            },
+            s,
+        ),
+        Err(e) => io.fail(e),
+    }
 }
 
 fn show(io: &mut Io<'_>, id: Option<String>, turn: Option<usize>) -> u8 {
@@ -1028,14 +1261,37 @@ fn continue_with(io: &mut Io<'_>, session: Option<String>, turn: usize, with: Op
     }
 }
 
-fn rm(io: &mut Io<'_>, ids: &[String]) -> u8 {
-    for id in ids {
-        if let Err(e) = sessions::remove_session(id) {
-            return io.fail(e);
-        }
+fn rm(io: &mut Io<'_>, ids: &[String], older_than: Option<&str>, dry_run: bool) -> u8 {
+    let r = match sessions::remove_sessions(ids, older_than, dry_run) {
+        Ok(r) => r,
+        Err(e) => return io.fail(e),
+    };
+    let gone: Vec<String> = r["removed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|v| scalar(Some(v)))
+        .collect();
+    let freed = size_text(r["freed"].as_u64().unwrap_or(0));
+    let mut human = match (gone.len(), dry_run) {
+        (0, _) => "No sessions to delete.".to_string(),
+        (n, true) => format!(
+            "Would delete {n} session{} ({freed}): {}.",
+            if n == 1 { "" } else { "s" },
+            gone.join(", ")
+        ),
+        (n, false) => format!(
+            "Deleted {n} session{} ({freed}): {}.",
+            if n == 1 { "" } else { "s" },
+            gone.join(", ")
+        ),
+    };
+    let pinned = r["kept_pinned"].as_array().map_or(0, Vec::len);
+    if pinned > 0 {
+        human.push_str(&format!(
+            " Kept {pinned} pinned session{} that old.",
+            if pinned == 1 { "" } else { "s" }
+        ));
     }
-    io.result(
-        format!("Removed {}.", ids.join(", ")),
-        json!({ "removed": ids }),
-    )
+    io.result(human, r)
 }

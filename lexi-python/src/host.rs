@@ -968,15 +968,25 @@ fn _admin<'py>(py: Python<'py>, op: &str, args: &Bound<'py, PyAny>) -> PyResult<
             lexi_host::sessions::new_session(&Value::Object(a.map("spec"))).map_err(e)?
         }
         "sessions.list" => json!(lexi_host::sessions::list_sessions().map_err(e)?),
+        "sessions.limits" => {
+            lexi_host::sessions::set_session_limits(&Value::Object(a.map("limits"))).map_err(e)?
+        }
         "sessions.get" => lexi_host::sessions::get_session(&session_id(&a)?).map_err(e)?,
         "sessions.update" => {
             lexi_host::sessions::update_session(&session_id(&a)?, &Value::Object(a.map("patch")))
                 .map_err(e)?
         }
         "sessions.remove" => {
-            let id = a.str("id")?;
-            lexi_host::sessions::remove_session(id).map_err(e)?;
-            json!({ "removed": id })
+            let ids: Vec<String> =
+                a.0.get("ids")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect();
+            let dry_run = a.0.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+            lexi_host::sessions::remove_sessions(&ids, a.opt_str("older_than"), dry_run)
+                .map_err(e)?
         }
         "sessions.carry" => {
             let turn = a.0.get("turn").and_then(Value::as_u64).unwrap_or(0) as usize;
