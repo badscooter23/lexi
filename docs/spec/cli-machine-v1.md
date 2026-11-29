@@ -48,15 +48,16 @@ API keys are never included in any result except `providers api-key show`
 | `prompts rm` · `prompts activate` | `{"removed"}` · `{"active"}` |
 | `prompts <text…>` | the ad-hoc prompt `{"version": 2, "prompt", "messages", "options"?}` |
 | `options list` | `[{"name", "type", "description", "flag", "alias"?, "for", "control", "minimum"?, "maximum"?, "enum"?, "apis": {api: field \| null}}]` |
-| `session new` · `session edit` · `session continue` · `session show [ID]` | the session `{"version", "id", "title", "created", "updated", "system", "participants": [{"id", "provider", "key", "model", "settings", "label"}], "turns": [turn…]}` (`continue`: the turn) |
+| `session new` · `session edit` · `session continue` · `session show [ID]` | the session `{"version", "id", "title", "created", "updated", "system", "participants": [{"id", "provider", "key", "model", "settings", "label"}], "turns": [turn…]}` (`continue`: the turn; `new`: also `"removed_sessions": [id…]` when starting it removed old ones past `sessions_keep`) |
 | `session send` | one line `{"session", "turn": {"n", "at", "message", "replies": [{"participant", "label", "provider", "key", "model", "api", "settings", "status", "text"?, "error"?, "artifacts"?, "stats": {"first_token_ms"?, "total_ms", "input_tokens"?, "output_tokens"?, "tokens_per_sec"?}, "tools"?, "tools_missing"?, "sources"?, "activity"?, "started", "finished", "request"?}], "carried"}}`; exit 1 only when no reply finished |
 | `session judge` | the judgement `{"status", "judge", "model", "at", "labels": {"A": participant}, "ranking": [participant…], "best", "reasons": {participant: text}, "scores": {participant: 1–10}, "stats"}`; on failure `{"status": "error", "error", "text"?}` (exit 1) |
 | `session synthesize` | the synthesis: a reply (`participant: "synthesis"`, `by`, `text`, `stats`, `status`) |
-| `session list` | `[{"id", "title", "created", "updated", "turns", "participants": [label…]}]`, the most recently used first |
+| `session list` | `[{"id", "title", "created", "updated", "turns", "participants": [label…], "pinned", "size"}]` (`size`: bytes on disk), the most recently used first (`--sort size`: the largest first) |
+| `session pin` · `session unpin` | the session (`"pinned": true` while pinned) |
 | `session usage` | `{"participants": [{"participant", "label", "model", "tokens", "from": "reported"\|"estimate", "window"?, "share"?}], "unknown": [label…], "near", "worst"?, "threshold"}` |
 | `session compress` · `session prune` | the session, with `"summary": {"through", "text", "by", "model", "at", "stats"}` / `"pruned": N` (`compress --clear`: without `summary`) |
 | `session new --from` | the new session, with `"summary": {"through": 0, "from", "text", …}` |
-| `session rm` | `{"removed": [id…]}` |
+| `session rm` | `{"removed": [id…], "freed": bytes, "kept_pinned": [id…], "dry_run"}` (`kept_pinned`: older than `--older-than`, but pinned) |
 | `options show` | `--api API`: `{"api", "options": [...]}` (the same entries, for the definition alone); else `{"provider", "model", "api", "options": [{"name", "sent_as": field \| null, "as"?, "minimum"?, "maximum"?, "default"?, "enum"?, "from": {…}, …}]}` |
 | `providers list` | `[{"name", "template", "url", "api", "apis", "default_model", "hosted_models", "hosted_model_fields", "key_source"}]`; `api` is the catch-all binding's API, `apis` every binding's; `key_source` ∈ `"file" \| "env" \| "config" \| null` |
 | `providers status` | one key (`PROVIDER#KEY`): `{"provider", "key", "status", "source", "from", "verified", "reason"}`; with none named: `{"provider", "keys": [{"key", "status", "source", "from", "verified", "reason"} or {"key", "error"}], "variable": {"name", "set", "status"?, "verified"?}, "default_key", "uses", "ready", "reason"}`. `status` ∈ `"ready" \| "no api-key" \| "invalid api-key"` |

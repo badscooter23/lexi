@@ -974,9 +974,16 @@ fn _admin<'py>(py: Python<'py>, op: &str, args: &Bound<'py, PyAny>) -> PyResult<
                 .map_err(e)?
         }
         "sessions.remove" => {
-            let id = a.str("id")?;
-            lexi_host::sessions::remove_session(id).map_err(e)?;
-            json!({ "removed": id })
+            let ids: Vec<String> =
+                a.0.get("ids")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect();
+            let dry_run = a.0.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+            lexi_host::sessions::remove_sessions(&ids, a.opt_str("older_than"), dry_run)
+                .map_err(e)?
         }
         "sessions.carry" => {
             let turn = a.0.get("turn").and_then(Value::as_u64).unwrap_or(0) as usize;

@@ -399,6 +399,18 @@
     .session-composer-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 6px; }
     .session-composer-actions #sessionComposerNote { margin-right: auto; font-size: 0.82rem; }
     .session-row-meta { color: var(--muted); font-size: 0.82rem; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .session-list-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; border-top: 1px solid var(--border); padding-top: 8px; margin-top: 6px; font-size: 0.84rem; }
+    .session-list-foot .grow { margin-right: auto; color: var(--muted); }
+    .session-list-foot .btn { padding: 3px 10px; font-size: 0.8rem; }
+    .session-list-foot select { margin: 0; padding: 2px 6px; font-size: 0.82rem; }
+    .prompt-row .session-tick { margin: 0; flex: none; }
+    .prompt-row.ticked { background: var(--input-bg); }
+    .prompt-name .pin-mark { color: var(--accent); margin-right: 4px; }
+    .icon-btn.session-act.on { color: var(--accent); }
+    .session-cleanup p { margin: 0 0 8px; }
+    .session-cleanup .row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .session-cleanup .row input { width: 80px; margin: 0; }
+    .session-cleanup hr { border: 0; border-top: 1px solid var(--border); margin: 12px 0; }
     .prompt-list-head {
       display: flex;
       align-items: center;
@@ -2531,6 +2543,21 @@
             </div>
           </div>
           <div class="prompt-rows" id="sessionList"><div class="muted prompt-empty">No sessions yet.</div></div>
+          <div class="session-list-foot" id="sessionListFoot" hidden>
+            <span class="grow" id="sessionTotals"></span>
+            <select id="sessionSort" aria-label="Order" data-tip="The order: the most recently used first, or the largest first">
+              <option value="recent">Recent</option>
+              <option value="size">Largest</option>
+            </select>
+            <button type="button" class="btn btn-ghost" id="sessionSelectBtn" data-cmd="session-delete-several" data-tip="Tick sessions to delete several at once">Select</button>
+            <button type="button" class="btn btn-ghost" id="sessionCleanupBtn" data-cmd="session-cleanup" data-tip="How many sessions to keep, and delete the ones you haven't used lately">Clean up…</button>
+          </div>
+          <div class="session-list-foot" id="sessionSelectBar" hidden>
+            <span class="grow" id="sessionSelCount">None ticked</span>
+            <button type="button" class="btn btn-ghost" id="sessionSelAllBtn" data-cmd="none" data-tip="Tick every session shown (or untick them all)">All</button>
+            <button type="button" class="btn btn-danger" id="sessionSelDeleteBtn" data-cmd="session-delete-several" data-tip="Delete the ticked sessions, pinned ones too" disabled>Delete</button>
+            <button type="button" class="btn btn-ghost" id="sessionSelCancelBtn" data-cmd="none" data-tip="Stop selecting">Done</button>
+          </div>
         </section>
 
         <div class="pane-split-divider" id="sessionSplitDivider" data-tip="Drag to give the list or the conversation more room"></div>
@@ -4259,6 +4286,7 @@
       edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
       chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
       refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
+      pin: '<path d="M12 17v5"/><path d="M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9A2 2 0 0 1 15 10.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
       trash: '<path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/>',
     };
     const icon = (name) => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -5527,6 +5555,19 @@
       }),
       'session-show': (el) => ({ cli: [cliLine('session show', el.dataset.id)], py: [pyCall('sessions.get', [el.dataset.id])] }),
       'session-delete': (el) => ({ cli: [cliLine('session rm', el.dataset.id)], py: [pyCall('sessions.remove', [el.dataset.id])] }),
+      'session-pin': (el) => {
+        const x = sessionList.find((y) => y.id === el.dataset.id);
+        const on = !(x && x.pinned);
+        return { cli: [cliLine(on ? 'session pin' : 'session unpin', el.dataset.id)], py: [pyCall('sessions.pin', [el.dataset.id], { pinned: on ? undefined : { ph: 'False' } })] };
+      },
+      'session-delete-several': () => {
+        const ids = sessionTicked.size ? [...sessionTicked] : [{ ph: 'ID' }, { ph: 'ID' }];
+        return { cli: [cliLine('session rm', ...ids.map(shArg))], py: [pyCall('sessions.remove', ids)] };
+      },
+      'session-cleanup': () => ({
+        cli: [cliLine('config set sessions_keep', String(sessionKeep ?? 100)), cliLine('session rm --older-than 30d --dry-run'), cliLine('session rm --older-than 30d')],
+        py: [pyCall('config.set', ['sessions_keep', Number(sessionKeep ?? 100)]), pyCall('sessions.remove', [], { older_than: '30d', dry_run: true })],
+      }),
       'prompt-new': () => promptSave({ ph: 'NAME' }, ''),
       'prompt-save': () => {
         const e = collectEditor();
@@ -6728,6 +6769,7 @@
     // reply arrives.
     const sessionListEl = document.getElementById('sessionList');
     const sessionFilterEl = document.getElementById('sessionFilter');
+    const sessionSortEl = document.getElementById('sessionSort');
     const sessionViewEl = document.getElementById('sessionView');
     const sessionEmptyEl = document.getElementById('sessionEmpty');
     const sessionTitleEl = document.getElementById('sessionTitle');
@@ -6738,6 +6780,9 @@
     const sessionStopBtn = document.getElementById('sessionStopBtn');
     const sessionNoteEl = document.getElementById('sessionComposerNote');
     let sessionList = [];
+    let sessionKeep = null;         // `sessions_keep` (0 keeps all)
+    let sessionSelecting = false;   // the list shows tick boxes
+    const sessionTicked = new Set(); // ids ticked while selecting
     let currentSession = null;      // the open session, as saved
     let sessionRunning = null;      // {requestId, turn} while a turn runs
     const replyTabShown = {};       // `${sessionId}:${turn}` → participant shown
@@ -6751,9 +6796,22 @@
     const sessionIconBtn = (act, id, cmd, ico, tip) => `<button type="button" class="icon-btn session-act${act === 'delete' ? ' danger' : ''}" data-act="${act}" data-id="${esc(id)}" data-cmd="${cmd}" aria-label="${esc(tip)}" data-tip="${esc(tip)}">${icon(ico)}</button>`;
     const when = (iso) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '');
 
+    // `1.2 MB` / `850 KB` / `120 B`.
+    function sizeText(n) {
+      if (!(n >= 1000)) return `${n || 0} B`;
+      const units = ['KB', 'MB', 'GB', 'TB'];
+      let v = n / 1000; let u = 0;
+      while (v >= 1000 && u < units.length - 1) { v /= 1000; u += 1; }
+      return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[u]}`;
+    }
+    function takeSessionList(r) {
+      sessionList = r.sessions || [];
+      if (r.keep !== undefined && r.keep !== null) sessionKeep = Number(r.keep);
+      for (const id of [...sessionTicked]) if (!sessionList.some((x) => x.id === id)) sessionTicked.delete(id);
+    }
     async function loadSessions(announce = false) {
       try {
-        sessionList = (await api('/api/sessions', { method: 'GET' })).sessions || [];
+        takeSessionList(await api('/api/sessions', { method: 'GET' }));
         if (announce) setStatus(`Loaded ${sessionList.length} session${sessionList.length === 1 ? '' : 's'}.`);
       } catch (err) {
         setStatus(err.message, 'error');
@@ -6765,7 +6823,9 @@
 
     function renderSessionList() {
       const f = sessionFilterEl.value.trim().toLowerCase();
-      const shown = f ? sessionList.filter((x) => (x.title || '').toLowerCase().includes(f)) : sessionList;
+      let shown = f ? sessionList.filter((x) => (x.title || '').toLowerCase().includes(f)) : sessionList.slice();
+      if (sessionSortEl.value === 'size') shown.sort((a, b) => (b.size || 0) - (a.size || 0));
+      renderSessionFoot();
       if (!sessionList.length) {
         sessionListEl.innerHTML = '<div class="muted prompt-empty">No sessions yet. Click <strong>+ New</strong> to start one.</div>';
         return;
@@ -6774,15 +6834,143 @@
         sessionListEl.innerHTML = `<div class="muted prompt-empty">No session has “${esc(sessionFilterEl.value.trim())}”.</div>`;
         return;
       }
-      sessionListEl.innerHTML = shown.map((x) => `<div class="prompt-row${currentSession && currentSession.id === x.id ? ' selected' : ''}" data-id="${esc(x.id)}">
+      sessionListEl.innerHTML = shown.map((x) => `<div class="prompt-row${currentSession && currentSession.id === x.id ? ' selected' : ''}${sessionTicked.has(x.id) ? ' ticked' : ''}" data-id="${esc(x.id)}">
+          ${sessionSelecting ? `<input type="checkbox" class="session-tick" aria-label="Tick ${esc(x.title || 'Untitled session')}"${sessionTicked.has(x.id) ? ' checked' : ''}>` : ''}
           <div class="prompt-row-main">
-            <div class="prompt-row-head"><span class="prompt-name">${esc(x.title || 'Untitled session')}</span></div>
-            <div class="session-row-meta">${esc(when(x.updated))} · ${x.turns} turn${x.turns === 1 ? '' : 's'} · ${esc((x.participants || []).join(', '))}</div>
+            <div class="prompt-row-head"><span class="prompt-name">${x.pinned ? `<span class="pin-mark" data-tip="Pinned: kept until you delete it">${icon('pin')}</span>` : ''}${esc(x.title || 'Untitled session')}</span></div>
+            <div class="session-row-meta">${esc(when(x.updated))} · ${x.turns} turn${x.turns === 1 ? '' : 's'} · ${esc(sizeText(x.size))} · ${esc((x.participants || []).join(', '))}</div>
           </div>
-          <div class="prompt-row-actions">
+          ${sessionSelecting ? '' : `<div class="prompt-row-actions">
+            ${sessionIconBtn('pin', x.id, 'session-pin', 'pin', x.pinned ? 'Unpin the session' : 'Pin the session: never removed to keep the last ones, or by Clean up').replace('session-act', `session-act${x.pinned ? ' on' : ''}`)}
             ${sessionIconBtn('delete', x.id, 'session-delete', 'trash', 'Delete the session')}
-          </div>
+          </div>`}
         </div>`).join('');
+    }
+
+    // The list's foot: the count and total size, or (selecting) what's ticked.
+    function renderSessionFoot() {
+      const foot = document.getElementById('sessionListFoot');
+      const bar = document.getElementById('sessionSelectBar');
+      foot.hidden = sessionSelecting || !sessionList.length;
+      bar.hidden = !sessionSelecting;
+      const total = sessionList.reduce((n, x) => n + (x.size || 0), 0);
+      const pinned = sessionList.filter((x) => x.pinned).length;
+      document.getElementById('sessionTotals').textContent =
+        `${sessionList.length} session${sessionList.length === 1 ? '' : 's'}${pinned ? ` (${pinned} pinned)` : ''} · ${sizeText(total)}`;
+      const ticked = sessionList.filter((x) => sessionTicked.has(x.id));
+      const size = ticked.reduce((n, x) => n + (x.size || 0), 0);
+      document.getElementById('sessionSelCount').textContent = ticked.length
+        ? `${ticked.length} ticked · ${sizeText(size)}` : 'None ticked';
+      const del = document.getElementById('sessionSelDeleteBtn');
+      del.disabled = !ticked.length;
+      del.textContent = ticked.length ? `Delete ${ticked.length}` : 'Delete';
+    }
+
+    function setSessionSelecting(on) {
+      sessionSelecting = on;
+      if (!on) sessionTicked.clear();
+      renderSessionList();
+    }
+
+    // After deleting: close the open one if it went, and open the latest.
+    async function afterSessionsRemoved(ids) {
+      if (currentSession && ids.includes(currentSession.id)) showSession(null);
+      await loadSessionListQuietly();
+      if (!currentSession && sessionList.length) openSession(sessionList[0].id);
+    }
+
+    async function deleteTickedSessions() {
+      const ticked = sessionList.filter((x) => sessionTicked.has(x.id));
+      if (!ticked.length) return;
+      if (sessionRunning && currentSession && sessionTicked.has(currentSession.id)) { setStatus('Wait for the turn to finish (or Stop it) first.', 'warn'); return; }
+      const pinned = ticked.filter((x) => x.pinned).length;
+      const size = sizeText(ticked.reduce((n, x) => n + (x.size || 0), 0));
+      const what = ticked.length === 1 ? `"${ticked[0].title || 'Untitled session'}"` : `${ticked.length} sessions`;
+      if (!(await confirmDialog(`Delete ${ticked.length === 1 ? 'the session' : `${ticked.length} sessions`}?`,
+        `Delete ${what} (${size}) and their replies${pinned ? `, ${pinned} of them pinned` : ''}? This can't be undone.`, 'Delete'))) return;
+      try {
+        const r = await api('/api/sessions/remove', { method: 'POST', body: JSON.stringify({ ids: ticked.map((x) => x.id) }) });
+        sessionTicked.clear();
+        sessionSelecting = false;
+        await afterSessionsRemoved(r.removed || []);
+        setStatus(`Deleted ${r.removed.length} session${r.removed.length === 1 ? '' : 's'} (${sizeText(r.freed)}).`, 'success');
+      } catch (err) { setStatus(err.message, 'error'); }
+    }
+
+    async function toggleSessionPin(id) {
+      const x = sessionList.find((y) => y.id === id);
+      const on = !(x && x.pinned);
+      try {
+        const s = await api('/api/sessions/update', { method: 'POST', body: JSON.stringify({ id, patch: { pinned: on } }) });
+        if (currentSession && currentSession.id === id) currentSession = s;
+        await loadSessionListQuietly();
+        setStatus(on ? `Pinned "${s.title || 'Untitled session'}": it's kept until you delete it.` : `Unpinned "${s.title || 'Untitled session'}".`, 'success');
+      } catch (err) { setStatus(err.message, 'error'); }
+    }
+
+    // Clean up: how many sessions to keep (`sessions_keep`), and delete the
+    // unpinned ones not used for some days (previewed with a dry run).
+    async function openSessionCleanup() {
+      const body = document.createElement('div');
+      body.className = 'session-cleanup';
+      body.innerHTML = `
+        <p>Starting a session keeps the last sessions you used, and removes older ones past this many. Pinned sessions don't count and are never removed.</p>
+        <div class="row"><label for="scKeep">Keep the last</label><input id="scKeep" type="number" min="0" step="1" value="${esc(String(sessionKeep ?? 100))}"><span>sessions (0 keeps all)</span>
+          <button type="button" class="btn btn-ghost" id="scKeepSave" data-cmd="session-cleanup" data-tip="Save how many sessions to keep">Save</button></div>
+        <hr>
+        <p>Delete the unpinned sessions you haven't used for</p>
+        <div class="row"><input id="scDays" type="number" min="0" step="1" value="30"><span>days</span></div>
+        <p class="muted" id="scPreview">…</p>`;
+      const daysEl = body.querySelector('#scDays');
+      const previewEl = body.querySelector('#scPreview');
+      let preview = null;
+      const days = () => (/^\d+$/.test(daysEl.value.trim()) ? Number(daysEl.value.trim()) : null);
+      async function refreshPreview() {
+        const d = days();
+        if (d === null) { previewEl.textContent = 'Give a whole number of days.'; preview = null; return; }
+        try {
+          preview = await api('/api/sessions/remove', { method: 'POST', body: JSON.stringify({ older_than: `${d}d`, dry_run: true }) });
+          const n = preview.removed.length;
+          const kept = preview.kept_pinned.length;
+          previewEl.textContent = (n ? `That deletes ${n} session${n === 1 ? '' : 's'} (${sizeText(preview.freed)}).` : 'No unpinned session is that old.')
+            + (kept ? ` ${kept} pinned session${kept === 1 ? ' is' : 's are'} kept.` : '');
+        } catch (err) { preview = null; previewEl.textContent = err.message; }
+      }
+      daysEl.addEventListener('input', refreshPreview);
+      body.querySelector('#scKeepSave').addEventListener('click', async () => {
+        const raw = body.querySelector('#scKeep').value.trim();
+        if (!/^\d+$/.test(raw)) { setStatus('How many sessions to keep is a whole number (0 keeps all).', 'error'); return; }
+        try {
+          const saved = await api('/api/config', { method: 'POST', body: JSON.stringify({ sessions_keep: Number(raw) }) });
+          sessionKeep = Number(saved.sessions_keep);
+          setStatus(sessionKeep === 0 ? 'Every session is kept.' : `Starting a session keeps the last ${sessionKeep} (and the pinned ones).`, 'success');
+        } catch (err) { setStatus(err.message, 'error'); }
+      });
+      refreshPreview();
+      const r = await openDialog({
+        title: 'Clean up sessions',
+        body,
+        okLabel: 'Delete',
+        danger: true,
+        onOk: async () => {
+          const d = days();
+          if (d === null) throw new Error('Give a whole number of days.');
+          if (sessionRunning) throw new Error('Wait for the turn to finish (or Stop it) first.');
+          return api('/api/sessions/remove', { method: 'POST', body: JSON.stringify({ older_than: `${d}d` }) });
+        },
+      });
+      if (!r || r === true) return;
+      await afterSessionsRemoved(r.removed || []);
+      setStatus(r.removed.length ? `Deleted ${r.removed.length} session${r.removed.length === 1 ? '' : 's'} (${sizeText(r.freed)}).` : 'No session was that old.', r.removed.length ? 'success' : 'muted');
+    }
+
+    // Starting a session past `sessions_keep` removes old ones: say which.
+    function noteRemovedSessions(s) {
+      const n = (s.removed_sessions || []).length;
+      if (!n) return false;
+      if (currentSession && s.removed_sessions.includes(currentSession.id)) showSession(null);
+      setStatus(`Removed ${n} old session${n === 1 ? '' : 's'} to keep the last ${sessionKeep ?? 100}. Pin a session to keep it, or change this in Clean up….`, 'warn');
+      return true;
     }
 
     function showSession(s) {
@@ -6854,7 +7042,7 @@
       }
     }
     async function loadSessionListQuietly() {
-      try { sessionList = (await api('/api/sessions', { method: 'GET' })).sessions || []; } catch { /* keep */ }
+      try { takeSessionList(await api('/api/sessions', { method: 'GET' })); } catch { /* keep */ }
       renderSessionList();
     }
 
@@ -7130,7 +7318,7 @@
         await loadSessionListQuietly();
         showSession(s);
         sessionInputEl.focus();
-        setStatus(`Started a session with ${s.participants.map((p) => p.label).join(', ')}.`, 'success');
+        if (!noteRemovedSessions(s)) setStatus(`Started a session with ${s.participants.map((p) => p.label).join(', ')}.`, 'success');
       } catch (err) {
         setStatus(err.message, 'error');
       }
@@ -7259,6 +7447,7 @@
       updateSessionComposer();
       if (result) {
         showSession(result);
+        noteRemovedSessions(result);
         loadSessionListQuietly();
       } else {
         try { showSession(await api('/api/sessions/get', { method: 'POST', body: JSON.stringify({ id: s.id }) })); } catch { renderTranscript(); }
@@ -7406,7 +7595,14 @@
     sessionListEl.addEventListener('click', async (e) => {
       const row = e.target.closest('.prompt-row');
       if (!row) return;
+      if (sessionSelecting) {
+        const id = row.dataset.id;
+        if (sessionTicked.has(id)) sessionTicked.delete(id); else sessionTicked.add(id);
+        renderSessionList();
+        return;
+      }
       const btn = e.target.closest('.session-act');
+      if (btn && btn.dataset.act === 'pin') { toggleSessionPin(row.dataset.id); return; }
       if (btn && btn.dataset.act === 'delete') {
         const x = sessionList.find((y) => y.id === row.dataset.id);
         if (!(await confirmDialog('Delete the session?', `Delete "${(x && x.title) || 'Untitled session'}" and its replies? This can't be undone.`, 'Delete'))) return;
@@ -7421,6 +7617,18 @@
       }
       openSession(row.dataset.id);
     });
+    sessionSortEl.addEventListener('change', renderSessionList);
+    document.getElementById('sessionSelectBtn').addEventListener('click', () => setSessionSelecting(true));
+    document.getElementById('sessionSelCancelBtn').addEventListener('click', () => setSessionSelecting(false));
+    document.getElementById('sessionSelDeleteBtn').addEventListener('click', deleteTickedSessions);
+    document.getElementById('sessionSelAllBtn').addEventListener('click', () => {
+      const f = sessionFilterEl.value.trim().toLowerCase();
+      const shown = (f ? sessionList.filter((x) => (x.title || '').toLowerCase().includes(f)) : sessionList).map((x) => x.id);
+      if (shown.every((id) => sessionTicked.has(id))) shown.forEach((id) => sessionTicked.delete(id));
+      else shown.forEach((id) => sessionTicked.add(id));
+      renderSessionList();
+    });
+    document.getElementById('sessionCleanupBtn').addEventListener('click', openSessionCleanup);
     sessionParticipantsEl.addEventListener('click', async (e) => {
       const btn = e.target.closest('button');
       if (!btn || !currentSession) return;

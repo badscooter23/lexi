@@ -1,6 +1,6 @@
 # Chat Sessions, Judging and Synthesis — Design
 
-**Status:** accepted · 2026-11-28 · decisions settled (§13) · steps 1 (the thread format), 2 (sessions in the runtime, CLI and Python) 3 (the desktop Chat tab), 4 (judging and synthesis), tools (§3.7) and 5 (image replies, and the near-the-limit notice with compress and prune) implemented
+**Status:** accepted · 2026-11-28 · decisions settled (§13) · steps 1 (the thread format), 2 (sessions in the runtime, CLI and Python) 3 (the desktop Chat tab), 4 (judging and synthesis), tools (§3.7), 5 (image replies, and the near-the-limit notice with compress and prune) and 6 (retention and space) implemented
 **Scope:** multi-turn, multi-model chat sessions: the session record, what
 each model sees, judging and synthesizing replies, per-reply stats and a
 scoreboard — in the runtime (`lexi-host`), the CLI, the Python library and
@@ -288,6 +288,31 @@ judges they came from.
 - **Deleting:** one at a time, or several: tick sessions in the list and
   delete them, or delete those older than a date; pinned ones are skipped
   unless ticked.
+
+**As built (step 6).** The index (`sessions/index.json`, `{version: 1,
+sessions: {id: {mtime, len, summary}}}`) is only a cache: an entry is used
+while its `session.json` has the same modification time and length, else
+the file is read again, so nothing that writes a session has to update it.
+A summary is `{id, title, created, updated, turns, participants, pinned,
+size}`; `size` counts every file in the session's folder (a reply's files
+are written with the session, so the file changes with them). Pinned
+sessions don't count toward `sessions_keep`: it's the last N *unpinned*
+ones that are kept, by `updated`, and the one just started is never
+removed; `new_session` (and `new_session_from_summary`) return the ids
+removed as `removed_sessions` (not saved), which the CLI and the app say.
+Pinning is `update_session {pinned}` and leaves `updated` alone, so it
+doesn't move the session up the list. `updated` and `created` are written
+to the millisecond, so sessions used in the same second still sort by when
+(older files have whole seconds). `remove_sessions(ids, older_than,
+dry_run)` deletes the named ones, pinned or not, and the unpinned ones last
+used before `older_than` (`30d`, or a UTC date or time, compared with
+`updated`), returning `{removed, freed, kept_pinned, dry_run}`. CLI: `session
+list [--sort size]` (a Size column and the total), `session pin|unpin`,
+`session rm [ID…] [--older-than 30d|DATE] [--dry-run]`, `config set
+sessions_keep N`. Desktop: each row's size, a pin button and a pin mark;
+under the list the count and total, **Recent/Largest**, **Select** (tick
+rows, **Delete N**) and **Clean up…** (the keep-N setting, and delete the
+unpinned sessions not used for some days, previewed with a dry run).
 
 ## 8. Participants and settings
 

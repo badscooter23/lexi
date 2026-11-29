@@ -28,6 +28,10 @@ pub fn settings() -> Result<Map<String, Value>, HostError> {
         "request_timeout".into(),
         Value::from(config::DEFAULT_REQUEST_TIMEOUT),
     );
+    merged.insert(
+        "sessions_keep".into(),
+        Value::from(crate::sessions::DEFAULT_SESSIONS_KEEP),
+    );
     if let Value::Object(saved) = config::load_config()? {
         merged.extend(saved);
     }

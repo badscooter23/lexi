@@ -162,8 +162,18 @@ def test_a_session_sends_each_turn_and_keeps_the_thread(mock):
     assert "summary" not in s
     n = lexi.sessions.new_from(s["id"])
     assert n["id"] != s["id"] and n["summary"]["from"] == s["id"]
-    lexi.sessions.remove(n["id"])
-    lexi.sessions.remove(s["id"])
+    # Pinning, sizes and deleting several.
+    p = lexi.sessions.pin(s["id"])
+    assert p["pinned"] is True
+    listed = {x["id"]: x for x in lexi.sessions.list()}
+    assert listed[s["id"]]["pinned"] is True and listed[s["id"]]["size"] > 0
+    assert lexi.sessions.list()[0]["id"] == n["id"]  # pinning didn't move it up
+    r = lexi.sessions.remove(older_than="2000-01-01", dry_run=True)
+    assert r["removed"] == [] and r["dry_run"] is True
+    with pytest.raises(ValueError):
+        lexi.sessions.remove()
+    r = lexi.sessions.remove(n["id"], s["id"])
+    assert sorted(r["removed"]) == sorted([n["id"], s["id"]]) and r["freed"] > 0
     assert lexi.sessions.list() == []
 
 

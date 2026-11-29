@@ -358,11 +358,33 @@ lexi session send [OPTIONS] [TEXT]...
 
 Aliases: `ls`
 
-List the sessions, the most recently used first
+List the sessions, the most recently used first, with each one's size on disk and the total
 
 ```
-lexi session list
+lexi session list [OPTIONS]
 ```
+
+- `--sort` — The order: recent (the most recently used first) or size (the largest first)
+
+#### `session pin`
+
+Pin a session: it's never removed to keep the last `sessions_keep` (config.json, default 100) or by `session rm --older-than`
+
+```
+lexi session pin [ID]
+```
+
+- `<ID>` — The session (default: the latest)
+
+#### `session unpin`
+
+Unpin a session
+
+```
+lexi session unpin [ID]
+```
+
+- `<ID>` — The session (default: the latest)
 
 #### `session show`
 
@@ -449,13 +471,15 @@ lexi session prune [OPTIONS] --turns <TURNS>
 
 Aliases: `del`, `delete`
 
-Delete sessions and their files
+Delete sessions and their files: the ones named (pinned or not), and with --older-than every unpinned one last used before then
 
 ```
-lexi session rm <IDS>...
+lexi session rm [OPTIONS] [IDS]...
 ```
 
 - `<IDS>`
+- `--older-than` — Also every unpinned session last used before this: a number of days (30d) or a UTC date (2026-11-01)
+- `--dry-run` — Only say what would be deleted
 
 ## `prompts`
 

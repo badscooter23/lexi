@@ -256,9 +256,8 @@ async fn usage_compress_prune_and_a_new_session_from_a_summary() {
     assert_eq!(n["summary"]["from"], id);
     assert_eq!(n["participants"].as_array().unwrap().len(), 2);
     assert_eq!(n["synthesizer"]["provider"], "s");
-    // (Named: two sessions updated in the same second sort either way.)
-    let nid = n["id"].as_str().unwrap().to_string();
-    ok(h, &["session", "send", "-s", &nid, "Hello again"]).await;
+    // It's the latest, even when started in the same second.
+    ok(h, &["session", "send", "Hello again"]).await;
     let ab = bodies(&server, "/a/messages").await;
     let m = ab.last().unwrap()["messages"].as_array().unwrap().clone();
     assert_eq!(m.len(), 1);

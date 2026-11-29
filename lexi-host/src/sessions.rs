@@ -16,7 +16,10 @@
 //!
 //! Stored as `sessions/<id>/session.json` in the Lexi home; files a reply
 //! produces (images) go beside it. API keys are never stored, only a key's
-//! name.
+//! name. `sessions/index.json` caches each session's summary and size on
+//! disk. Starting a session keeps the last `sessions_keep` (config.json,
+//! default 100; 0 keeps all) unpinned ones; pinned sessions are never
+//! removed that way (§7).
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -70,8 +73,15 @@ pub(crate) fn utc_iso(secs: u64) -> String {
     )
 }
 
+/// Now as `YYYY-MM-DDTHH:MM:SS.mmmZ`: to the millisecond, so sessions used
+/// in the same second still sort by when (older files have whole seconds,
+/// which sort the same way except within that second).
 fn now_iso() -> String {
-    utc_iso(now_secs())
+    let t = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = utc_iso(t.as_secs());
+    format!("{}.{:03}Z", secs.trim_end_matches('Z'), t.subsec_millis())
 }
 
 /// A new session id: the UTC time, and a short suffix so two made in the
@@ -164,8 +174,26 @@ fn write_session(s: &Value) -> Result<(), HostError> {
 }
 
 /// Start a session: `spec` is `{title?, system?, participants: [{provider,
-/// key?, model?, settings?}…]}` (at least one). Returns the session.
+/// key?, model?, settings?}…]}` (at least one). Returns the session; past
+/// `sessions_keep`, the least recently used unpinned sessions are removed
+/// and listed in its `removed_sessions` (not saved).
 pub fn new_session(spec: &Value) -> Result<Value, HostError> {
+    let s = create_session(spec)?;
+    Ok(with_retention(s))
+}
+
+/// Remove what [`keep_last`] says, and note it on `s` (the new session,
+/// which is never removed).
+fn with_retention(mut s: Value) -> Value {
+    let id = s["id"].as_str().unwrap_or_default().to_string();
+    let removed = keep_last(&id);
+    if !removed.is_empty() {
+        s["removed_sessions"] = json!(removed);
+    }
+    s
+}
+
+fn create_session(spec: &Value) -> Result<Value, HostError> {
     let list = spec
         .get("participants")
         .and_then(Value::as_array)
@@ -284,8 +312,8 @@ pub fn get_session(id: &str) -> Result<Value, HostError> {
 }
 
 /// A session's summary: `{id, title, created, updated, turns, participants:
-/// [label…]}`.
-fn summary(s: &Value) -> Value {
+/// [label…], pinned, size}` (`size`: bytes on disk, its files included).
+fn summary(s: &Value, size: u64) -> Value {
     json!({
         "id": s["id"],
         "title": s["title"],
@@ -298,29 +326,208 @@ fn summary(s: &Value) -> Value {
             .flatten()
             .map(|p| p["label"].clone())
             .collect::<Vec<_>>(),
+        "pinned": s["pinned"].as_bool().unwrap_or(false),
+        "size": size,
     })
 }
 
-/// Every session's summary, the most recently used first.
-pub fn list_sessions() -> Result<Vec<Value>, HostError> {
+/// The bytes of every file under `dir`.
+fn dir_size(dir: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_size(&e.path()),
+            Ok(_) => e.metadata().map_or(0, |m| m.len()),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+/// A file's modification time in nanoseconds (0 when unknown).
+fn mtime_ns(m: &std::fs::Metadata) -> u64 {
+    m.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as u64)
+}
+
+/// The version of `sessions/index.json`.
+const INDEX_VERSION: u64 = 1;
+
+/// Every session's summary, from `sessions/index.json` where its file
+/// hasn't changed since (same modification time and length), else read
+/// again; the index is rewritten when anything changed. Unordered.
+fn indexed_sessions() -> Result<Vec<Value>, HostError> {
     let dir = sessions_dir();
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let index_path = dir.join("index.json");
+    let old: Map<String, Value> = std::fs::read_to_string(&index_path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(|v| v["version"] == INDEX_VERSION)
+        .and_then(|mut v| v.get_mut("sessions").map(Value::take))
+        .and_then(|v| match v {
+            Value::Object(m) => Some(m),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let mut fresh = Map::new();
+    let mut changed = false;
     let mut out = Vec::new();
-    if dir.exists() {
-        for ent in std::fs::read_dir(&dir)? {
-            let ent = ent?;
-            let id = ent.file_name().to_string_lossy().to_string();
-            if let Ok(s) = read_session(&id) {
-                out.push(summary(&s));
+    for ent in std::fs::read_dir(&dir)? {
+        let ent = ent?;
+        if !ent.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let id = ent.file_name().to_string_lossy().to_string();
+        let Ok(meta) = std::fs::metadata(ent.path().join("session.json")) else {
+            continue;
+        };
+        let (mtime, len) = (mtime_ns(&meta), meta.len());
+        let entry = match old.get(&id) {
+            Some(e) if e["mtime"] == mtime && e["len"] == len && e["summary"].is_object() => {
+                e.clone()
             }
+            _ => {
+                let Ok(s) = read_session(&id) else {
+                    continue;
+                };
+                changed = true;
+                json!({ "mtime": mtime, "len": len, "summary": summary(&s, dir_size(&ent.path())) })
+            }
+        };
+        out.push(entry["summary"].clone());
+        fresh.insert(id, entry);
+    }
+    if changed || fresh.len() != old.len() {
+        // Only a cache: another Lexi writing it at the same time is harmless.
+        let tmp = dir.join(format!("index.json.{}.tmp", std::process::id()));
+        let body = json!({ "version": INDEX_VERSION, "sessions": fresh });
+        if std::fs::write(&tmp, body.to_string()).is_ok() {
+            let _ = std::fs::rename(&tmp, &index_path);
         }
     }
-    out.sort_by(|a, b| {
+    Ok(out)
+}
+
+/// Every session's summary (`{id, title, created, updated, turns,
+/// participants, pinned, size}`), the most recently used first.
+pub fn list_sessions() -> Result<Vec<Value>, HostError> {
+    let mut all = indexed_sessions()?;
+    all.sort_by(|a, b| {
         b["updated"]
             .as_str()
             .cmp(&a["updated"].as_str())
             .then(b["id"].as_str().cmp(&a["id"].as_str()))
     });
-    Ok(out)
+    Ok(all)
+}
+
+/// `sessions_keep` when config.json doesn't set it.
+pub const DEFAULT_SESSIONS_KEEP: u64 = 100;
+
+/// How many unpinned sessions to keep (`sessions_keep`; 0 = all).
+fn sessions_keep() -> u64 {
+    config::load_config()
+        .ok()
+        .and_then(|c| c.get("sessions_keep").and_then(config::whole_number))
+        .unwrap_or(DEFAULT_SESSIONS_KEEP)
+}
+
+/// Remove the least recently used unpinned sessions past `sessions_keep`,
+/// never `except` (the one just started). Returns the ids removed. A
+/// session that can't be listed or removed is left alone.
+fn keep_last(except: &str) -> Vec<String> {
+    let keep = sessions_keep();
+    if keep == 0 {
+        return Vec::new();
+    }
+    let Ok(all) = list_sessions() else {
+        return Vec::new();
+    };
+    all.iter()
+        .filter(|s| s["pinned"] != true)
+        .skip(keep as usize)
+        .filter_map(|s| s["id"].as_str())
+        .filter(|id| *id != except)
+        .filter(|id| remove_session(id).is_ok())
+        .map(String::from)
+        .collect()
+}
+
+/// `older_than` as the `updated` time sessions must be before: `30d` (days
+/// ago), or a UTC date or time (`2026-11-01`, `2026-11-01T12:00:00Z`).
+fn cutoff(older_than: &str) -> Result<String, HostError> {
+    let t = older_than.trim();
+    if let Some(days) = t.strip_suffix('d').and_then(|n| n.parse::<u64>().ok()) {
+        return Ok(utc_iso(now_secs().saturating_sub(days * 86_400)));
+    }
+    let b = t.as_bytes();
+    let date = b.len() >= 10
+        && b[..10].iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
+        && (b.len() == 10 || b[10] == b'T');
+    if !date {
+        return Err(HostError::Invalid(format!(
+            "older than {t:?}: give a number of days (30d) or a UTC date (2026-11-01)"
+        )));
+    }
+    Ok(t.to_string())
+}
+
+/// Delete several sessions: the ones named in `ids` (pinned or not), and
+/// every unpinned one last used before `older_than` (see [`cutoff`]).
+/// With `dry_run`, only says what would go. Returns `{removed: [id…],
+/// freed: bytes, kept_pinned: [id…] (old enough, but pinned), dry_run}`.
+pub fn remove_sessions(
+    ids: &[String],
+    older_than: Option<&str>,
+    dry_run: bool,
+) -> Result<Value, HostError> {
+    let all = list_sessions()?;
+    for id in ids {
+        session_dir(id)?;
+        if !all.iter().any(|s| s["id"] == id.as_str()) {
+            return Err(HostError::Invalid(format!("no session {id:?}")));
+        }
+    }
+    let before = older_than.map(cutoff).transpose()?;
+    let mut removed: Vec<&Value> = Vec::new();
+    let mut kept_pinned = Vec::new();
+    for s in &all {
+        let id = s["id"].as_str().unwrap_or_default();
+        let named = ids.iter().any(|x| x == id);
+        let old = before
+            .as_deref()
+            .is_some_and(|b| s["updated"].as_str().is_some_and(|u| u < b));
+        if named {
+            removed.push(s);
+        } else if old && s["pinned"] == true {
+            kept_pinned.push(id);
+        } else if old {
+            removed.push(s);
+        }
+    }
+    if !dry_run {
+        for s in &removed {
+            remove_session(s["id"].as_str().unwrap_or_default())?;
+        }
+    }
+    Ok(json!({
+        "removed": removed.iter().map(|s| s["id"].clone()).collect::<Vec<_>>(),
+        "freed": removed.iter().map(|s| s["size"].as_u64().unwrap_or(0)).sum::<u64>(),
+        "kept_pinned": kept_pinned,
+        "dry_run": dry_run,
+    }))
 }
 
 /// The id of the most recently used session, if there is one.
@@ -334,12 +541,31 @@ pub fn latest_session_id() -> Result<Option<String>, HostError> {
 /// remove?: [participant id or label…], settings?: {participant: {path:
 /// value | null}}, judge?, synthesizer?, auto_judge?, auto_synthesize?,
 /// keep?, tools?: [preset…], participant_tools?: {participant: [preset…] |
-/// null}, summary?: null}` (null removes a setting, the judge, the
-/// synthesizer or the summary; a participant's tools null follows the
-/// session's). Later turns use the changes;
+/// null}, summary?: null, pinned?: bool}` (null removes a setting, the
+/// judge, the synthesizer or the summary; a participant's tools null follows
+/// the session's; a pinned session is never removed to keep the last
+/// `sessions_keep`, and pinning alone doesn't move it up the list). Later turns use the changes;
 /// earlier replies keep what they were sent with. Returns the session.
 pub fn update_session(id: &str, patch: &Value) -> Result<Value, HostError> {
     let mut s = read_session(id)?;
+    if let Some(v) = patch.get("pinned") {
+        let on = v
+            .as_bool()
+            .ok_or_else(|| HostError::Invalid("pinned is true or false".into()))?;
+        match s.as_object_mut() {
+            Some(o) if on => {
+                o.insert("pinned".into(), Value::Bool(true));
+            }
+            Some(o) => {
+                o.remove("pinned");
+            }
+            None => {}
+        }
+    }
+    // Pinning alone isn't using the session: it keeps its place in the list.
+    let only_pin = patch
+        .as_object()
+        .is_some_and(|o| o.keys().all(|k| k == "pinned"));
     if let Some(t) = patch.get("title") {
         s["title"] = t.clone();
     }
@@ -424,7 +650,9 @@ pub fn update_session(id: &str, patch: &Value) -> Result<Value, HostError> {
             "a session needs at least one participant".into(),
         ));
     }
-    s["updated"] = Value::from(now_iso());
+    if !only_pin {
+        s["updated"] = Value::from(now_iso());
+    }
     write_session(&s)?;
     Ok(s)
 }
@@ -1748,15 +1976,33 @@ pub async fn new_session_from_summary<F: FnMut(SessionEvent)>(
             spec[k] = keep(&s[k]);
         }
     }
-    let mut new = new_session(&spec)?;
+    let mut new = create_session(&spec)?;
     new["summary"] = summary;
     write_session(&new)?;
-    Ok(new)
+    Ok(with_retention(new))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_than_is_days_or_a_utc_date() {
+        assert_eq!(cutoff("2026-11-01").unwrap(), "2026-11-01");
+        assert_eq!(
+            cutoff(" 2026-11-01T12:00:00Z ").unwrap(),
+            "2026-11-01T12:00:00Z"
+        );
+        let d = cutoff("0d").unwrap();
+        assert!(d.ends_with('Z') && d.len() == 20, "{d}");
+        assert!(cutoff("30d").unwrap() < d);
+        for bad in ["last week", "2026-1-01", "2026-11-01 12:00", "d", ""] {
+            assert!(cutoff(bad).is_err(), "{bad}");
+        }
+        // Compared with `updated` as text: a date is that day's start.
+        assert!("2026-10-31T23:59:59Z" < "2026-11-01");
+        assert!("2026-11-01T00:00:00Z" >= "2026-11-01");
+    }
 
     #[test]
     fn dates_are_utc() {

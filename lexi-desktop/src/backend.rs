@@ -29,7 +29,12 @@ pub async fn handle(method: &str, path: &str, body: Option<Value>) -> Result<Val
         ("POST", "/api/open-url") => open_url(body.unwrap_or(Value::Null)),
         ("GET", "/api/prompts") => prompts_list(),
         ("GET", "/api/sessions") => lexi_host::sessions::list_sessions()
-            .map(|s| json!({ "sessions": s }))
+            .map(|s| {
+                let keep = lexi_host::admin::settings()
+                    .ok()
+                    .and_then(|c| c.get("sessions_keep").cloned());
+                json!({ "sessions": s, "keep": keep })
+            })
             .map_err(|e| e.to_string()),
         ("POST", p) if p.starts_with("/api/sessions/") => {
             session_op(p, body.unwrap_or(Value::Null))
@@ -1031,7 +1036,8 @@ fn prompt_save(body: Value) -> Result<Value, String> {
 
 /// `POST /api/sessions/{get,new,update,remove,carry}` — chat sessions
 /// (`lexi_host::sessions`): `{id}`, `{participants, title?, system?}`,
-/// `{id, patch}`, `{id}`, `{id, turn, participant | null}`.
+/// `{id, patch}` (`{pinned}` pins), `{id}` or `{ids, older_than?,
+/// dry_run?}`, `{id, turn, participant | null}`.
 fn session_op(path: &str, body: Value) -> Result<Value, String> {
     use lexi_host::sessions;
     let id = || {
@@ -1044,6 +1050,22 @@ fn session_op(path: &str, body: Value) -> Result<Value, String> {
         "get" => sessions::get_session(&id()?),
         "new" => sessions::new_session(&body),
         "update" => sessions::update_session(&id()?, body.get("patch").unwrap_or(&Value::Null)),
+        "remove" if body.get("ids").is_some() || body.get("older_than").is_some() => {
+            let ids: Vec<String> = body
+                .get("ids")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect();
+            sessions::remove_sessions(
+                &ids,
+                body.get("older_than").and_then(Value::as_str),
+                body.get("dry_run")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            )
+        }
         "remove" => {
             let id = id()?;
             sessions::remove_session(&id).map(|()| json!({ "removed": id }))
@@ -1879,6 +1901,62 @@ pub(crate) mod tests {
     /// chosen settings and saves the images to `images_dir`.
     /// Tests that point `$LEXI_HOME` somewhere take turns.
     pub(crate) static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[tokio::test]
+    async fn sessions_list_with_sizes_pin_and_delete_several() {
+        let _env = ENV_LOCK.lock().await;
+        use serde_json::json;
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("LEXI_HOME", home.path());
+        std::env::set_var("LEXI_KEY_STORE", "file");
+        std::fs::create_dir_all(home.path().join("providers")).unwrap();
+        std::fs::write(
+            home.path().join("providers/providers-config.yaml"),
+            "providers:\n  p:\n    url: http://127.0.0.1:9\n    api: messages\n    api_key: k\n",
+        )
+        .unwrap();
+        std::fs::write(home.path().join("config.json"), r#"{"sessions_keep": 2}"#).unwrap();
+        let post = |p: &'static str, b: serde_json::Value| super::handle("POST", p, Some(b));
+        let spec = json!({ "participants": [{ "provider": "p" }] });
+        let a = post("/api/sessions/new", spec.clone()).await.unwrap();
+        let b = post("/api/sessions/new", spec.clone()).await.unwrap();
+        let pinned = post(
+            "/api/sessions/update",
+            json!({ "id": a["id"], "patch": { "pinned": true } }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(pinned["pinned"], true);
+        let c = post("/api/sessions/new", spec.clone()).await.unwrap();
+        assert!(c["removed_sessions"].is_null(), "{c}");
+        // Past the 2 unpinned: b goes, the pinned a stays.
+        let d = post("/api/sessions/new", spec.clone()).await.unwrap();
+        assert_eq!(d["removed_sessions"], json!([b["id"]]));
+        let list = super::handle("GET", "/api/sessions", None).await.unwrap();
+        assert_eq!(list["keep"], 2);
+        let rows = list["sessions"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|r| r["size"].as_u64().unwrap() > 0));
+        // A dry run of "older than" deletes nothing; named ones go.
+        let r = post(
+            "/api/sessions/remove",
+            json!({ "older_than": "0d", "dry_run": true }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r["dry_run"], true);
+        assert_eq!(r["kept_pinned"], json!([a["id"]]));
+        let r = post("/api/sessions/remove", json!({ "ids": [a["id"], c["id"]] }))
+            .await
+            .unwrap();
+        assert_eq!(r["removed"].as_array().unwrap().len(), 2);
+        let r = post("/api/sessions/remove", json!({ "id": d["id"] }))
+            .await
+            .unwrap();
+        assert_eq!(r["removed"], d["id"]);
+        let list = super::handle("GET", "/api/sessions", None).await.unwrap();
+        assert!(list["sessions"].as_array().unwrap().is_empty());
+    }
 
     #[tokio::test]
     async fn images_generate_against_a_mock_provider() {

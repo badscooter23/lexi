@@ -71,8 +71,18 @@ def new(
 
 def list() -> List[Dict[str, Any]]:
     """Every session's summary (``{id, title, created, updated, turns,
-    participants}``), the most recently used first."""
+    participants, pinned, size}``; ``size`` in bytes, its files included),
+    the most recently used first."""
     return call("sessions.list")
+
+
+def pin(id: Optional[str] = None, pinned: bool = True) -> Dict[str, Any]:
+    """Pin session ``id`` (default: the latest), or unpin it with
+    ``pinned=False``. A pinned session is never removed to keep the last
+    ``sessions_keep`` (config.json, default 100; starting a session past it
+    removes the least recently used unpinned ones) or by ``remove(older_than=)``.
+    Pinning doesn't move it up the list. Returns the session."""
+    return call("sessions.update", id=id, patch={"pinned": bool(pinned)})
 
 
 def get(id: Optional[str] = None) -> Dict[str, Any]:
@@ -202,6 +212,12 @@ def new_from(id: Optional[str] = None, *, summarizer: Optional[Participant] = No
     return _lexi._session_summarize(id, "new", None, who)
 
 
-def remove(id: str) -> Dict[str, Any]:
-    """Delete a session and its files."""
-    return call("sessions.remove", id=id)
+def remove(*ids: str, older_than: Optional[str] = None, dry_run: bool = False) -> Dict[str, Any]:
+    """Delete sessions and their files: the ones named (pinned or not), and
+    with ``older_than`` every unpinned one last used before then (``"30d"``,
+    or a UTC date like ``"2026-11-01"``). ``dry_run`` only says what would
+    go. Returns ``{removed: [id…], freed: bytes, kept_pinned: [id…],
+    dry_run}``."""
+    if not ids and older_than is None:
+        raise ValueError("name the sessions to remove, or give older_than")
+    return call("sessions.remove", ids=[*ids], older_than=older_than, dry_run=dry_run)

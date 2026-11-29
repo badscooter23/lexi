@@ -2251,10 +2251,16 @@ pub fn set_config(updates: &Map) -> Result<Value, HostError> {
 /// `request_timeout` when it isn't set: 5 minutes.
 pub const DEFAULT_REQUEST_TIMEOUT: u64 = 300;
 
-/// A `request_timeout` value as seconds (a number, or its text).
-fn timeout_secs(v: &Value) -> Option<u64> {
+/// A whole-number setting (a number, or its text): `request_timeout`,
+/// `sessions_keep`.
+pub(crate) fn whole_number(v: &Value) -> Option<u64> {
     v.as_u64()
         .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+}
+
+/// A `request_timeout` value as seconds.
+fn timeout_secs(v: &Value) -> Option<u64> {
+    whole_number(v)
 }
 
 tokio::task_local! {
@@ -2307,6 +2313,12 @@ fn set_config_in(home: &Path, updates: &Map) -> Result<Value, HostError> {
             Value::from(timeout_secs(v).ok_or_else(|| {
                 HostError::Invalid(format!(
                     "request_timeout is a whole number of seconds (0 = no limit), not {v}"
+                ))
+            })?)
+        } else if k == "sessions_keep" {
+            Value::from(whole_number(v).ok_or_else(|| {
+                HostError::Invalid(format!(
+                    "sessions_keep is how many sessions to keep, a whole number (0 = all), not {v}"
                 ))
             })?)
         } else if k == KEY_STORE_SETTING {
