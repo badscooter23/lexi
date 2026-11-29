@@ -237,6 +237,25 @@ session prune --turns 4                      # leave turns 1–4 out of what's s
 session new --from 20261128-153012-4f2a      # start over from a summary, with the same participants
 ```
 
+### Coding agents in a session
+
+A participant can be a coding agent, **Claude Code**. It doesn't just answer from
+what it's sent: it reads your project, runs read-only commands there (a test, a
+search) and then answers, and the judge compares its answer with the models'.
+
+```bash
+agents                                                        # is Claude Code installed and signed in?
+session new --with claude-code --with anthropic --judge openai --workspace ~/projects/my-app
+session send "Why does the upload retry test fail on Windows?" # the agent's steps print as it works
+```
+
+It runs the `claude` command you installed, signed in the way you signed in to it
+(`claude auth login`, your Claude subscription or Console account) — not with
+Lexi's Anthropic key, which Lexi keeps out of its way. Each turn it resumes its own
+conversation; it can only read the workspace, and anything it would need your
+approval for is refused and listed. Its settings (`--set p1:max_budget_usd=2`,
+`max_turns`, `effort`) bound a run. See `docs/agent-design.md`.
+
 Participants are `PROVIDER[#KEY][:MODEL]`; their ids are `p1`, `p2`, … in order. An image model's reply is its images, saved in the session's folder; when the conversation carries one, models that take images see it in the next turn, and the rest see a note. When a conversation nears a model's context window (80%), `session send` warns and suggests `compress`, `prune` or `new --from`; a model whose window Lexi doesn't know can be given one in `configured-models.yaml` (`limits: {context_window: 200000}`). A participant's settings use its API's own field names (`api show <api>` lists them). Sessions are kept in `~/.lexi-cli/sessions/`; API keys aren't stored in them, only a key's name.
 
 ## Sending Prompts to Providers

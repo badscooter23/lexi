@@ -30,6 +30,7 @@ pub const TAG_VOCABULARY: &[(&str, &[&str])] = &[
             "rerank",
             "classifier",
             "detector",
+            "agent",
         ],
     ),
     (
@@ -57,6 +58,8 @@ fn kind_io(kind: &str) -> (&'static [&'static str], &'static [&'static str]) {
         "transcription" => (&["audio"], &["text"]),
         "rerank" | "classifier" => (&["text"], &[]),
         "detector" => (&["video"], &[]),
+        // A coding agent (docs/agent-design.md): a task in, an answer out.
+        "agent" => (&["text"], &["text"]),
         _ => (&[], &[]),
     }
 }

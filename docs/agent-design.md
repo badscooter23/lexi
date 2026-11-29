@@ -1,6 +1,6 @@
 # Agents as Session Participants — Design
 
-**Status:** proposed · 2026-11-29 · open questions in §14
+**Status:** accepted · 2026-11-29 · §14 answered as proposed · A1 (Claude Code, read-only) implemented
 **Scope:** coding agents (Claude Code, Codex, later others) as participants in
 a chat session, beside plain models: how Lexi runs them, where they work,
 what they see, what comes back, and how they're judged, in the runtime
@@ -434,6 +434,58 @@ on the maintainer's own sign-ins.
 
 Then the session plan's step 7 (the scoreboard, now counting agents too) and
 step 8 (attachments, for models and agents).
+
+### 13.1 As built: A1
+
+- **Engine:** `lexi_core::agent` (`agent_invocation`, `agent_events`,
+  `validate_process_definition`); the definition format is in
+  `docs/spec/api-definition-v0.md` §11. `kind:agent` joins the tag vocabulary.
+- **Claude Code:** `lexi-core/apis/claude-code.yaml` and the
+  `lexi-core/providers/claude-code.yaml` template.
+  - The message goes on stdin, not as an argument, so a message that
+    starts with `-` or is very long is safe.
+  - `--include-partial-messages` gives live text.
+  - `--permission-prompts none` denies anything that would need approval.
+  - `read` maps to `--permission-mode plan`.
+  - Settings: `max_budget_usd`, `max_turns`, `effort`.
+  - Naming `claude-code` in a session adds its provider (`{template:
+    claude-code}`) when there's none.
+  - An agent provider is ready without a key (`key_names`: `agent: true`,
+    `uses: {signin: true}`).
+- **Running it:** `lexi_host::agent`.
+  - The run's process group is ended when the turn is stopped or times
+    out (on Windows, the process).
+  - `request_timeout` limits how long it may go without sending anything.
+  - Step labels lose the workspace's path and are cut to 120 characters.
+  - `list_agents` runs each CLI's version and sign-in checks (`lexi
+    agents`, `lexi.agents.list()`, `GET /api/agents`).
+- **Sessions:**
+  - A participant's `kind: agent`; the session's `workspace: {path,
+    access}` is `read` only for now, and `~/` is expanded.
+  - The agent is sent the new message alone, the carried answer first when
+    it was someone else's, or the conversation so far on its first run
+    (summary included).
+  - The reply gets `steps`, `denied`, and `agent: {session_id, workspace,
+    access, turns, cost_usd (this turn), cost_total}`.
+  - The judge reads up to 40 steps.
+  - Agents are left out of `session usage` (`agents: [label]`) and of
+    summaries, and can't judge or synthesize.
+- **Surfaces:**
+  - CLI: `session new|edit --workspace`, steps on stderr while `send`
+    runs, `lexi agents`.
+  - Python: `workspace=`, `lexi.agents`.
+  - App: agents in the pick dialog (🤖, sign-in hint, the CLI's model
+    aliases), a workspace line with **Choose…/Change…**, live steps, "What
+    it did", denials, the ⚙ agent settings.
+- **Tests:**
+  - `lexi-cli-rs/tests/agents.rs` and a Python runtime test with a fake
+    `claude` (`tests/fixtures/fake_claude.py`), checking the command line,
+    the folder, resume, cost per turn, the carried answer, the judge's
+    input, failures (a crash, an error result, a denial, silence) and that
+    Lexi's key doesn't reach it.
+  - Conformance: `conformance/cases/agent/claude-code.json`.
+- **Not yet:** images to agents (a warning says so), and killing a Windows
+  run's child processes (a job object).
 
 ## 14. Open questions
 

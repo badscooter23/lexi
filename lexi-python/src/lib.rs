@@ -448,6 +448,31 @@ fn classify_event<'py>(
     to_py(py, &lexi_core::classify_event(event, data, &cfg))
 }
 
+// --- agents (transport: process) ------------------------------------------
+
+#[pyfunction]
+fn agent_invocation<'py>(
+    py: Python<'py>,
+    api_def: &Bound<'py, PyAny>,
+    request: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let out = lexi_core::agent_invocation(&from_py(api_def)?, &from_py(request)?)
+        .map_err(PyValueError::new_err)?;
+    to_py(py, &out)
+}
+
+#[pyfunction]
+fn agent_events<'py>(
+    py: Python<'py>,
+    api_def: &Bound<'py, PyAny>,
+    line: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    to_py(
+        py,
+        &Value::Array(lexi_core::agent_events(&from_py(api_def)?, line)),
+    )
+}
+
 // --- model classification -------------------------------------------------
 
 #[pyfunction]
@@ -565,6 +590,8 @@ fn _lexi(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(upload_path, m)?)?;
     m.add_function(wrap_pyfunction!(parse_sse_block, m)?)?;
     m.add_function(wrap_pyfunction!(classify_event, m)?)?;
+    m.add_function(wrap_pyfunction!(agent_invocation, m)?)?;
+    m.add_function(wrap_pyfunction!(agent_events, m)?)?;
     m.add_function(wrap_pyfunction!(classify_model, m)?)?;
     m.add_function(wrap_pyfunction!(merge_provider_template, m)?)?;
     m.add_function(wrap_pyfunction!(provider_bindings, m)?)?;

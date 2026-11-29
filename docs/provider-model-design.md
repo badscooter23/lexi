@@ -68,7 +68,7 @@ vocabulary is rejected, so typos can't silently change routing.
 |---|---|---|
 | `in:` | `text`, `image`, `audio`, `video`, `document` | accepted input |
 | `out:` | `text`, `image`, `audio`, `video`, `vector` | produced output (`vector` = embeddings) |
-| `kind:` | `chat`, `embedding`, `image-generation`, `speech`, `transcription`, `rerank`, `classifier`, `detector` | what the model is for (one per model) |
+| `kind:` | `chat`, `embedding`, `image-generation`, `speech`, `transcription`, `rerank`, `classifier`, `detector`, `agent` (a coding agent, `docs/agent-design.md`) | what the model is for (one per model) |
 | `feature:` | `tools`, `thinking`, `structured-output`, `web-search`, `streaming`, `background`, `files` | optional abilities |
 | `status:` | `preview`, `deprecated` | lifecycle |
 

@@ -1,0 +1,174 @@
+{
+  "name": "claude-code",
+  "description": "Claude Code headless (claude -p, stream-json): the command line for a first and a resumed read-only run, and the events in each kind of output line.",
+  "api": "claude-code",
+  "invocations": [
+    {
+      "request": {
+        "message": "Why does the test fail?",
+        "workspace": "/w/proj",
+        "access": "read"
+      },
+      "expect": {
+        "argv": [
+          "claude",
+          "-p",
+          "--output-format",
+          "stream-json",
+          "--verbose",
+          "--include-partial-messages",
+          "--permission-prompts",
+          "none",
+          "--permission-mode",
+          "plan"
+        ],
+        "workdir": "/w/proj",
+        "env_remove": [
+          "ANTHROPIC_API_KEY",
+          "ANTHROPIC_AUTH_TOKEN"
+        ],
+        "stdin": "Why does the test fail?"
+      }
+    },
+    {
+      "request": {
+        "message": "And now?",
+        "workspace": "/w/proj",
+        "access": "read",
+        "model": "opus",
+        "agent_session": "5f0c",
+        "system": "Be brief.",
+        "settings": {
+          "max_budget_usd": 2
+        }
+      },
+      "expect": {
+        "argv": [
+          "claude",
+          "-p",
+          "--output-format",
+          "stream-json",
+          "--verbose",
+          "--include-partial-messages",
+          "--permission-prompts",
+          "none",
+          "--model",
+          "opus",
+          "--resume",
+          "5f0c",
+          "--permission-mode",
+          "plan",
+          "--append-system-prompt",
+          "Be brief.",
+          "--max-budget-usd",
+          "2"
+        ],
+        "workdir": "/w/proj",
+        "env_remove": [
+          "ANTHROPIC_API_KEY",
+          "ANTHROPIC_AUTH_TOKEN"
+        ],
+        "stdin": "And now?"
+      }
+    }
+  ],
+  "invocation_errors": [
+    {
+      "request": {
+        "message": "x",
+        "workspace": "/w",
+        "access": "admin"
+      },
+      "contains": "no access \"admin\""
+    }
+  ],
+  "lines": [
+    {
+      "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"5f0c\",\"model\":\"claude-x\",\"cwd\":\"/w/proj\"}",
+      "expect": [
+        {
+          "kind": "session",
+          "id": "5f0c"
+        }
+      ]
+    },
+    {
+      "line": "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Let me look.\"},{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"file_path\":\"/w/proj/src/a.rs\"}},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"cargo test\\n--all\"}}]}}",
+      "expect": [
+        {
+          "kind": "step",
+          "label": "Read /w/proj/src/a.rs"
+        },
+        {
+          "kind": "step",
+          "label": "Bash cargo test"
+        }
+      ]
+    },
+    {
+      "line": "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"It fails \"}}}",
+      "expect": [
+        {
+          "kind": "delta",
+          "text": "It fails "
+        }
+      ]
+    },
+    {
+      "line": "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}}",
+      "expect": []
+    },
+    {
+      "line": "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"ok\"}]}}",
+      "expect": []
+    },
+    {
+      "line": "not json at all",
+      "expect": []
+    },
+    {
+      "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"It fails because…\",\"session_id\":\"5f0c\",\"num_turns\":4,\"duration_ms\":9000,\"total_cost_usd\":0.12,\"usage\":{\"input_tokens\":1200,\"output_tokens\":300},\"permission_denials\":[]}",
+      "expect": [
+        {
+          "kind": "final",
+          "text": "It fails because…",
+          "metadata": {
+            "duration_ms": 9000,
+            "turns": 4,
+            "cost_usd": 0.12,
+            "input_tokens": 1200,
+            "output_tokens": 300,
+            "denied": [],
+            "subtype": "success"
+          }
+        }
+      ]
+    },
+    {
+      "line": "{\"type\":\"result\",\"subtype\":\"error_max_budget_usd\",\"is_error\":true,\"errors\":[\"Over budget\"],\"num_turns\":7,\"total_cost_usd\":2.01}",
+      "expect": [
+        {
+          "kind": "final",
+          "error": "Over budget",
+          "metadata": {
+            "turns": 7,
+            "cost_usd": 2.01,
+            "subtype": "error_max_budget_usd"
+          }
+        }
+      ]
+    },
+    {
+      "line": "{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true}",
+      "expect": [
+        {
+          "kind": "final",
+          "error": "the run stopped: error_during_execution",
+          "metadata": {
+            "subtype": "error_during_execution"
+          }
+        }
+      ]
+    }
+  ]
+}

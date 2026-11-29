@@ -31,6 +31,12 @@ pub fn validate_definition(data: &Value) -> Vec<String> {
         errors.push("Missing or empty 'name' field.".into());
     }
 
+    // An agent (a command, not an HTTP API) has no request or response.
+    if crate::agent::is_process_api(data) {
+        errors.extend(crate::agent::validate_process_definition(data));
+        return errors;
+    }
+
     validate_request(obj.get("request"), &mut errors);
 
     if let Some(presets) = obj.get("tool_presets") {

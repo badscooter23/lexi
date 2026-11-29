@@ -6,6 +6,7 @@
 //! shared runtime beneath the CLI and (later) the Tauri GUI.
 
 pub mod admin;
+pub mod agent;
 pub mod auth;
 pub mod bootstrap;
 pub mod config;

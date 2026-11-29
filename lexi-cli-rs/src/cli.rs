@@ -174,6 +174,9 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: SessionCmd,
     },
+    /// The coding agents Lexi can run as session participants (Claude
+    /// Code): whether each is installed and signed in, and its setup.
+    Agents,
     /// Manage saved prompts.
     Prompts {
         #[command(subcommand)]
@@ -282,7 +285,7 @@ pub enum SessionCmd {
         /// Start from a summary of this session: a model (--summarizer, else
         /// its synthesizer, judge or first participant) summarizes it, and
         /// the new session sends the summary before its first message.
-        #[arg(long, value_name = "ID", conflicts_with_all = ["with", "set", "judge", "synthesizer", "auto_judge", "auto_synthesize", "keep", "tools", "system"])]
+        #[arg(long, value_name = "ID", conflicts_with_all = ["with", "set", "judge", "synthesizer", "auto_judge", "auto_synthesize", "keep", "tools", "system", "workspace"])]
         from: Option<String>,
         /// With --from: the model that writes the summary.
         #[arg(long, value_name = "PROVIDER[#KEY][:MODEL]", requires = "from")]
@@ -317,6 +320,10 @@ pub enum SessionCmd {
         /// web_search (repeatable; `api show API` lists an API's tools).
         #[arg(long = "tool", value_name = "NAME")]
         tools: Vec<String>,
+        /// The folder coding agents (--with claude-code) work in: they read
+        /// it, and run read-only commands there, to answer.
+        #[arg(long, value_name = "PATH")]
+        workspace: Option<String>,
     },
     /// Have the judge rank a turn's replies (default: the last turn).
     Judge {
@@ -437,6 +444,9 @@ pub enum SessionCmd {
         /// P:NAME[,NAME…], P:none, or P:session (follow the session's).
         #[arg(long = "participant-tools", value_name = "P:NAMES")]
         participant_tools: Vec<String>,
+        /// The folder coding agents work in, or `none`.
+        #[arg(long, value_name = "PATH|none")]
+        workspace: Option<String>,
     },
     /// Choose the reply a turn carries into the conversation (what every
     /// participant sees next); without --with, clear the choice.
