@@ -507,9 +507,7 @@ fn space_of(all: &[Value]) -> Value {
     let size: u64 = all.iter().filter_map(|s| s["size"].as_u64()).sum();
     let near_keep = keep > 0 && unpinned * 100 >= keep * kt;
     let near_size = max > 0 && (size as u128) * 100 >= (max as u128) * st as u128;
-    let percent = |used: u64, limit: u64| {
-        (limit > 0).then(|| used as f64 * 100.0 / limit as f64)
-    };
+    let percent = |used: u64, limit: u64| (limit > 0).then(|| used as f64 * 100.0 / limit as f64);
     json!({
         "count": all.len(),
         "pinned": pinned,
