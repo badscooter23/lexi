@@ -347,3 +347,247 @@ pub fn lower_message(message: &Message, content_mapping: Option<&Value>) -> Valu
     out.insert("prompt".into(), Value::from(text_of(message)));
     Value::Object(out)
 }
+
+// ---------------------------------------------------------------------------
+// Threads (v0.3): a conversation — a system prompt and user/assistant turns.
+// ---------------------------------------------------------------------------
+
+/// `content_mapping` for one role: the mapping with its `by_role.<role>`
+/// overlay (`parts` merged by part type, other keys replaced).
+fn role_content_mapping(content_mapping: Option<&Value>, role: &str) -> Option<Value> {
+    let base = content_mapping?.as_object()?;
+    let mut out = base.clone();
+    out.remove("by_role");
+    if let Some(over) = base
+        .get("by_role")
+        .and_then(|b| b.get(role))
+        .and_then(Value::as_object)
+    {
+        for (k, v) in over {
+            match (k.as_str(), out.get_mut(k), v) {
+                ("parts", Some(Value::Object(parts)), Value::Object(vparts)) => {
+                    for (pk, pv) in vparts {
+                        parts.insert(pk.clone(), pv.clone());
+                    }
+                }
+                _ => {
+                    out.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+    Some(Value::Object(out))
+}
+
+/// Lower a conversation into body paths for this API, as a
+/// [`crate::PromptLayer`]. `thread` is `{system?: text, messages: [{role:
+/// user|assistant, content}]}` (content a string or a list of parts, as in
+/// [`message_from_dict`]); it ends with a user message, and assistant
+/// messages carry text only.
+///
+/// The definition's `messages_mapping` says where it goes:
+///
+/// ```yaml
+/// messages_mapping:
+///   path: messages            # the body field that holds the list
+///   system: { path: system }  # the system prompt in its own field…
+///   # system: { as: first_message }   # …or as a first {role: system} message
+///   roles: { assistant: model }       # optional: role names this API uses
+/// ```
+///
+/// Each message is lowered through `content_mapping` (with its `by_role`
+/// overlay for that role) and rendered with the list property's `x-render`
+/// template item (default `{role, content}`).
+pub fn lower_thread(api_def: &Value, thread: &Value) -> Result<crate::PromptLayer, String> {
+    let mapping = api_def
+        .get("messages_mapping")
+        .and_then(Value::as_object)
+        .ok_or("this API takes no conversation (its definition has no messages_mapping)")?;
+    let path = mapping
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("messages");
+    let messages = thread
+        .get("messages")
+        .and_then(Value::as_array)
+        .ok_or("a thread is {system?, messages: [...]}")?;
+    if messages.is_empty() {
+        return Err("a thread needs at least one message".into());
+    }
+    let default_template = serde_json::json!({ "role": "{{role}}", "content": "{{content}}" });
+    let top = path.split('.').next().unwrap_or(path);
+    let template = api_def
+        .pointer(&format!(
+            "/request/body_schema/properties/{top}/x-render/template/0"
+        ))
+        .cloned()
+        .unwrap_or(default_template);
+    let roles = mapping.get("roles").and_then(Value::as_object);
+    let role_name = |r: &str| -> Value {
+        roles
+            .and_then(|m| m.get(r))
+            .cloned()
+            .unwrap_or_else(|| Value::from(r))
+    };
+    let content_mapping = api_def.get("content_mapping");
+    let mut list = Vec::new();
+    for (i, m) in messages.iter().enumerate() {
+        let msg = message_from_dict(m);
+        match msg.role.as_str() {
+            "user" | "assistant" => {}
+            "system" => {
+                return Err(format!(
+                "message {}: put the system prompt in the thread's `system`, not in its messages",
+                i + 1
+            ))
+            }
+            other => {
+                return Err(format!(
+                    "message {}: role {other:?} isn't user or assistant",
+                    i + 1
+                ))
+            }
+        }
+        if msg.role == "assistant" && msg.content.iter().any(|p| p.type_name() != TEXT) {
+            return Err(format!(
+                "message {}: an assistant message can carry only text (for now)",
+                i + 1
+            ));
+        }
+        let cm = role_content_mapping(content_mapping, &msg.role);
+        let mut vars = match lower_message(&msg, cm.as_ref()) {
+            Value::Object(o) => o,
+            _ => Map::new(),
+        };
+        vars.insert("role".into(), role_name(&msg.role));
+        list.push(render_template(&template, &vars));
+    }
+    if messages
+        .last()
+        .map(|m| message_from_dict(m).role != "user")
+        .unwrap_or(true)
+    {
+        return Err("a thread ends with a user message".into());
+    }
+    let mut layer = crate::PromptLayer {
+        paths: vec![(path.to_string(), Value::Array(list))],
+        prepend: Vec::new(),
+    };
+    let system = thread
+        .get("system")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty());
+    if let Some(system) = system {
+        let spec = mapping.get("system").and_then(Value::as_object);
+        match (
+            spec.and_then(|s| s.get("path")).and_then(Value::as_str),
+            spec.and_then(|s| s.get("as")).and_then(Value::as_str),
+        ) {
+            (Some(p), _) => layer.paths.push((p.to_string(), Value::from(system))),
+            (None, Some("first_message")) => {
+                let mut vars = Map::new();
+                vars.insert(
+                    "role".into(),
+                    spec.and_then(|s| s.get("role"))
+                        .cloned()
+                        .unwrap_or_else(|| Value::from("system")),
+                );
+                vars.insert("content".into(), Value::from(system));
+                layer
+                    .prepend
+                    .push((path.to_string(), render_template(&template, &vars)));
+            }
+            _ => return Err("this API has no system prompt (messages_mapping.system)".into()),
+        }
+    }
+    Ok(layer)
+}
+
+#[cfg(test)]
+mod thread_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn api(system: Value) -> Value {
+        json!({
+            "request": { "body_schema": { "properties": {
+                "input": { "type": "array", "x-render": { "template": [{ "role": "{{role}}", "content": "{{content}}" }] } }
+            } } },
+            "messages_mapping": { "path": "input", "system": system },
+            "content_mapping": {
+                "parts": { "text": { "template": { "type": "input_text", "text": "{{text}}" } } },
+                "by_role": { "assistant": { "parts": { "text": { "template": { "type": "output_text", "text": "{{text}}" } } } } }
+            }
+        })
+    }
+
+    #[test]
+    fn a_thread_lowers_each_turn_by_its_role() {
+        let layer = lower_thread(
+            &api(json!({ "path": "instructions" })),
+            &json!({ "system": "Be brief.", "messages": [
+                { "role": "user", "content": "Hi" },
+                { "role": "assistant", "content": "Hello!" },
+                { "role": "user", "content": "And now?" }
+            ] }),
+        )
+        .unwrap();
+        assert_eq!(
+            layer.paths,
+            vec![
+                (
+                    "input".to_string(),
+                    json!([
+                        { "role": "user", "content": [{ "type": "input_text", "text": "Hi" }] },
+                        { "role": "assistant", "content": [{ "type": "output_text", "text": "Hello!" }] },
+                        { "role": "user", "content": [{ "type": "input_text", "text": "And now?" }] }
+                    ])
+                ),
+                ("instructions".to_string(), json!("Be brief.")),
+            ]
+        );
+        assert!(layer.prepend.is_empty());
+    }
+
+    #[test]
+    fn the_system_prompt_can_be_a_first_message() {
+        let layer = lower_thread(
+            &api(json!({ "as": "first_message" })),
+            &json!({ "system": "S", "messages": [{ "role": "user", "content": "Q" }] }),
+        )
+        .unwrap();
+        assert_eq!(
+            layer.prepend,
+            vec![(
+                "input".to_string(),
+                json!({ "role": "system", "content": "S" })
+            )]
+        );
+    }
+
+    #[test]
+    fn bad_threads_are_refused() {
+        let a = api(json!({ "path": "instructions" }));
+        let ends_with_assistant = json!({ "messages": [
+            { "role": "user", "content": "Q" }, { "role": "assistant", "content": "A" }
+        ] });
+        assert!(lower_thread(&a, &ends_with_assistant)
+            .unwrap_err()
+            .contains("ends with a user"));
+        let system_in_list = json!({ "messages": [{ "role": "system", "content": "S" }] });
+        assert!(lower_thread(&a, &system_in_list)
+            .unwrap_err()
+            .contains("thread's `system`"));
+        let image_reply = json!({ "messages": [
+            { "role": "user", "content": "Q" },
+            { "role": "assistant", "content": [{ "type": "image", "url": "u" }] },
+            { "role": "user", "content": "Q2" }
+        ] });
+        assert!(lower_thread(&a, &image_reply)
+            .unwrap_err()
+            .contains("only text"));
+        assert!(lower_thread(&json!({}), &ends_with_assistant)
+            .unwrap_err()
+            .contains("no conversation"));
+    }
+}

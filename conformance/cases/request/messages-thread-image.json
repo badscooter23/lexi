@@ -1,0 +1,77 @@
+{
+  "name": "messages-thread-image",
+  "description": "An image in the last user turn of a conversation is lowered like any image part.",
+  "api": "messages",
+  "compose": {
+    "prompt_payload": {
+      "prompt": "What is this?",
+      "role": "user",
+      "model": "claude-x"
+    },
+    "thread": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        },
+        {
+          "role": "assistant",
+          "content": "Hello!"
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "What is this?"
+            },
+            {
+              "type": "image",
+              "url": "https://example.com/cat.jpg"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "expect_body": {
+    "model": "claude-x",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hi"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello!"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "What is this?"
+          },
+          {
+            "type": "image",
+            "source": {
+              "type": "url",
+              "url": "https://example.com/cat.jpg"
+            }
+          }
+        ]
+      }
+    ],
+    "max_tokens": 4096
+  }
+}

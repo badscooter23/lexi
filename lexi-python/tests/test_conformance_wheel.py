@@ -63,6 +63,7 @@ def test_request(path: Path) -> None:
     msg = compose["message"] if "message" in compose else lexi.normalize_prompt_payload(payload)
     effective = {**payload, **lexi.lower_message(msg, content_mapping)}
 
+    layer = lexi.lower_thread(api, compose["thread"]) if "thread" in compose else None
     body = lexi.compose_request_body(
         api,
         effective,
@@ -70,6 +71,7 @@ def test_request(path: Path) -> None:
         compose.get("tool_presets"),
         compose.get("set_paths"),
         compose.get("unset_paths"),
+        layer=layer,
     )
     assert body == case["expect_body"], f"{case['name']}: body mismatch"
 

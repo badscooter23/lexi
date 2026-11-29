@@ -137,6 +137,8 @@ Templates are rendered recursively through strings, maps, and lists. A string th
 
 When you pass `--temperature 0.5` to `respond`, Lexi finds the property whose `x-cli.flag` is `--temperature` and sets it in the body. The **common options** (`--max-tokens`, `--temperature`, `--top-p`, `--stop`, `--seed`, `--reasoning`, `--system`) work on every API: each goes to the property marked with its `x-option` — Anthropic's `max_tokens`, OpenAI Responses' `max_output_tokens` — or is ignored where the API has none (`respond -v` says so). `lexi options show <provider>` lists what each is for a provider's model: the field, its default and range. Run `api show <name>` to see a definition's flags (the `cli=` entries). Anything without a flag can still be set with `respond --set path=value` (or removed with `--unset path`).
 
+**`messages_mapping`** (top level) — How a conversation goes into the body: `path` (the field holding the list, e.g. `messages` or `input`) and `system` (`{ path: system }` for a field of its own, or `{ as: first_message }`). `content_mapping.by_role.<role>` can give a role its own part templates (OpenAI's Responses API wants `output_text` for the assistant's turns). Used by `respond --thread` and chat sessions; see the [message format spec](spec/message-ir-v0.md).
+
 **`tool_presets`** (top level) — Named body fragments selected with `respond --tool <preset>`. Presets are deep-merged into the body; lists are concatenated.
 
 **`content_mapping`** (top level) — How the prompt's message content (text, images) is lowered into the API's wire shape; the result is available to templates as `{{content}}`.

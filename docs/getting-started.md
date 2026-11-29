@@ -244,6 +244,11 @@ respond openai "a lighthouse at dusk" --output image --out ./images
 respond openai "a lighthouse at dusk" --model gpt-image-2.5-flare --size 1536x864
 generate openai "a lighthouse at dusk"                     # shortcut for --output image
 
+# A conversation: earlier turns from a file (JSON or YAML), the new message as words
+#   thread.yaml:  system: Be brief.
+#                 messages: [{role: user, content: Hi}, {role: assistant, content: "Hello!"}]
+respond anthropic "Name a colour." --thread thread.yaml
+
 # Text and an image in one reply
 respond openai "Draw a fox and describe it" --tool image_generation
 

@@ -104,6 +104,22 @@ def test_common_options_go_to_the_apis_field(mock):
         lexi.options.show("p", api="messages")
 
 
+def test_a_conversation_goes_in_the_apis_shape(mock):
+    out = lexi.prepare(
+        "p", "And now?",
+        messages=[{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello!"}],
+        system="Be brief.",
+    )
+    body = out["body"]
+    assert body["instructions"] == "Be brief."
+    assert [m["role"] for m in body["input"]] == ["user", "assistant", "user"]
+    assert body["input"][1]["content"] == [{"type": "output_text", "text": "Hello!"}]
+    assert body["input"][2]["content"] == [{"type": "input_text", "text": "And now?"}]
+    with pytest.raises(lexi.LexiError, match="ends with a user message"):
+        lexi.prepare("p", messages=[{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "A"}])
+    assert mock.requests == []
+
+
 def test_prepare_composes_without_sending(mock):
     out = lexi.prepare("p", "hi", set=[("temperature", 0.5)], mode="stream")
     assert out["provider"] == "p" and out["model"] == "m"

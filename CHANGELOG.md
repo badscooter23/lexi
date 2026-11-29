@@ -8,6 +8,9 @@ go under **Unreleased**; at release time that heading becomes the version
 
 ## Unreleased
 
+### Conversations
+- **Send a conversation, not just one prompt.** `lexi respond anthropic "Name a colour." --thread thread.yaml` sends the earlier turns in the file (a system prompt and user and assistant messages, JSON or YAML) with your new message, each provider getting it in its API's own shape. Python: `lexi.respond("openai", "And now?", messages=[…], system="Be brief.")`. This is the groundwork for chat sessions, coming to the desktop's Chat tab.
+
 ### Prompts and options
 - **One set of options for every provider.** `--max-tokens`, `--temperature`, `--top-p`, `--stop`, `--seed`, `--reasoning` (`none`, `low`, `medium`, `high`) and `--system` work with every provider, and each is sent as the field that provider's API calls it: a token cap is `max_tokens` for Anthropic and `max_output_tokens` for OpenAI, `--system` is Anthropic's `system`, OpenAI's `instructions` or a first system message. A provider whose API has no such setting ignores it (`respond -v` says which); a saved prompt's temperature and top-p aren't sent to Anthropic, whose current models refuse them. Python: `lexi.respond(…, options={"max_output_tokens": 500, "reasoning": "high"})`.
 - **See what an option means for a provider.** `lexi options list` shows the options and the field each API uses; `lexi options show anthropic` shows, for that provider's model, the field, its default and its range, and `lexi options show --api messages` shows the same for an API on its own. Python: `lexi.options.list()`, `lexi.options.show()`.

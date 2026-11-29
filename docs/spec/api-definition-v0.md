@@ -324,6 +324,19 @@ If a provider defines `request.body_schema` inline and has no `api:` reference, 
 
 ---
 
+## 9a. `messages_mapping` (conversations)
+
+An API that takes a conversation says where it goes — the list's body field,
+and how the system prompt is sent — and `content_mapping.by_role.<role>` can
+give a role its own part templates. See [message-ir-v0.md](message-ir-v0.md)
+§v0.3. The shipped chat APIs:
+
+| API | `path` | `system` | `by_role` |
+|---|---|---|---|
+| messages | `messages` | `{ path: system }` | — |
+| responses | `input` | `{ path: instructions }` | assistant text is `output_text` |
+| chat-completions | `messages` | `{ as: first_message }` | — |
+
 ## 9. `content_mapping` (v0.1 — multimodal message content)
 
 Each API def declares how canonical message content parts (see

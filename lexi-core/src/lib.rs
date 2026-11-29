@@ -30,8 +30,8 @@ pub use extract::{
     render_annotations, summarize_activity,
 };
 pub use message_ir::{
-    lower_message, message_from_dict, normalize_prompt_payload, to_prompt_bindings, ContentPart,
-    Message,
+    lower_message, lower_thread, message_from_dict, normalize_prompt_payload, to_prompt_bindings,
+    ContentPart, Message,
 };
 pub use models::{
     api_kind, api_tags, binding_for_output, catalog_facts, catalog_tags, classify_model,

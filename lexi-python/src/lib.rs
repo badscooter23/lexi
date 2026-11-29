@@ -44,7 +44,7 @@ fn to_msg(obj: &Bound<'_, PyAny>) -> PyResult<lexi_core::Message> {
 
 #[pyfunction]
 #[pyo3(signature = (api_def, prompt_payload=None, overrides=None, tool_presets=None,
-                    set_paths=None, unset_paths=None, skip_validation=false))]
+                    set_paths=None, unset_paths=None, skip_validation=false, layer=None))]
 #[allow(clippy::too_many_arguments)]
 fn compose_request_body<'py>(
     py: Python<'py>,
@@ -55,8 +55,10 @@ fn compose_request_body<'py>(
     set_paths: Option<&Bound<'py, PyAny>>,
     unset_paths: Option<Vec<String>>,
     skip_validation: bool,
+    layer: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let api = from_py(api_def)?;
+    let layer = layer_from_value(opt_from_py(layer)?.unwrap_or(Value::Null));
     let pp = opt_from_py(prompt_payload)?.unwrap_or(Value::Null);
     let ov = opt_from_py(overrides)?.unwrap_or(Value::Null);
     let presets = tool_presets.unwrap_or_default();
@@ -68,9 +70,56 @@ fn compose_request_body<'py>(
         _ => Vec::new(),
     };
     let up = unset_paths.unwrap_or_default();
-    let body = lexi_core::compose_request_body(&api, &pp, &ov, &presets, &sp, &up, skip_validation)
-        .map_err(PyValueError::new_err)?;
+    let body = lexi_core::compose_request_body_layered(
+        &api,
+        &pp,
+        &layer,
+        &ov,
+        &presets,
+        &sp,
+        &up,
+        skip_validation,
+    )
+    .map_err(PyValueError::new_err)?;
     to_py(py, &body)
+}
+
+/// `[[path, value]…]` pairs.
+fn pairs(v: Option<&Value>) -> Vec<(String, Value)> {
+    v.and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .map(|p| (p[0].as_str().unwrap_or("").to_string(), p[1].clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A prompt layer from `{paths: [[path, value]…], prepend: [[path, item]…]}`.
+fn layer_from_value(v: Value) -> lexi_core::PromptLayer {
+    lexi_core::PromptLayer {
+        paths: pairs(v.get("paths")),
+        prepend: pairs(v.get("prepend")),
+    }
+}
+
+/// A conversation as this API's body paths (`lexi_core::lower_thread`):
+/// `{paths, prepend}`, the `layer=` that `compose_request_body` takes.
+#[pyfunction]
+fn lower_thread<'py>(
+    py: Python<'py>,
+    api_def: &Bound<'py, PyAny>,
+    thread: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let layer = lexi_core::lower_thread(&from_py(api_def)?, &from_py(thread)?)
+        .map_err(PyValueError::new_err)?;
+    let pv = |v: &[(String, Value)]| -> Value {
+        v.iter().map(|(p, x)| serde_json::json!([p, x])).collect()
+    };
+    to_py(
+        py,
+        &serde_json::json!({ "paths": pv(&layer.paths), "prepend": pv(&layer.prepend) }),
+    )
 }
 
 // --- message IR -----------------------------------------------------------
@@ -486,6 +535,7 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 fn _lexi(m: &Bound<'_, PyModule>) -> PyResult<()> {
     host::register(m)?;
     m.add_function(wrap_pyfunction!(compose_request_body, m)?)?;
+    m.add_function(wrap_pyfunction!(lower_thread, m)?)?;
     m.add_function(wrap_pyfunction!(option_specs, m)?)?;
     m.add_function(wrap_pyfunction!(fold_options, m)?)?;
     m.add_function(wrap_pyfunction!(message_from_dict, m)?)?;

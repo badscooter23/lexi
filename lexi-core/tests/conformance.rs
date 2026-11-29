@@ -111,8 +111,27 @@ fn request_composition() {
             })
             .unwrap_or_default();
 
-        match core::compose_request_body(&api, &pp, &ov, &presets, &set_paths, &unset_paths, false)
-        {
+        // A conversation (`thread`) is lowered into a prompt layer.
+        let layer = match compose.get("thread") {
+            Some(t) => match core::lower_thread(&api, t) {
+                Ok(l) => l,
+                Err(e) => {
+                    failures.push(format!("{}: lower_thread: {e}", name_of(&path)));
+                    continue;
+                }
+            },
+            None => core::PromptLayer::default(),
+        };
+        match core::compose_request_body_layered(
+            &api,
+            &pp,
+            &layer,
+            &ov,
+            &presets,
+            &set_paths,
+            &unset_paths,
+            false,
+        ) {
             Ok(body) => {
                 if body != case["expect_body"] {
                     failures.push(format!(
