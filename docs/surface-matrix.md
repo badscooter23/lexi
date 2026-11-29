@@ -54,7 +54,7 @@ not enforced). The wheel's engine functions (`lexi.compose_request_body`, …) w
 | Resolve which model and API a request uses | `resolve_model` | `respond`, `generate` | `lexi.models.resolve` | — |
 | Show the tag vocabulary | `tag_vocabulary` | `tags` | `lexi.tags` | — |
 | List the common options and the field each API sends each as | `list_options`, `vocabulary`, `option_names` | `options list` | `lexi.options.list` | — |
-| What each common option is for a provider's model (field, default, range) | `options_for` | `options show` | `lexi.options.show` | — |
+| What each common option is for a provider's model, or an API definition alone (field, default, range) | `options_for`, `options_for_api` | `options show` | `lexi.options.show` | — |
 | Read config | `load_config`, `settings` | `config list` | `lexi.config.list`, `lexi.config.get` | Config |
 | Write config | `set_config`, `delete_config` | `config set`, `config rm` | `lexi.config.set`, `lexi.config.remove` | Config |
 | List prompts | `load_prompts`, `prompt_summaries` | `prompts list` | `lexi.prompts.list`, `lexi.prompts.get` | Prompts |

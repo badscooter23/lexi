@@ -12,9 +12,14 @@ pub(crate) fn run(io: &mut Io<'_>, cmd: OptionsCmd) -> u8 {
         OptionsCmd::List { api } => list(io, api.as_deref()),
         OptionsCmd::Show {
             provider,
+            api,
             model,
             output,
-        } => show(io, &provider, model.as_deref(), output.as_deref()),
+        } => match (provider, api) {
+            (_, Some(api)) => show_api(io, &api),
+            (Some(p), None) => show(io, &p, model.as_deref(), output.as_deref()),
+            (None, None) => io.fail("give a provider, or --api API"),
+        },
     }
 }
 
@@ -173,6 +178,26 @@ fn show(io: &mut Io<'_>, provider: &str, model: Option<&str>, output: Option<&st
         Ok(v) => v,
         Err(e) => return io.fail(e),
     };
+    let title = format!(
+        "Options for {provider}, model {} ({} API)",
+        scalar(v.get("model")),
+        scalar(v.get("api"))
+    );
+    spec_table(io, &title, "(the provider's)", v)
+}
+
+/// `options show --api API`.
+fn show_api(io: &mut Io<'_>, api: &str) -> u8 {
+    let v = match lexi_host::options::options_for_api(api) {
+        Ok(v) => v,
+        Err(e) => return io.fail(e),
+    };
+    let title = format!("Options in the {api} API (before any provider or model adjusts it)");
+    spec_table(io, &title, "(the provider's)", v)
+}
+
+/// The Option | Sent as | Default | Range | From table of `v["options"]`.
+fn spec_table(io: &mut Io<'_>, title: &str, no_default: &str, v: Value) -> u8 {
     let rows = v["options"]
         .as_array()
         .into_iter()
@@ -199,7 +224,7 @@ fn show(io: &mut Io<'_>, provider: &str, model: Option<&str>, output: Option<&st
                     String::new()
                 } else {
                     o.get("default")
-                        .map_or("(the provider's)".into(), |d| scalar(Some(d)))
+                        .map_or(no_default.to_string(), |d| scalar(Some(d)))
                 },
                 if o["sent_as"].is_null() {
                     String::new()
@@ -210,13 +235,8 @@ fn show(io: &mut Io<'_>, provider: &str, model: Option<&str>, output: Option<&st
             ]
         })
         .collect();
-    let title = format!(
-        "Options for {provider}, model {} ({} API)",
-        scalar(v.get("model")),
-        scalar(v.get("api"))
-    );
     let human = table(
-        &title,
+        title,
         &["Option", "Sent as", "Default", "Range", "From"],
         rows,
     );

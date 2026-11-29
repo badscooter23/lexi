@@ -144,13 +144,14 @@ lexi options list [OPTIONS]
 
 #### `options show`
 
-What each option is for a provider's model: the field it's sent as, its default and range, and where they come from
+What each option is for a provider's model — the field it's sent as, its default and range, and where they come from — or, with `--api`, for an API definition alone (no provider, model or catalog limit)
 
 ```
-lexi options show [OPTIONS] <PROVIDER>
+lexi options show [OPTIONS] [PROVIDER]
 ```
 
-- `<PROVIDER>` — Provider name
+- `<PROVIDER>` — Provider name (or give --api instead)
+- `--api` — An API definition instead of a provider (`messages`, `responses`, …)
 - `--model` — The model (default: the provider's default for --output)
 - `--output` — The output kind whose default model to use (text, image, …)
 

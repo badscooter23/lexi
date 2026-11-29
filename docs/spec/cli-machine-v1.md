@@ -48,7 +48,7 @@ API keys are never included in any result except `providers api-key show`
 | `prompts rm` · `prompts activate` | `{"removed"}` · `{"active"}` |
 | `prompts <text…>` | the ad-hoc prompt `{"version": 2, "prompt", "messages", "options"?}` |
 | `options list` | `[{"name", "type", "description", "flag", "alias"?, "for", "control", "minimum"?, "maximum"?, "enum"?, "apis": {api: field \| null}}]` |
-| `options show` | `{"provider", "model", "api", "options": [{"name", "sent_as": field \| null, "as"?, "minimum"?, "maximum"?, "default"?, "enum"?, "from": {…}, …}]}` |
+| `options show` | `--api API`: `{"api", "options": [...]}` (the same entries, for the definition alone); else `{"provider", "model", "api", "options": [{"name", "sent_as": field \| null, "as"?, "minimum"?, "maximum"?, "default"?, "enum"?, "from": {…}, …}]}` |
 | `providers list` | `[{"name", "template", "url", "api", "apis", "default_model", "hosted_models", "hosted_model_fields", "key_source"}]`; `api` is the catch-all binding's API, `apis` every binding's; `key_source` ∈ `"file" \| "env" \| "config" \| null` |
 | `providers status` | one key (`PROVIDER#KEY`): `{"provider", "key", "status", "source", "from", "verified", "reason"}`; with none named: `{"provider", "keys": [{"key", "status", "source", "from", "verified", "reason"} or {"key", "error"}], "variable": {"name", "set", "status"?, "verified"?}, "default_key", "uses", "ready", "reason"}`. `status` ∈ `"ready" \| "no api-key" \| "invalid api-key"` |
 | `providers add` / `rename` / `rm` | `{"added"}` / `{"renamed", "to"}` / `{"removed"}` |

@@ -234,6 +234,32 @@ async fn options_show_says_what_each_option_is_for_a_provider() {
     assert_eq!(by("max_output_tokens")["default"], 4096);
     assert_eq!(by("temperature")["sent_as"], Value::Null);
 
+    // An API definition alone: its own default, no model limit.
+    let o = lexi_run(
+        home.path(),
+        &["--json", "options", "show", "--api", "responses"],
+    )
+    .await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: Value = serde_json::from_str(&stdout(&o)).unwrap();
+    assert_eq!(v["api"], "responses");
+    let temp = v["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["name"] == "temperature")
+        .unwrap();
+    assert_eq!(temp["sent_as"], "temperature");
+    assert_eq!(temp["maximum"], 2);
+    assert!(v.get("provider").is_none());
+    // Not both, and not neither.
+    let o = lexi_run(home.path(), &["options", "show", "a", "--api", "messages"]).await;
+    assert!(!o.status.success());
+    let o = lexi_run(home.path(), &["options", "show"]).await;
+    assert!(!o.status.success());
+    let o = lexi_run(home.path(), &["options", "show", "--api", "nope"]).await;
+    assert!(!o.status.success());
+
     let o = lexi_run(home.path(), &["--json", "options", "list"]).await;
     let v: Value = serde_json::from_str(&stdout(&o)).unwrap();
     let mot = v

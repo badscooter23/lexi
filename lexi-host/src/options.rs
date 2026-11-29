@@ -85,6 +85,18 @@ pub fn options_for(
     }))
 }
 
+/// What each common option is for the API definition `api` alone — no
+/// provider, model or catalog limit: `{api, options: [{name, sent_as,
+/// minimum?, maximum?, default?, enum?, from, …}]}` (`lexi_core::option_specs`
+/// over the definition as shipped, or your custom one).
+pub fn options_for_api(api: &str) -> Result<Value, HostError> {
+    let def = config::load_api_def(api)?;
+    Ok(json!({
+        "api": api,
+        "options": lexi_core::option_specs(&def, vocabulary(), &json!({})),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

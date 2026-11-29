@@ -97,6 +97,11 @@ def test_common_options_go_to_the_apis_field(mock):
     shown = lexi.options.show("p")
     assert shown["api"] == "responses"
     assert next(o for o in shown["options"] if o["name"] == "seed")["sent_as"] is None
+    alone = lexi.options.show(api="messages")
+    assert alone["api"] == "messages" and "provider" not in alone
+    assert next(o for o in alone["options"] if o["name"] == "max_output_tokens")["default"] == 4096
+    with pytest.raises(ValueError):
+        lexi.options.show("p", api="messages")
 
 
 def test_prepare_composes_without_sending(mock):

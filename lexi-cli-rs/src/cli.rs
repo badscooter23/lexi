@@ -265,11 +265,16 @@ pub enum OptionsCmd {
         #[arg(long)]
         api: Option<String>,
     },
-    /// What each option is for a provider's model: the field it's sent as,
-    /// its default and range, and where they come from.
+    /// What each option is for a provider's model — the field it's sent as,
+    /// its default and range, and where they come from — or, with `--api`,
+    /// for an API definition alone (no provider, model or catalog limit).
     Show {
-        /// Provider name.
-        provider: String,
+        /// Provider name (or give --api instead).
+        #[arg(required_unless_present = "api")]
+        provider: Option<String>,
+        /// An API definition instead of a provider (`messages`, `responses`, …).
+        #[arg(long, conflicts_with_all = ["provider", "model", "output"])]
+        api: Option<String>,
         /// The model (default: the provider's default for --output).
         #[arg(long)]
         model: Option<String>,

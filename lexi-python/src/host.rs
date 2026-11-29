@@ -836,6 +836,7 @@ fn _admin<'py>(py: Python<'py>, op: &str, args: &Bound<'py, PyAny>) -> PyResult<
 
         // options
         "options.list" => lexi_host::options::list_options(a.opt_str("api")).map_err(e)?,
+        "options.show_api" => lexi_host::options::options_for_api(a.str("api")?).map_err(e)?,
         "options.show" => lexi_host::options::options_for(
             &lexi_host::config::split_key_arg(a.str("provider")?, None)
                 .map_err(e)?
