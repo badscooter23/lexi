@@ -43,10 +43,12 @@ API keys are never included in any result except `providers api-key show`
 | `config list` | the merged settings object (defaults overlaid by `config.json`) |
 | `config list <key>` | `{"key", "value"}` |
 | `config set` / `config rm` | `{"key", "value"}` / `{"removed"}` |
-| `prompts list` | `[{"name", "active", "prompt", "max_tokens", "temperature", "role", …}]` — active (`$$`) first |
+| `prompts list` | `[{"name", "active", "version": 2, "prompt", "messages": [{"role", "content"}], "options"?, "by_api"?, …}]` — active (`$$`) first; a version-1 file reads as its text alone |
 | `prompts list <name>` · `prompts set` | one prompt object as above |
 | `prompts rm` · `prompts activate` | `{"removed"}` · `{"active"}` |
-| `prompts <text…>` | the ad-hoc payload `{"prompt", "max_tokens", "temperature", "role"}` |
+| `prompts <text…>` | the ad-hoc prompt `{"version": 2, "prompt", "messages", "options"?}` |
+| `options list` | `[{"name", "type", "description", "flag", "alias"?, "for", "control", "minimum"?, "maximum"?, "enum"?, "apis": {api: field \| null}}]` |
+| `options show` | `{"provider", "model", "api", "options": [{"name", "sent_as": field \| null, "as"?, "minimum"?, "maximum"?, "default"?, "enum"?, "from": {…}, …}]}` |
 | `providers list` | `[{"name", "template", "url", "api", "apis", "default_model", "hosted_models", "hosted_model_fields", "key_source"}]`; `api` is the catch-all binding's API, `apis` every binding's; `key_source` ∈ `"file" \| "env" \| "config" \| null` |
 | `providers status` | one key (`PROVIDER#KEY`): `{"provider", "key", "status", "source", "from", "verified", "reason"}`; with none named: `{"provider", "keys": [{"key", "status", "source", "from", "verified", "reason"} or {"key", "error"}], "variable": {"name", "set", "status"?, "verified"?}, "default_key", "uses", "ready", "reason"}`. `status` ∈ `"ready" \| "no api-key" \| "invalid api-key"` |
 | `providers add` / `rename` / `rm` | `{"added"}` / `{"renamed", "to"}` / `{"removed"}` |

@@ -2147,9 +2147,62 @@ pub(crate) fn load_config_in(home: &Path) -> Result<Value, HostError> {
     Ok(serde_json::from_str(&std::fs::read_to_string(&path)?)?)
 }
 
-/// Load the saved prompts as `(name, body)` pairs, where `body` is the prompt's
-/// JSON object (`prompt`, `max_tokens`, …). Reads `prompts/*.json`; the active
-/// prompt is the one stored under the `$$` name. Sorted by name for stable order.
+/// The version of the prompt file format Lexi writes.
+pub const PROMPT_VERSION: u64 = 2;
+
+/// The text of a message's content: a string, or its first text part.
+fn content_text(content: &Value) -> Option<&str> {
+    match content {
+        Value::String(s) => Some(s),
+        Value::Array(parts) => parts.iter().find_map(|p| match p {
+            Value::String(s) => Some(s.as_str()),
+            Value::Object(o) => o.get("text").and_then(Value::as_str),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
+/// A saved prompt in the current format (`docs/prompt-design.md` §3, §9):
+/// `{version: 2, prompt, messages: [{role, content}], options?, by_api?, …}`.
+/// A version-1 file (no `version`) keeps only its text: `max_tokens`,
+/// `temperature`, `role` and anything else in it are ignored (they were
+/// nearly always the defaults Lexi wrote, and poor ones). In a version-2
+/// file `messages` is the text and `prompt` follows it (it's kept so an
+/// older Lexi still finds the text).
+pub fn normalize_prompt(body: &Value) -> Value {
+    let v2 = body.get("version").and_then(Value::as_u64) == Some(PROMPT_VERSION);
+    if !v2 {
+        let text = body.get("prompt").and_then(Value::as_str).unwrap_or("");
+        return serde_json::json!({
+            "version": PROMPT_VERSION,
+            "prompt": text,
+            "messages": [{ "role": "user", "content": text }],
+        });
+    }
+    let mut out = body.as_object().cloned().unwrap_or_default();
+    let messages = match out.get("messages") {
+        Some(Value::Array(m)) if !m.is_empty() => Value::Array(m.clone()),
+        _ => {
+            let text = out.get("prompt").and_then(Value::as_str).unwrap_or("");
+            serde_json::json!([{ "role": "user", "content": text }])
+        }
+    };
+    let text = messages
+        .as_array()
+        .and_then(|m| m.first())
+        .and_then(|m| m.get("content"))
+        .and_then(content_text)
+        .unwrap_or("")
+        .to_string();
+    out.insert("prompt".into(), Value::from(text));
+    out.insert("messages".into(), messages);
+    Value::Object(out)
+}
+
+/// Load the saved prompts as `(name, body)` pairs, each body in the current
+/// format ([`normalize_prompt`]). Reads `prompts/*.json`; the active prompt
+/// is the one stored under the `$$` name. Sorted by name for stable order.
 pub fn load_prompts() -> Result<Vec<(String, Value)>, HostError> {
     load_prompts_in(&lexi_home())
 }
@@ -2183,7 +2236,7 @@ fn load_prompts_in(home: &Path) -> Result<Vec<(String, Value)>, HostError> {
             continue;
         };
         let body: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
-        entries.push((name.to_string(), body));
+        entries.push((name.to_string(), normalize_prompt(&body)));
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(entries)
@@ -2278,13 +2331,14 @@ fn set_config_in(home: &Path, updates: &Map) -> Result<Value, HostError> {
 pub const ACTIVE_PROMPT: &str = "$$";
 
 /// Save a prompt under `name` (or the active `$$` slot). `body` is written
-/// verbatim as the prompt's JSON object (e.g. `{prompt, max_tokens, …}`).
+/// in the current format ([`normalize_prompt`]; `admin::update_prompt` also
+/// checks its options).
 pub fn save_prompt(name: &str, body: &Value) -> Result<(), HostError> {
     save_prompt_in(&lexi_home(), name, body)
 }
 
 fn save_prompt_in(home: &Path, name: &str, body: &Value) -> Result<(), HostError> {
-    write_json(&prompt_path(home, name)?, body)
+    write_json(&prompt_path(home, name)?, &normalize_prompt(body))
 }
 
 /// Delete the named prompt. Errors if the name is invalid or the file is absent.
@@ -3380,7 +3434,11 @@ mod tests {
     #[test]
     fn save_and_delete_and_activate_prompt() {
         let dir = tempfile::tempdir().unwrap();
-        let body = json!({ "prompt": "tell a joke", "max_tokens": 256, "role": "user" });
+        let body = json!({
+            "version": 2, "prompt": "tell a joke",
+            "messages": [{ "role": "user", "content": "tell a joke" }],
+            "options": { "max_output_tokens": 256 }
+        });
         save_prompt_in(dir.path(), "joke", &body).unwrap();
 
         let prompts = load_prompts_in(dir.path()).unwrap();

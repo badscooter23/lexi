@@ -989,36 +989,32 @@ fn open_url(body: Value) -> Result<Value, String> {
 }
 
 /// `POST /api/prompts` — save a prompt (named, or the active `$$` slot when
-/// unnamed), then return the refreshed prompt list.
+/// unnamed): `{name?, prompt, options?: {name: value | null}}` — common
+/// options merged into the saved prompt's (`null` clears one; the prompt's
+/// other fields, like `by_api`, are kept). Returns the refreshed prompt list.
 fn prompt_save(body: Value) -> Result<Value, String> {
     let prompt = body
         .get("prompt")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "Prompt text is required".to_string())?;
-
-    let mut obj = Map::new();
-    obj.insert("prompt".into(), json!(prompt));
-    if let Some(v) = num_field(&body, "max_tokens") {
-        obj.insert("max_tokens".into(), v);
+    let mut fields = Map::new();
+    fields.insert("prompt".into(), json!(prompt));
+    if let Some(opts) = body.get("options").and_then(Value::as_object) {
+        fields.insert("options".into(), Value::Object(opts.clone()));
     }
-    if let Some(v) = num_field(&body, "temperature") {
-        obj.insert("temperature".into(), v);
+    // An older page's fields.
+    for k in ["max_tokens", "temperature"] {
+        if let Some(v) = num_field(&body, k) {
+            fields.insert(k.into(), v);
+        }
     }
-    if let Some(role) = body
-        .get("role")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        obj.insert("role".into(), json!(role));
-    }
-
     let name = body
         .get("name")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .unwrap_or("$$");
-    config::save_prompt(name, &Value::Object(obj)).map_err(|e| e.to_string())?;
+    lexi_host::admin::update_prompt(name, &fields).map_err(|e| e.to_string())?;
     prompts_list()
 }
 

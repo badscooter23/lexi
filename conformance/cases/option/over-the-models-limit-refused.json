@@ -1,0 +1,15 @@
+{
+  "name": "over-the-models-limit-refused",
+  "description": "An explicit token cap above the model's limit is refused.",
+  "api": "messages",
+  "fold": {
+    "limits": {
+      "max_output_tokens": 1000
+    },
+    "options": {
+      "max_output_tokens": 2000
+    },
+    "lower": false
+  },
+  "expect_error": "max_output_tokens 2000 is more than this model allows (1000)"
+}

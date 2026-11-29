@@ -341,10 +341,6 @@ pub fn resolve_model(
     })
 }
 
-/// Request-body fields that cap a reply's output tokens, across APIs.
-pub const OUTPUT_TOKEN_KEYS: &[&str] =
-    &["max_tokens", "max_output_tokens", "max_completion_tokens"];
-
 impl ResolvedModel {
     /// Check a composed request against what the model's tags and limits say
     /// it accepts. Returns errors (refuse) and warnings (send anyway).
@@ -358,14 +354,18 @@ impl ResolvedModel {
                 self.provider
             ));
         }
-        if let Some(limit) = self.limits.get("max_output_tokens").and_then(Value::as_u64) {
-            for key in OUTPUT_TOKEN_KEYS {
-                if let Some(n) = body.get(*key).and_then(Value::as_u64) {
-                    if n > limit {
-                        errors.push(format!(
-                            "{key} {n} is more than {m} allows ({limit}); lower it (or pass --no-validate)"
-                        ));
-                    }
+        // The field that carries the output-token cap in this API
+        // (`x-option: max_output_tokens`).
+        let cap = lexi_core::option_field(&self.effective, "max_output_tokens");
+        if let (Some(limit), Some(key)) = (
+            self.limits.get("max_output_tokens").and_then(Value::as_u64),
+            cap.as_deref(),
+        ) {
+            if let Some(n) = lexi_core::get_path(body, key).and_then(Value::as_u64) {
+                if n > limit {
+                    errors.push(format!(
+                        "{key} {n} is more than {m} allows ({limit}); lower it (or pass --no-validate)"
+                    ));
                 }
             }
         }

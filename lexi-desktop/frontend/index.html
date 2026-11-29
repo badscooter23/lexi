@@ -2266,20 +2266,29 @@
           <label for="prompt">Prompt text</label>
           <textarea id="prompt" placeholder="Write the prompt here..."></textarea>
 
+          <div class="muted" style="font-size:0.9rem;margin-top:8px;" data-tip="Options have the same names for every provider; each is sent as the field that provider's API calls it (Anthropic's max_tokens, OpenAI's max_output_tokens), or left out where it has none. Empty means the provider's own default. `lexi options list` shows them all.">Options (blank: each provider's default)</div>
           <div class="field-grid">
             <div>
-              <label for="maxTokens">Max tokens</label>
-              <input id="maxTokens" type="number" min="1" placeholder="uses CLI default">
+              <label for="maxTokens">Max output tokens</label>
+              <input id="maxTokens" type="number" min="1" placeholder="provider default">
             </div>
             <div>
               <label for="temperature">Temperature</label>
-              <input id="temperature" type="number" step="0.1" min="0" max="2" placeholder="uses CLI default">
+              <input id="temperature" type="number" step="0.1" min="0" max="2" placeholder="provider default">
             </div>
             <div>
-              <label for="role">Role</label>
-              <input id="role" type="text" placeholder="uses CLI default">
+              <label for="reasoning">Reasoning</label>
+              <select id="reasoning">
+                <option value="">provider default</option>
+                <option value="none">none</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+              </select>
             </div>
           </div>
+          <label for="systemPrompt">System instructions</label>
+          <textarea id="systemPrompt" rows="2" placeholder="optional: instructions that frame the conversation"></textarea>
 
           <div class="actions">
             <button class="btn btn-primary" id="saveActive" data-cmd="prompt-save-active" data-tip="Save these settings as the active prompt ($$), the one used when you don't name a prompt">Save as Active ($$)</button>
@@ -2598,7 +2607,8 @@
     const nameEl = document.getElementById('name');
     const maxTokensEl = document.getElementById('maxTokens');
     const temperatureEl = document.getElementById('temperature');
-    const roleEl = document.getElementById('role');
+    const reasoningEl = document.getElementById('reasoning');
+    const systemPromptEl = document.getElementById('systemPrompt');
     const listEl = document.getElementById('promptList');
     const showDetailsEl = document.getElementById('showDetails');
     const chatPromptEl = document.getElementById('chatPrompt');
@@ -2995,7 +3005,9 @@
         if (detailed) {
           const params = document.createElement('div');
           params.className = 'params';
-          params.textContent = `max_tokens=${p.max_tokens ?? 'default'} • temperature=${p.temperature ?? 'default'} • role=${p.role || 'default'}`;
+          const opts = Object.entries(p.options || {}).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : v}`);
+          Object.entries(p.by_api || {}).forEach(([api, f]) => Object.entries(f || {}).forEach(([k, v]) => opts.push(`${api}:${k}=${v}`)));
+          params.textContent = opts.length ? opts.join(' • ') : "no options (each provider's defaults)";
           card.appendChild(params);
         }
 
@@ -3035,10 +3047,14 @@
     function collectPayload(forceActive = false) {
       const prompt = promptEl.value.trim();
       const name = forceActive ? '' : nameEl.value.trim();
-      const max_tokens = maxTokensEl.value ? Number(maxTokensEl.value) : undefined;
-      const temperature = temperatureEl.value ? Number(temperatureEl.value) : undefined;
-      const role = roleEl.value.trim() || undefined;
-      return { prompt, name, max_tokens, temperature, role };
+      // Common options; null clears one the saved prompt had.
+      const options = {
+        max_output_tokens: maxTokensEl.value ? Number(maxTokensEl.value) : null,
+        temperature: temperatureEl.value ? Number(temperatureEl.value) : null,
+        reasoning: reasoningEl.value || null,
+        system: systemPromptEl.value.trim() || null,
+      };
+      return { prompt, name, options };
     }
 
     async function savePrompt(forceActive = false) {
@@ -4930,11 +4946,13 @@
     const shArg = (v) => (v && typeof v === 'object' ? v.ph : shq(v));
     const promptText = (el) => el.value.trim();
 
-    function promptSave(name, text, { max_tokens, temperature, role } = {}) {
-      const opts = [max_tokens !== undefined ? `-m ${max_tokens}` : '', temperature !== undefined ? `-t ${temperature}` : '', role ? `-r ${shq(role)}` : ''];
+    function promptSave(name, text, { options = {} } = {}) {
+      const o = Object.fromEntries(Object.entries(options).filter(([, v]) => v !== null && v !== undefined));
+      const flag = { max_output_tokens: '-m', temperature: '-t', reasoning: '--reasoning', system: '--system' };
+      const opts = Object.entries(o).map(([k, v]) => `${flag[k] || `--${k}`} ${typeof v === 'number' ? v : shq(v)}`);
       return {
         cli: [cliLine('prompts set', shArg(name), shArg(PH(text, 'TEXT')), ...opts)],
-        py: [pyCall('prompts.save', [name.ph ? name : (name === '$$' ? { ph: 'lexi.prompts.ACTIVE' } : name), PH(text, 'TEXT')], { max_tokens, temperature, role })],
+        py: [pyCall('prompts.save', [name.ph ? name : (name === '$$' ? { ph: 'lexi.prompts.ACTIVE' } : name), PH(text, 'TEXT')], { options: Object.keys(o).length ? o : undefined })],
       };
     }
 

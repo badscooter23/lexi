@@ -38,6 +38,7 @@ request:
         type: integer
         description: "Random seed (fixed seed = repeatable output)."
         x-cli: { flag: --seed }
+        x-option: seed
       mode:
         type: string
         description: "Generation mode (model-specific, e.g. base)."

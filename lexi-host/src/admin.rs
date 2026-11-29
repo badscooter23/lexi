@@ -190,9 +190,93 @@ fn one_key_info(target: &str, reveal: bool) -> Result<Value, HostError> {
     }))
 }
 
-/// A new prompt's fields before any are set.
+/// A new prompt before anything is set: no text and no options (each
+/// provider's own defaults apply until you set one).
 pub fn prompt_defaults() -> Value {
-    json!({ "prompt": "", "max_tokens": 256, "temperature": 0.7, "role": "user" })
+    config::normalize_prompt(&json!({ "version": config::PROMPT_VERSION, "prompt": "" }))
+}
+
+/// Set a prompt's text (its first message's content, and `prompt`).
+pub fn set_prompt_text(doc: &mut Value, text: &str) {
+    *doc = config::normalize_prompt(doc);
+    doc["messages"][0]["content"] = Value::from(text);
+    doc["prompt"] = Value::from(text);
+}
+
+/// Check a prompt before it's saved: it has text, its `options` are common
+/// options of the right type ([`lexi_core::check_options`]), and `by_api`
+/// names known API definitions.
+pub fn check_prompt(doc: &Value) -> Result<(), HostError> {
+    let doc = config::normalize_prompt(doc);
+    if doc["prompt"].as_str().is_none_or(|t| t.trim().is_empty()) {
+        return Err(HostError::Prompt("a prompt needs prompt text".into()));
+    }
+    match doc.get("options") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(opts)) => {
+            let errors = lexi_core::check_options(crate::options::vocabulary(), opts);
+            if !errors.is_empty() {
+                return Err(HostError::Prompt(errors.join("; ")));
+            }
+        }
+        Some(_) => {
+            return Err(HostError::Prompt(
+                "options is an object: {name: value}".into(),
+            ))
+        }
+    }
+    match doc.get("by_api") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(apis)) => {
+            let known: Vec<String> = config::list_api_defs()?
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect();
+            for (api, fields) in apis {
+                if !known.contains(api) {
+                    return Err(HostError::Prompt(format!(
+                        "by_api: no API definition is named {api:?} (they are {})",
+                        known.join(", ")
+                    )));
+                }
+                if !fields.is_object() {
+                    return Err(HostError::Prompt(format!(
+                        "by_api.{api} is an object: {{field path: value}}"
+                    )));
+                }
+            }
+        }
+        Some(_) => {
+            return Err(HostError::Prompt(
+                "by_api is an object: {api: {path: value}}".into(),
+            ))
+        }
+    }
+    Ok(())
+}
+
+/// Merge `patch` into the object at `doc[key]`: a `null` value removes that
+/// entry; an empty result removes the key.
+fn merge_entries(doc: &mut Value, key: &str, patch: &Map<String, Value>) {
+    let mut cur = doc
+        .get(key)
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (k, v) in patch {
+        if v.is_null() {
+            cur.remove(k);
+        } else {
+            cur.insert(k.clone(), v.clone());
+        }
+    }
+    if let Some(o) = doc.as_object_mut() {
+        if cur.is_empty() {
+            o.remove(key);
+        } else {
+            o.insert(key.into(), Value::Object(cur));
+        }
+    }
 }
 
 /// A saved prompt as a summary: `{name, active, …its fields}`.
@@ -215,25 +299,51 @@ pub fn prompt_summaries() -> Result<Vec<Value>, HostError> {
     Ok(prompts.iter().map(|(n, b)| prompt_value(n, b)).collect())
 }
 
-/// Create or update a saved prompt: [`prompt_defaults`], overlaid by the
-/// existing prompt, overlaid by `fields`. The result must have prompt text.
-/// Returns the saved prompt's summary.
+/// Create or update a saved prompt, starting from the saved one (else
+/// [`prompt_defaults`]). `fields`:
+/// - `prompt`: its text; `role`: its first message's role;
+/// - `options`: common options, merged in (`null` removes one);
+/// - `by_api`: `{api: {path: value}}`, merged in by API (`null` removes one);
+/// - `max_tokens` / `temperature`: the same as `options.max_output_tokens` /
+///   `options.temperature`;
+/// - anything else (`description`, `output`, …) is set as given.
+///
+/// The result is checked ([`check_prompt`]) and saved; returns its summary.
 pub fn update_prompt(name: &str, fields: &Map<String, Value>) -> Result<Value, HostError> {
-    let mut body = prompt_defaults();
-    let existing = config::load_prompts()?.into_iter().find(|(n, _)| n == name);
-    for (k, v) in existing
-        .and_then(|(_, b)| b.as_object().cloned())
+    let mut doc = config::load_prompts()?
         .into_iter()
-        .flatten()
-        .chain(fields.clone())
-    {
-        body[k.as_str()] = v;
+        .find(|(n, _)| n == name)
+        .map(|(_, b)| b)
+        .unwrap_or_else(prompt_defaults);
+    let mut options = Map::new();
+    for (k, v) in fields {
+        match k.as_str() {
+            "prompt" => set_prompt_text(&mut doc, v.as_str().unwrap_or("")),
+            "role" => doc["messages"][0]["role"] = v.clone(),
+            "options" => {
+                if let Some(o) = v.as_object() {
+                    options.extend(o.clone());
+                }
+            }
+            "max_tokens" => {
+                options.insert("max_output_tokens".into(), v.clone());
+            }
+            "temperature" => {
+                options.insert("temperature".into(), v.clone());
+            }
+            "by_api" => {
+                if let Some(apis) = v.as_object() {
+                    merge_entries(&mut doc, "by_api", apis);
+                }
+            }
+            "version" | "messages" => {}
+            _ => doc[k.as_str()] = v.clone(),
+        }
     }
-    if body["prompt"].as_str().is_none_or(|t| t.trim().is_empty()) {
-        return Err(HostError::Prompt("a prompt needs prompt text".into()));
-    }
-    config::save_prompt(name, &body)?;
-    Ok(prompt_value(name, &body))
+    merge_entries(&mut doc, "options", &options);
+    check_prompt(&doc)?;
+    config::save_prompt(name, &doc)?;
+    Ok(prompt_value(name, &config::normalize_prompt(&doc)))
 }
 
 /// A definition's response text path, as `api list` shows it.
@@ -274,6 +384,32 @@ mod tests {
     fn masks_keys() {
         assert_eq!(mask("sk-abcdefghij"), "sk-a*****ghij");
         assert_eq!(mask("short"), "*****");
+    }
+
+    #[test]
+    fn an_old_prompt_keeps_only_its_text() {
+        let v = config::normalize_prompt(&json!({
+            "prompt": "tell a joke", "max_tokens": 256, "temperature": 0.7, "role": "system", "top_k": 3
+        }));
+        assert_eq!(
+            v,
+            json!({ "version": 2, "prompt": "tell a joke",
+                    "messages": [{ "role": "user", "content": "tell a joke" }] })
+        );
+    }
+
+    #[test]
+    fn a_prompts_options_are_checked() {
+        let mut doc = prompt_defaults();
+        set_prompt_text(&mut doc, "hi");
+        assert!(check_prompt(&doc).is_ok());
+        doc["options"] = json!({ "max_output_tokens": 100, "reasoning": "high" });
+        assert!(check_prompt(&doc).is_ok());
+        doc["options"] = json!({ "max_tokens": 100 });
+        let e = check_prompt(&doc).unwrap_err().to_string();
+        assert!(e.contains("isn't a common option"), "{e}");
+        doc["options"] = json!({ "temperature": "hot" });
+        assert!(check_prompt(&doc).is_err());
     }
 
     #[test]

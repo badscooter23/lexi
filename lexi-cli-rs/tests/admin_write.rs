@@ -56,7 +56,8 @@ fn prompts_set_name_rules_options_and_merge() {
     ok(home.path(), &["prompts", "set", "solo"]);
     assert_eq!(read_json(home.path(), "prompts/$$.json")["prompt"], "solo");
 
-    // Leading word + more: a named prompt; options, --set, and \n escapes.
+    // Leading word + more: a named prompt; common options, --set (on the
+    // prompt file), and \n escapes.
     assert_eq!(
         ok(
             home.path(),
@@ -72,37 +73,77 @@ fn prompts_set_name_rules_options_and_merge() {
                 "0.2",
                 "-r",
                 "system",
+                "--reasoning",
+                "high",
                 "--set",
-                "reasoning.effort=high"
+                "by_api.messages.top_k=40"
             ]
         ),
         "Saved prompt 'greet'.\n"
     );
     assert_eq!(
         read_json(home.path(), "prompts/greet.json"),
-        json!({"prompt": "hi there\nfriend", "max_tokens": 99, "temperature": 0.2, "role": "system", "reasoning": {"effort": "high"}})
+        json!({
+            "version": 2,
+            "prompt": "hi there\nfriend",
+            "messages": [{"role": "system", "content": "hi there\nfriend"}],
+            "options": {"max_output_tokens": 99, "temperature": 0.2, "reasoning": "high"},
+            "by_api": {"messages": {"top_k": 40}}
+        })
     );
 
     // Updating merges over the saved prompt; --unset removes a path.
     ok(
         home.path(),
-        &["prompts", "set", "greet", "--unset", "reasoning", "-m", "5"],
+        &[
+            "prompts",
+            "set",
+            "greet",
+            "--unset",
+            "options.reasoning",
+            "-m",
+            "5",
+        ],
     );
     let greet = read_json(home.path(), "prompts/greet.json");
     assert_eq!(greet["prompt"], "hi there\nfriend");
-    assert_eq!(greet["max_tokens"], 5);
-    assert!(greet.get("reasoning").is_none());
+    assert_eq!(
+        greet["options"],
+        json!({"max_output_tokens": 5, "temperature": 0.2})
+    );
+
+    // Options are checked: a name that isn't a common option, a wrong word.
+    assert!(fails(
+        home.path(),
+        &["prompts", "set", "greet", "--set", "options.max_tokens=5"]
+    )
+    .contains("isn't a common option"));
+    assert!(fails(
+        home.path(),
+        &["prompts", "set", "greet", "--reasoning", "lots"]
+    )
+    .contains("one of none, low, medium, high"));
+    assert!(fails(
+        home.path(),
+        &["prompts", "set", "greet", "--set", "by_api.nope.x=1"]
+    )
+    .contains("no API definition is named \"nope\""));
 
     assert!(fails(home.path(), &["prompts", "set", "empty", "-m", "5"])
         .contains("requires prompt text"));
-    assert!(fails(home.path(), &["prompts", "set", "x", "y", "-m", "lots"]).contains("integer"));
+    assert!(
+        fails(home.path(), &["prompts", "set", "x", "y", "-m", "lots"]).contains("whole number")
+    );
 
     // Activate copies into $$; rm deletes.
     assert_eq!(
         ok(home.path(), &["prompts", "use", "greet"]),
         "Activated prompt 'greet'.\n"
     );
-    assert_eq!(read_json(home.path(), "prompts/$$.json")["max_tokens"], 5);
+    assert_eq!(
+        read_json(home.path(), "prompts/$$.json")["options"]["max_output_tokens"],
+        5
+    );
     assert_eq!(
         ok(home.path(), &["prompts", "rm", "greet"]),
         "Removed prompt 'greet'.\n"
@@ -121,7 +162,12 @@ fn prompts_adhoc_prints_without_saving() {
     .unwrap();
     assert_eq!(
         v,
-        json!({"prompt": "hello", "max_tokens": 256, "temperature": 0.1, "role": "user"})
+        json!({
+            "version": 2,
+            "prompt": "hello",
+            "messages": [{"role": "user", "content": "hello"}],
+            "options": {"temperature": 0.1}
+        })
     );
     assert!(std::fs::read_dir(home.path().join("prompts"))
         .unwrap()

@@ -29,12 +29,16 @@ request:
         type: [string, array]
         description: "System prompt (string or array of content blocks)."
         x-cli: { flag: --system }
+        x-option: system
       max_tokens:
         type: integer
         minimum: 1
         default: 4096
         description: "Maximum tokens to generate (required by Anthropic)."
         x-cli: { flag: --max-tokens, alias: -m }
+        x-option: max_output_tokens
+      # temperature and top_p aren't common options here: current Claude models
+      # refuse them. The flags still send them, for older models.
       temperature:
         type: number
         minimum: 0
@@ -56,6 +60,7 @@ request:
         items: { type: string }
         description: "Custom stop sequences (max 4)."
         x-cli: { flag: --stop, repeat: true }
+        x-option: stop
         x-include: if_non_empty
       stream:
         type: boolean
@@ -82,7 +87,19 @@ request:
         x-cli: { flag: --tier }
       thinking:
         type: object
-        description: "Extended thinking config: { type: enabled, budget_tokens: <int> }."
+        description: "Thinking config: { type: adaptive } on current models ({ type: enabled, budget_tokens: <int> } on older ones)."
+      output_config:
+        type: object
+        description: "Output settings: effort (how much the model thinks and writes), format."
+        properties:
+          effort:
+            type: string
+            enum: [low, medium, high, xhigh, max]
+            description: "Effort: low, medium, high, xhigh or max (current models)."
+            x-cli: { flag: --effort }
+            # Current models can't turn thinking off; "none" is the lowest effort.
+            x-option: { name: reasoning, values: { none: low } }
+        x-include: if_any_child_set
       mcp_servers:
         type: array
         items: { type: object }

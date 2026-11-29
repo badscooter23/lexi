@@ -1,0 +1,38 @@
+{
+  "name": "messages-specs",
+  "description": "What each option is for a messages model with a catalog limit: the field, the API's default, the bounds and where they come from.",
+  "api": "messages",
+  "specs": {
+    "limits": {
+      "max_output_tokens": 64000
+    }
+  },
+  "expect_specs": {
+    "max_output_tokens": {
+      "sent_as": "max_tokens",
+      "default": 4096,
+      "minimum": 1,
+      "maximum": 64000,
+      "from": {
+        "minimum": "vocabulary",
+        "maximum": "model",
+        "default": "api"
+      }
+    },
+    "temperature": {
+      "sent_as": null
+    },
+    "reasoning": {
+      "sent_as": "output_config.effort",
+      "enum": [
+        "none",
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "system": {
+      "sent_as": "system"
+    }
+  }
+}

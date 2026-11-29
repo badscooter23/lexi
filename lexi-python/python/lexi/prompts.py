@@ -11,8 +11,9 @@ ACTIVE = "$$"
 
 
 def list() -> List[Dict[str, Any]]:
-    """Every saved prompt: ``[{name, active, prompt, max_tokens, temperature, role, …}]``,
-    the active prompt first."""
+    """Every saved prompt: ``[{name, active, version, prompt, messages,
+    options?, by_api?, …}]``, the active prompt first. A prompt saved before
+    version 2 keeps only its text."""
     return call("prompts.list")
 
 
@@ -25,16 +26,23 @@ def save(
     name: str,
     text: Optional[str] = None,
     *,
-    max_tokens: Optional[int] = None,
-    temperature: Optional[float] = None,
+    options: Optional[Dict[str, Any]] = None,
+    by_api: Optional[Dict[str, Dict[str, Any]]] = None,
     role: Optional[str] = None,
     **fields: Any,
 ) -> Dict[str, Any]:
     """Create or update a saved prompt (``name=lexi.prompts.ACTIVE`` for the
-    active one). Fields not given keep their saved values (or the defaults:
-    256 tokens, temperature 0.7, role ``user``). Returns the saved prompt."""
-    for k, v in (("prompt", text), ("max_tokens", max_tokens), ("temperature", temperature),
-                 ("role", role)):
+    active one). Anything not given keeps its saved value.
+
+    * ``options`` — common options (``{"max_output_tokens": 500, "reasoning":
+      "high"}``; see :func:`lexi.options.list`), merged into the saved ones;
+      ``None`` as a value removes one. Checked when saved.
+    * ``by_api`` — an API's own fields, applied only when that API is used
+      (``{"messages": {"top_k": 40}}``), merged by API.
+    * ``role`` — the first message's role (default ``user``).
+
+    Returns the saved prompt."""
+    for k, v in (("prompt", text), ("options", options), ("by_api", by_api), ("role", role)):
         if v is not None:
             fields[k] = v
     return call("prompts.save", name=name, fields=fields)

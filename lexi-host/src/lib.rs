@@ -16,6 +16,7 @@ pub mod image;
 mod key_store;
 mod keystore;
 pub mod models;
+pub mod options;
 pub mod respond;
 pub mod upload;
 

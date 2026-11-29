@@ -1,0 +1,13 @@
+{
+  "name": "not-one-of-the-words",
+  "description": "A value that isn't one of the option's words is an error.",
+  "api": "chat-completions",
+  "fold": {
+    "limits": {},
+    "options": {
+      "reasoning": "lots"
+    },
+    "lower": false
+  },
+  "expect_error": "reasoning is one of none, low, medium, high, not \"lots\""
+}

@@ -125,6 +125,12 @@ pub enum Cmd {
     },
     /// Show the model tag vocabulary (namespaces, kinds and what they imply).
     Tags,
+    /// Common options: one name per meaning across APIs (`--max-tokens`,
+    /// `--reasoning`, `--system`, …), each sent as the field the API calls it.
+    Options {
+        #[command(subcommand)]
+        cmd: OptionsCmd,
+    },
     /// Show the CLI version.
     Version,
     /// Show help for a command (`help models alias`) or a topic
@@ -250,6 +256,30 @@ pub enum ConfigCmd {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum OptionsCmd {
+    /// List the common options and the field each API sends each one as
+    /// (an API that doesn't carry one ignores it).
+    #[command(visible_alias = "ls")]
+    List {
+        /// Only this API definition.
+        #[arg(long)]
+        api: Option<String>,
+    },
+    /// What each option is for a provider's model: the field it's sent as,
+    /// its default and range, and where they come from.
+    Show {
+        /// Provider name.
+        provider: String,
+        /// The model (default: the provider's default for --output).
+        #[arg(long)]
+        model: Option<String>,
+        /// The output kind whose default model to use (text, image, …).
+        #[arg(long)]
+        output: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum PromptsCmd {
     /// List prompts (or show one). The active prompt is marked `*`.
     #[command(visible_alias = "ls")]
@@ -259,7 +289,7 @@ pub enum PromptsCmd {
         /// Print the prompt JSON.
         #[arg(short, long)]
         raw: bool,
-        /// Include max_tokens / temperature / role.
+        /// Include the prompt's options.
         #[arg(short, long)]
         detailed: bool,
         /// Render as a table.
@@ -267,9 +297,11 @@ pub enum PromptsCmd {
         table: bool,
     },
     /// Save or update a prompt: `prompts set [name] [text…] [--prompt TEXT]
-    /// [-m|--max_tokens N] [-t|--temperature T] [-r|--role ROLE]
-    /// [--set path=value] [--unset path]`. With one bare word and no name, it
-    /// is the text of the active prompt. Text `\n` becomes a newline.
+    /// [common options: -m|--max-tokens N, -t|--temperature T, --reasoning R,
+    /// --system S, …] [-r|--role ROLE] [--set path=value] [--unset path]`
+    /// (`--set` edits the prompt file by path, e.g.
+    /// `by_api.messages.top_k=40`). With one bare word and no name, it is the
+    /// text of the active prompt. Text `\n` becomes a newline.
     #[command(visible_alias = "save")]
     Set {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -281,7 +313,7 @@ pub enum PromptsCmd {
     /// Make a saved prompt the active one (copies it into `$$`).
     #[command(visible_alias = "use")]
     Activate { name: String },
-    /// Print an ad-hoc prompt payload (defaults + text/options) without saving.
+    /// Print an ad-hoc prompt (text and options) without saving it.
     #[command(external_subcommand)]
     Text(Vec<String>),
 }

@@ -27,23 +27,27 @@ request:
         type: string
         description: "Top-level system-style instructions (replaced each request)."
         x-cli: { flag: --instructions }
+        x-option: system
       temperature:
         type: number
         minimum: 0
         maximum: 2
         description: "Sampling temperature."
         x-cli: { flag: --temperature, alias: -t }
+        x-option: temperature
       top_p:
         type: number
         minimum: 0
         maximum: 1
         description: "Nucleus sampling cutoff."
         x-cli: { flag: --top-p }
+        x-option: top_p
       max_output_tokens:
         type: integer
         minimum: 1
         description: "Maximum tokens to generate."
         x-cli: { flag: --max-tokens, alias: -m }
+        x-option: max_output_tokens
       top_logprobs:
         type: integer
         minimum: 0
@@ -75,6 +79,7 @@ request:
             type: string
             enum: [minimal, low, medium, high]
             x-cli: { flag: --reasoning-effort }
+            x-option: { name: reasoning, values: { none: minimal } }
           summary:
             type: string
             enum: [auto, concise, detailed]

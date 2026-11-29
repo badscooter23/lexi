@@ -234,6 +234,47 @@ fn cli_flags<'py>(py: Python<'py>, api_def: &Bound<'py, PyAny>) -> PyResult<Boun
     to_py(py, &Value::Array(flags))
 }
 
+/// What every common option is for this API definition and model `limits`
+/// (`lexi_core::option_specs`); `vocabulary` is `lexi-core/options.yaml`.
+#[pyfunction]
+fn option_specs<'py>(
+    py: Python<'py>,
+    api_def: &Bound<'py, PyAny>,
+    vocabulary: &Bound<'py, PyAny>,
+    limits: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let specs =
+        lexi_core::option_specs(&from_py(api_def)?, &from_py(vocabulary)?, &from_py(limits)?);
+    to_py(py, &Value::Array(specs))
+}
+
+/// Common option values as this API's body paths (`lexi_core::fold_options`):
+/// `{paths, prepend, ignored, notes}`; a bad value raises `ValueError`.
+#[pyfunction]
+#[pyo3(signature = (api_def, vocabulary, limits, options, lower=false, check=true))]
+fn fold_options<'py>(
+    py: Python<'py>,
+    api_def: &Bound<'py, PyAny>,
+    vocabulary: &Bound<'py, PyAny>,
+    limits: &Bound<'py, PyAny>,
+    options: &Bound<'py, PyAny>,
+    lower: bool,
+    check: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    let opts: Value = from_py(options)?;
+    let opts = opts.as_object().cloned().unwrap_or_default();
+    let folded = lexi_core::fold_options(
+        &from_py(api_def)?,
+        &from_py(vocabulary)?,
+        &from_py(limits)?,
+        &opts,
+        lower,
+        check,
+    )
+    .map_err(PyValueError::new_err)?;
+    to_py(py, &folded.to_value())
+}
+
 #[pyfunction]
 fn tool_preset_names(api_def: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
     Ok(lexi_core::tool_preset_names(&from_py(api_def)?))
@@ -445,6 +486,8 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 fn _lexi(m: &Bound<'_, PyModule>) -> PyResult<()> {
     host::register(m)?;
     m.add_function(wrap_pyfunction!(compose_request_body, m)?)?;
+    m.add_function(wrap_pyfunction!(option_specs, m)?)?;
+    m.add_function(wrap_pyfunction!(fold_options, m)?)?;
     m.add_function(wrap_pyfunction!(message_from_dict, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_prompt_payload, m)?)?;
     m.add_function(wrap_pyfunction!(lower_message, m)?)?;

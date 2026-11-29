@@ -121,6 +121,8 @@ struct ChatOpts {
     /// One of the provider's keys by name (or write `provider#key`;
     /// `provider#` a key from before names).
     key: Option<String>,
+    /// Common options (`{max_output_tokens: 500, reasoning: "high"}`).
+    options: Map<String, Value>,
 }
 
 /// `provider#key` and `key=`: the provider and the key its requests use.
@@ -203,6 +205,7 @@ fn prepare(
         tool_presets: opts.tools.clone(),
         set_paths: set_paths(&opts.set)?,
         unset_paths: opts.unset.clone(),
+        options: opts.options.clone(),
         skip_validation: !opts.validate.unwrap_or(true),
         output: opts.output.clone(),
     };
@@ -830,6 +833,17 @@ fn _admin<'py>(py: Python<'py>, op: &str, args: &Bound<'py, PyAny>) -> PyResult<
             cfg::delete_model_alias(p, al).map_err(e)?;
             json!({ "provider": p, "removed": al })
         }
+
+        // options
+        "options.list" => lexi_host::options::list_options(a.opt_str("api")).map_err(e)?,
+        "options.show" => lexi_host::options::options_for(
+            &lexi_host::config::split_key_arg(a.str("provider")?, None)
+                .map_err(e)?
+                .0,
+            a.opt_str("model"),
+            a.opt_str("output"),
+        )
+        .map_err(e)?,
 
         // prompts
         "prompts.list" => json!(admin::prompt_summaries().map_err(e)?),

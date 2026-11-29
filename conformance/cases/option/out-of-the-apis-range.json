@@ -1,0 +1,13 @@
+{
+  "name": "out-of-the-apis-range",
+  "description": "A value outside the API's range is refused, even from a prompt (temperature doesn't lower).",
+  "api": "responses",
+  "fold": {
+    "limits": {},
+    "options": {
+      "temperature": 3
+    },
+    "lower": true
+  },
+  "expect_error": "temperature 3 is more than this API allows (2)"
+}

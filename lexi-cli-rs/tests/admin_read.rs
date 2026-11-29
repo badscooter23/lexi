@@ -66,9 +66,10 @@ fn prompts_list_puts_the_active_prompt_first() {
         "* $$: active one\nalpha: first\nzeta: last\n"
     );
     let detailed = stdout(&lexi_out(home.path(), &["prompts", "list", "alpha", "-d"]));
+    // An old prompt keeps only its text: its options were Lexi's defaults.
     assert_eq!(
         detailed,
-        "alpha: first\n    max_tokens=256 temperature=0.7 role=user\n"
+        "alpha: first\n    (no options: each provider's defaults)\n"
     );
     let table = stdout(&lexi_out(home.path(), &["prompts", "list", "--table"]));
     assert!(table.starts_with("Prompts\n") && table.contains("active one"));

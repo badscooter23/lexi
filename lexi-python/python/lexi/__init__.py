@@ -50,6 +50,7 @@ __all__ = [
     "providers",
     "models",
     "prompts",
+    "options",
     "config",
     "apis",
 ] + [n for n in dir(_lexi) if not n.startswith("_") and n not in ("LexiError", "ChatStream")]
@@ -73,6 +74,7 @@ def _opts(
     output: Optional[str] = None,
     out_dir: Optional[Union[str, "os.PathLike[str]"]] = None,
     timeout: Optional[int] = None,
+    options: Optional[Mapping[str, Any]] = None,
     key: Optional[str] = None,
 ) -> Dict[str, Any]:
     opts: Dict[str, Any] = {
@@ -94,6 +96,7 @@ def _opts(
         "out_dir": os.fspath(out_dir) if out_dir is not None else None,
         "timeout": _timeout(timeout),
         "key": key,
+        "options": dict(options) if options is not None else None,
     }
     return {k: v for k, v in opts.items() if v is not None}
 
@@ -125,6 +128,7 @@ def respond(
     output: Optional[str] = None,
     out_dir: Union[str, "os.PathLike[str]"] = ".",
     timeout: Optional[int] = None,
+    options: Optional[Mapping[str, Any]] = None,
     key: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Send a prompt and wait for the reply (``lexi respond``).
@@ -136,6 +140,10 @@ def respond(
     * ``images`` — image URLs, local paths, or ``"file:<id>"`` for an uploaded file.
     * ``params`` — request-body overrides (like ``--params``).
     * ``tools`` — tool preset names from the API definition (like ``--tool``).
+    * ``options`` — common options, the same names for every API
+      (``{"max_output_tokens": 500, "reasoning": "high", "system": "…"}``; see
+      :func:`lexi.options.list`): each is sent as the field the API calls it,
+      or ignored where it has none. They win over the saved prompt's.
     * ``set`` / ``unset`` — set or remove body paths (``{"temperature": 0.2}``,
       ``["system"]``), applied last.
     * ``validate=False`` — skip validating the body against the API schema.
@@ -159,7 +167,7 @@ def respond(
     response with ``raw``.
     """
     o = _opts(text, prompt, role, model, images, params, tools, set, unset, validate, cite, raw,
-              output, out_dir, timeout, key)
+              output, out_dir, timeout, key, options)
     return _lexi._respond(provider, o, background)
 
 
@@ -181,6 +189,7 @@ def stream(
     output: Optional[str] = None,
     out_dir: Union[str, "os.PathLike[str]"] = ".",
     timeout: Optional[int] = None,
+    options: Optional[Mapping[str, Any]] = None,
     key: Optional[str] = None,
 ) -> Iterator[Dict[str, Any]]:
     """Send a prompt and stream the reply (``lexi respond --stream --json``).
@@ -199,7 +208,7 @@ def stream(
     is called; ``close()`` the iterator (or drop it) to stop early.
     """
     o = _opts(text, prompt, role, model, images, params, tools, set, unset, validate, cite, raw,
-              output, out_dir, timeout, key)
+              output, out_dir, timeout, key, options)
     return _lexi._stream(provider, o)
 
 
@@ -216,6 +225,7 @@ def submit(
     set: Optional[SetPaths] = None,
     unset: Optional[Iterable[str]] = None,
     validate: bool = True,
+    options: Optional[Mapping[str, Any]] = None,
     key: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Submit a prompt as a background job and return at once
@@ -228,7 +238,7 @@ def submit(
     is ``"openai#work"``, which the jobs functions take as it is.
     """
     o = _opts(text, prompt, role, model, images, params, tools, set, unset, validate, False, False,
-              key=key)
+              key=key, options=options)
     return _lexi._submit(provider, o)
 
 
@@ -246,6 +256,7 @@ def prepare(
     unset: Optional[Iterable[str]] = None,
     validate: bool = True,
     mode: str = "buffered",
+    options: Optional[Mapping[str, Any]] = None,
     key: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Resolve the model and compose the request body without sending it.
@@ -255,7 +266,7 @@ def prepare(
     Needs the provider's API key to be configured, but makes no network call.
     """
     o = _opts(text, prompt, role, model, images, params, tools, set, unset, validate, False, False,
-              key=key)
+              key=key, options=options)
     return _lexi._prepare(provider, o, mode)
 
 
@@ -335,4 +346,4 @@ def upload(
 
 # The admin namespaces (``lexi providers`` / ``models`` / ``prompts`` /
 # ``config`` / ``api``) and background jobs.
-from . import apis, config, jobs, models, prompts, providers  # noqa: E402
+from . import apis, config, jobs, models, options, prompts, providers  # noqa: E402

@@ -130,11 +130,12 @@ Defines how to build the HTTP request.
 | `x-bind: { from: <var> }` | Value comes from a binding variable, e.g. `model` |
 | `x-render: { template: ... }` | Value is a template with `{{var}}` placeholders (e.g. `{{role}}`, `{{content}}`, `{{prompt}}`) |
 | `x-cli: { flag, alias, repeat, ... }` | Exposes the property as a `respond` flag |
+| `x-option: <name>` or `{ name, values?, as? }` | This property carries the common option `<name>` (`lexi options list`): one name across APIs, sent as this API's field. `values` maps words (`{ none: minimal }`); `as: system_message` puts a system message first in a message list |
 | `x-include: <mode>` | When to emit the field: `always`, `if_set`, `if_truthy`, `if_non_empty`, `if_any_child_set` |
 
 Templates are rendered recursively through strings, maps, and lists. A string that is exactly `"{{var}}"` keeps the binding's type (so a list or number survives intact).
 
-When you pass `--temperature 0.5` to `respond`, Lexi finds the property whose `x-cli.flag` is `--temperature` and sets it in the body. Run `api show <name>` to see a definition's flags (the `cli=` entries). Anything without a flag can still be set with `respond --set path=value` (or removed with `--unset path`).
+When you pass `--temperature 0.5` to `respond`, Lexi finds the property whose `x-cli.flag` is `--temperature` and sets it in the body. The **common options** (`--max-tokens`, `--temperature`, `--top-p`, `--stop`, `--seed`, `--reasoning`, `--system`) work on every API: each goes to the property marked with its `x-option` — Anthropic's `max_tokens`, OpenAI Responses' `max_output_tokens` — or is ignored where the API has none (`respond -v` says so). `lexi options show <provider>` lists what each is for a provider's model: the field, its default and range. Run `api show <name>` to see a definition's flags (the `cli=` entries). Anything without a flag can still be set with `respond --set path=value` (or removed with `--unset path`).
 
 **`tool_presets`** (top level) — Named body fragments selected with `respond --tool <preset>`. Presets are deep-merged into the body; lists are concatenated.
 

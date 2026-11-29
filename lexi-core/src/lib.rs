@@ -15,6 +15,7 @@ pub mod extract;
 pub mod message_ir;
 pub mod models;
 pub mod operations;
+pub mod options;
 pub mod path;
 pub mod stream;
 pub mod template;
@@ -22,7 +23,7 @@ pub mod uploads;
 pub mod validate;
 
 pub use capabilities::{resolve_capabilities, supports_input, supports_output, validate_message};
-pub use compose::compose_request_body;
+pub use compose::{compose_request_body, compose_request_body_layered, PromptLayer};
 pub use definition::{cli_flags, preview_definition, tool_preset_names, validate_definition};
 pub use extract::{
     extract_annotations, extract_artifacts, extract_embeddings, extract_text, find_text_items,
@@ -38,6 +39,7 @@ pub use models::{
     validate_tag,
 };
 pub use operations::{classify_status, is_terminal, poll_path, read_operation};
+pub use options::{check_options, fold_options, option_field, option_specs, Folded};
 pub use path::{get_path, set_path, unset_path};
 pub use stream::{classify_event, parse_sse_block};
 pub use template::render_template;
