@@ -51,9 +51,32 @@ pub struct Io<'a> {
     pub color: bool,
     /// How to ask for input; `None` reads the terminal or stdin.
     pub input: Option<InputFn<'a>>,
+    /// Where files a command saves go when it isn't told (`--out`), and what
+    /// a relative `--out` (or `~/…`) is taken from; `None` is the current
+    /// folder. An in-process host with no folder of its own — the desktop
+    /// app's CLI tab — sets it (to the images folder).
+    pub out_dir: Option<std::path::PathBuf>,
 }
 
 impl<'a> Io<'a> {
+    /// The folder to save files to: `--out` (when given) against
+    /// [`Io::out_dir`], else that folder, else the current one.
+    pub fn save_dir(&self, out: Option<&str>) -> std::path::PathBuf {
+        use std::path::PathBuf;
+        let Some(base) = &self.out_dir else {
+            return PathBuf::from(out.unwrap_or("."));
+        };
+        let Some(out) = out else {
+            return base.clone();
+        };
+        let home = || dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        match out.strip_prefix("~/").or(out.strip_prefix("~\\")) {
+            Some(rest) => home().join(rest),
+            None if out == "~" => home(),
+            None => base.join(out), // an absolute `out` replaces `base`
+        }
+    }
+
     pub fn new(out: Writer<'a>, err: Writer<'a>, json: bool) -> Self {
         Self {
             out,
@@ -61,6 +84,7 @@ impl<'a> Io<'a> {
             json,
             color: false,
             input: None,
+            out_dir: None,
         }
     }
 
@@ -179,5 +203,28 @@ pub fn dim(text: &str, color: bool) -> String {
         format!("\x1b[2m{text}\x1b[0m")
     } else {
         text.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn save_dir_is_here_or_the_hosts_folder() {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut io = Io::new(&mut out, &mut err, false);
+        assert_eq!(io.save_dir(None), PathBuf::from("."));
+        assert_eq!(io.save_dir(Some("x")), PathBuf::from("x"));
+        let base = std::env::temp_dir().join("images");
+        io.out_dir = Some(base.clone());
+        assert_eq!(io.save_dir(None), base);
+        assert_eq!(io.save_dir(Some("x")), base.join("x"));
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(io.save_dir(Some("~/Desktop")), home.join("Desktop"));
+        assert_eq!(io.save_dir(Some("~")), home);
+        let abs = std::env::temp_dir().join("elsewhere");
+        assert_eq!(io.save_dir(Some(abs.to_str().unwrap())), abs);
     }
 }

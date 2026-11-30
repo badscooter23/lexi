@@ -74,6 +74,7 @@ go under **Unreleased**; at release time that heading becomes the version
 
 ### Fixes
 - Python: `lexi.respond()` and `lexi.stream()` mixed up `key=`, `options=`, `messages=` and `system=` (each went to another's place): `key="work"` failed, and `options=` were taken as the conversation. Each now goes where it should.
+- **Images from the CLI tab go to your images folder.** `respond --output image` and `generate` typed in the app's CLI tab used to save into whatever folder the app was started from (for an app opened from Finder, the top of the disk); now they save to the images folder (Configure → Images, default `~/Pictures/Lexi`). A relative `--out` is inside that folder, and `--out ~/Desktop` is your Desktop. The `lexi` command in a terminal still saves to the current folder.
 
 ## 0.3.0 — 2026-11-25
 
