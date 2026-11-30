@@ -438,3 +438,36 @@ def test_an_agent_is_a_session_participant(mock, tmp_path, monkeypatch):
         lexi.sessions.update(judge="claude-code")
     s = lexi.sessions.update(workspace="")
     assert "workspace" not in s or s["workspace"] is None
+
+
+def test_an_agent_that_writes_and_apply(mock, tmp_path, monkeypatch):
+    # Write access: the fake `claude` changes its own worktree, and apply()
+    # puts that into the folder.
+    import subprocess
+    import sys
+    fake = (ROOT_DIR / "lexi-cli-rs" / "tests" / "fixtures" / "fake_claude.py").as_posix()
+    cfg = mock.home / "providers" / "providers-config.yaml"
+    cfg.write_text(
+        cfg.read_text()
+        + f"  claude-code:\n    template: claude-code\n    command: ['{Path(sys.executable).as_posix()}', '{fake}']\n"
+    )
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "README.md").write_text("# hi\n")
+    git = ["git", "-C", str(ws), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    for args in (["init", "-q"], ["config", "core.autocrlf", "false"], ["add", "-A"], ["commit", "-q", "-m", "start"]):
+        subprocess.run(git + args, check=True)
+    s = lexi.sessions.new(["claude-code"], workspace=str(ws), access="write")
+    assert s["workspace"]["access"] == "write"
+    turn = lexi.sessions.send("Add it\nWRITE notes.txt hi")
+    diff = turn["replies"][0]["artifacts"][0]
+    assert diff["type"] == "diff" and diff["paths"] == ["notes.txt"]
+    assert not (ws / "notes.txt").exists()
+    r = lexi.sessions.apply("p1", dry_run=True)
+    assert r["applied"] is False and not (ws / "notes.txt").exists()
+    r = lexi.sessions.apply("p1")
+    assert r["applied"] is True and (ws / "notes.txt").read_text().replace("\r", "") == "hi (claude)\n"
+    with pytest.raises(lexi.LexiError, match="already in your workspace"):
+        lexi.sessions.apply("p1")
+    s = lexi.sessions.update(access="read")
+    assert s["workspace"]["access"] == "read" and s["workspace"]["path"]

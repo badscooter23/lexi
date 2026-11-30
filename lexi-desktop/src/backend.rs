@@ -1036,10 +1036,11 @@ fn prompt_save(body: Value) -> Result<Value, String> {
     prompts_list()
 }
 
-/// `POST /api/sessions/{get,new,update,remove,carry}` — chat sessions
+/// `POST /api/sessions/{get,new,update,remove,carry,apply}` — chat sessions
 /// (`lexi_host::sessions`): `{id}`, `{participants, title?, system?}`,
 /// `{id, patch}` (`{pinned}` pins), `{id}` or `{ids, older_than?,
-/// dry_run?}`, `{id, turn, participant | null}`.
+/// dry_run?}`, `{id, turn, participant | null}`, `{id, participant, turn?,
+/// dry_run?}` (an agent's changes into the workspace).
 fn session_op(path: &str, body: Value) -> Result<Value, String> {
     use lexi_host::sessions;
     let id = || {
@@ -1080,6 +1081,16 @@ fn session_op(path: &str, body: Value) -> Result<Value, String> {
                 body.get("participant").and_then(Value::as_str),
             )
         }
+        "apply" => sessions::apply_changes(
+            &id()?,
+            body.get("turn").and_then(Value::as_u64).map(|t| t as usize),
+            body.get("participant")
+                .and_then(Value::as_str)
+                .ok_or("participant is required")?,
+            body.get("dry_run")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        ),
         "usage" => sessions::session_usage(&id()?, body.get("message").and_then(Value::as_str)),
         "prune" => {
             let turns = body.get("turns").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -1093,8 +1104,8 @@ fn session_op(path: &str, body: Value) -> Result<Value, String> {
 }
 
 /// `POST /api/sessions/file` — `{id, path}`: a file a reply in session `id`
-/// saved (an image), as `{data_url, path}`. Only files inside that
-/// session's folder are read.
+/// saved, as `{data_url, path}` (an image) or `{text, path}` (an agent's
+/// diff). Only files inside that session's folder are read.
 fn session_file(id: &str, body: &Value) -> Result<Value, String> {
     use base64::prelude::*;
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
@@ -1111,6 +1122,9 @@ fn session_file(id: &str, body: &Value) -> Result<Value, String> {
         return Err("that file isn't one of this session's".into());
     }
     let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
+    if file.extension().is_some_and(|e| e == "diff") {
+        return Ok(json!({ "path": path, "text": String::from_utf8_lossy(&bytes) }));
+    }
     let ext = file
         .extension()
         .and_then(|e| e.to_str())

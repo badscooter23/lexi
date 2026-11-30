@@ -53,6 +53,7 @@ def new(
     keep: str = "all",
     tools: Iterable[str] = (),
     workspace: Optional[str] = None,
+    access: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Start a session. ``participants`` are ``"PROVIDER[#KEY][:MODEL]"``
     strings or ``{provider, key?, model?, settings?}`` (``settings``: that
@@ -65,12 +66,18 @@ def new(
     overrides that. Each reply lists the ``sources`` it cited. A coding agent
     (``"claude-code"``, see :mod:`lexi.agents`) is a participant too: it
     works in ``workspace`` (a folder it reads, and runs read-only commands
-    in), and its reply lists its ``steps``. Returns the session."""
+    in), and its reply lists its ``steps``. With ``access="write"`` (the
+    folder must be in a git repository) each agent changes its own git
+    worktree of it instead, its reply has the turn's diff in ``artifacts``,
+    and :func:`apply` puts one's changes into the folder. Returns the
+    session."""
     spec = {"participants": [_participant(p) for p in participants], "title": title, "system": system}
     spec.update(_review(judge, synthesizer, auto_judge, auto_synthesize, keep))
     spec["tools"] = [*tools]
     if workspace is not None:
-        spec["workspace"] = workspace
+        spec["workspace"] = {"path": workspace, "access": access or "read"}
+    elif access is not None:
+        raise ValueError("access needs a workspace")
     return call("sessions.new", spec=spec)
 
 
@@ -141,6 +148,7 @@ def update(
     tools: Optional[Iterable[str]] = None,
     participant_tools: Optional[Mapping[str, Optional[Iterable[str]]]] = None,
     workspace: Optional[str] = None,
+    access: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Change a session: its title or system prompt (``""`` removes it), add
     or remove participants (by id or label), or change their settings
@@ -148,7 +156,8 @@ def update(
     the judge or synthesizer (``"none"`` removes it), the auto switches,
     ``keep``, the session's ``tools`` (``[]`` none), or one participant's
     (``{"p2": []}`` none, ``{"p2": None}`` follow the session's), or the
-    ``workspace`` agents work in (``""`` removes it). Later turns
+    ``workspace`` agents work in (``""`` removes it) or their ``access``
+    (``"read"`` or ``"write"``). Later turns
     use the changes. Returns the session."""
     patch: Dict[str, Any] = {}
     if title is not None:
@@ -168,10 +177,30 @@ def update(
         patch["tools"] = [*tools]
     if participant_tools:
         patch["participant_tools"] = {k: (None if v is None else [*v]) for k, v in participant_tools.items()}
-    if workspace is not None:
-        # "" removes it.
-        patch["workspace"] = workspace or None
+    if workspace == "":
+        patch["workspace"] = None
+    elif workspace is not None:
+        patch["workspace"] = {"path": workspace, **({"access": access} if access else {})}
+    elif access is not None:
+        # The access alone: the folder stays.
+        patch["workspace"] = {"access": access}
     return call("sessions.update", id=id, patch=patch)
+
+
+def apply(
+    participant: str,
+    turn: Optional[int] = None,
+    id: Optional[str] = None,
+    *,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Put agent ``participant``'s (id or label) changes into the session's
+    workspace: everything it changed up to turn ``turn`` (default: the last)
+    that isn't in yet, left uncommitted. Raises, changing nothing, when they
+    don't apply cleanly. ``dry_run`` only checks. Returns ``{participant,
+    label, turn, workspace, files, insertions, deletions, paths, applied,
+    dry_run}``."""
+    return call("sessions.apply", id=id, participant=participant, turn=turn, dry_run=dry_run)
 
 
 def judge(turn: Optional[int] = None, id: Optional[str] = None) -> Dict[str, Any]:

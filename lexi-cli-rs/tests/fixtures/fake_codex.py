@@ -1,14 +1,16 @@
 """A stand-in for `codex exec --json` in tests: it reads the message on stdin
 (`-`), logs how it was called (to $FAKE_AGENT_LOG), and prints JSON Lines
 shaped like Codex's (`codex exec resume <id>` keeps the thread id). FAIL in
-the message makes the turn fail."""
+the message makes the turn fail. With --sandbox workspace-write, a line
+`WRITE PATH TEXT` writes TEXT (and " (codex)") to PATH in its folder."""
 
 import json
 import os
 import sys
 
 args = sys.argv[1:]
-message = sys.stdin.read() if args and args[-1] == "-" else ""
+# UTF-8, as Lexi sends it (Windows would decode it in its code page).
+message = sys.stdin.buffer.read().decode("utf-8") if args and args[-1] == "-" else ""
 log = os.environ.get("FAKE_AGENT_LOG")
 if log:
     with open(log, "a", encoding="utf-8") as f:
@@ -33,6 +35,14 @@ out({"type": "thread.started", "thread_id": thread})
 out({"type": "turn.started"})
 out({"type": "item.started", "item": {"id": "item_1", "type": "command_execution", "command": "bash -lc ls", "status": "in_progress"}})
 out({"type": "item.completed", "item": {"id": "item_1", "type": "command_execution", "command": "bash -lc ls", "exit_code": 0, "status": "completed"}})
+if "--sandbox" in args and args[args.index("--sandbox") + 1] == "workspace-write":
+    for i, line in enumerate(message.splitlines()):
+        if line.startswith("WRITE "):
+            _, name, text = line.split(" ", 2)
+            with open(os.path.join(os.getcwd(), name), "w", encoding="utf-8", newline="\n") as f:
+                f.write(text + " (codex)\n")
+            out({"type": "item.completed", "item": {"id": f"w{i}", "type": "file_change",
+                 "changes": [{"path": os.path.join(os.getcwd(), name), "kind": "add"}], "status": "completed"}})
 if "FAIL" in message:
     out({"type": "turn.failed", "error": {"message": "You've hit your usage limit."}})
     sys.exit(1)

@@ -71,6 +71,7 @@ not enforced). The wheel's engine functions (`lexi.compose_request_body`, …) w
 | List the coding agents Lexi can run as participants (installed, signed in; `docs/agent-design.md`) | `list_agents` | `agents` | `lexi.agents.list` | Chat |
 | Start a new session from a summary of another | `new_session_from_summary` | `session new` (--from ID) | `lexi.sessions.new_from` | Chat |
 | Show or change the session limits (how many, how much space, when the tools show) | `sessions_space`, `set_session_limits` | `session limits`, `session list` | `lexi.sessions.limits` | Chat, Configure |
+| Put a coding agent's changes (its worktree, in a write session) into the workspace | `apply_changes` | `session apply` | `lexi.sessions.apply` | Chat |
 | Delete chat sessions (several, or the unpinned ones older than a date) | `remove_session`, `remove_sessions` | `session rm` | `lexi.sessions.remove` | Chat |
 | List prompts | `load_prompts`, `prompt_summaries` | `prompts list` | `lexi.prompts.list`, `lexi.prompts.get` | Prompts |
 | Save / remove / activate prompts | `save_prompt`, `delete_prompt`, `set_active_prompt`, `update_prompt` | `prompts set`, `prompts rm`, `prompts activate` | `lexi.prompts.save`, `lexi.prompts.remove`, `lexi.prompts.activate` | Prompts |
