@@ -46,6 +46,34 @@ SSE = (
 )
 
 
+def test_respond_and_stream_pass_key_options_messages_and_system(mock):
+    # Each keyword reaches its own place (they were once passed in the wrong
+    # order: key= became the options, options= the messages).
+    cfg = mock.home / "providers" / "providers-config.yaml"
+    cfg.write_text(cfg.read_text().replace(
+        "    api: responses\n    api_key: k\n    default_model: m\n",
+        "    api: responses\n    api_key: k\n    default_model: m\n    keys:\n      work:\n        api_key: kw\n",
+        1,
+    ))
+    thread = [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello!"}]
+    kw = dict(key="work", options={"max_output_tokens": 50}, messages=thread, system="Be brief.")
+
+    mock.routes[("POST", "/responses")] = ok(RESPONSE)
+    r = lexi.respond("p", "And now?", **kw)
+    assert r["text"] == "Answer."
+
+    mock.routes[("POST", "/responses")] = lambda _b: (200, "text/event-stream", SSE.encode())
+    events = list(lexi.stream("p", "And now?", **kw))
+    assert "".join(e.get("text", "") for e in events if e["event"] == "delta") == "Answer."
+
+    for body, auth in zip(mock.bodies(), mock.auth):
+        assert auth == "Bearer kw"
+        assert body["max_output_tokens"] == 50
+        assert body["instructions"] == "Be brief."
+        assert [m["role"] for m in body["input"]] == ["user", "assistant", "user"]
+    assert len(mock.bodies()) == 2
+
+
 def test_respond_returns_the_cli_json_shape(mock):
     mock.routes[("POST", "/responses")] = ok(RESPONSE)
     r = lexi.respond("p", "hi")

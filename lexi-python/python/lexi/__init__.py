@@ -179,7 +179,7 @@ def respond(
     response with ``raw``.
     """
     o = _opts(text, prompt, role, model, images, params, tools, set, unset, validate, cite, raw,
-              output, out_dir, timeout, key, options, messages, system)
+              output, out_dir, timeout, key=key, options=options, messages=messages, system=system)
     return _lexi._respond(provider, o, background)
 
 
@@ -222,7 +222,7 @@ def stream(
     is called; ``close()`` the iterator (or drop it) to stop early.
     """
     o = _opts(text, prompt, role, model, images, params, tools, set, unset, validate, cite, raw,
-              output, out_dir, timeout, key, options, messages, system)
+              output, out_dir, timeout, key=key, options=options, messages=messages, system=system)
     return _lexi._stream(provider, o)
 
 
