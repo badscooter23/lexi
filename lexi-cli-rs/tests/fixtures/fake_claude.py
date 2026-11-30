@@ -17,7 +17,8 @@ def opt(name):
     return args[args.index(name) + 1] if name in args else None
 
 
-message = sys.stdin.read()
+# UTF-8, as Lexi sends it (Windows would decode it in its code page).
+message = sys.stdin.buffer.read().decode("utf-8")
 cwd = os.getcwd()
 log = os.environ.get("FAKE_AGENT_LOG")
 if log:

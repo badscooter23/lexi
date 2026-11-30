@@ -9,7 +9,8 @@ import os
 import sys
 
 args = sys.argv[1:]
-message = sys.stdin.read() if args and args[-1] == "-" else ""
+# UTF-8, as Lexi sends it (Windows would decode it in its code page).
+message = sys.stdin.buffer.read().decode("utf-8") if args and args[-1] == "-" else ""
 log = os.environ.get("FAKE_AGENT_LOG")
 if log:
     with open(log, "a", encoding="utf-8") as f:
