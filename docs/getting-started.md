@@ -256,6 +256,16 @@ conversation; by default it can only read the workspace, and anything it would n
 approval for is refused and listed. Its settings (`--set p1:max_budget_usd=2`,
 `max_turns`, `effort`) bound a run. See `docs/agent-design.md`.
 
+Agents can also join a session that isn't about a project. Leave out
+`--workspace` and each answers in an empty folder of its own; the pictures and
+files it makes there (an SVG chart, a CSV) come with its answer, and the judge
+reads them:
+
+```bash
+session new --with claude-code --with codex --with openai --judge anthropic
+session send "How tall is the Empire State Building? Answer with text and a picture, with comparisons."
+```
+
 To let agents change files, give the session write access. The folder must be in
 a git repository: each agent gets its own copy (a git worktree, starting from the
 last commit) and works there, so their changes don't collide and yours stay
