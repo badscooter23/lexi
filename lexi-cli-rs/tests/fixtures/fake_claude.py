@@ -2,7 +2,8 @@
 the message on stdin, logs how it was called (to $FAKE_AGENT_LOG), and
 prints JSON Lines shaped like Claude Code's. Words in the message pick a
 behaviour: CRASH (stderr, exit 2), HANG (sleep), FAIL (an error result),
-DENY (a denied action)."""
+DENY (a denied action). With --permission-mode acceptEdits (write access),
+a line `WRITE PATH TEXT` writes TEXT (and " (claude)") to PATH in its folder."""
 
 import json
 import os
@@ -56,6 +57,16 @@ out({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_i
 out({"type": "assistant", "message": {"content": [
     {"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "ls -la\nmore"}},
 ]}})
+if opt("--permission-mode") == "acceptEdits":
+    for i, line in enumerate(message.splitlines()):
+        if line.startswith("WRITE "):
+            _, name, text = line.split(" ", 2)
+            with open(os.path.join(cwd, name), "w", encoding="utf-8", newline="\n") as f:
+                f.write(text + " (claude)\n")
+            out({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": f"w{i}", "name": "Write",
+                 "input": {"file_path": os.path.join(cwd, name), "content": text}},
+            ]}})
 for piece in ["Answer: ", last]:
     out({"type": "stream_event", "event": {"type": "content_block_delta",
          "delta": {"type": "text_delta", "text": piece}}})

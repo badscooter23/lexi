@@ -429,7 +429,7 @@ on the maintainer's own sign-ins.
 |---|---|
 | **A1** | The process transport (engine + host), the Claude Code definition and template, `read` access in the session's folder, steps and answer, resume, Stop, the time limit, sign-in env handling; CLI and Python; the app's agent pick, folder and steps. Fake-CLI tests |
 | **A2** | Codex (definition and template only, if A1's transport holds), verifying `thread_id` = the resume id |
-| **A3** | `write` access: worktrees, per-turn diffs, Apply, cleanup and retention, the judge reading diffs |
+| **A3** | `write` access: worktrees, per-turn diffs, Apply, cleanup and retention, the judge reading diffs (§13.3) |
 | **A4** | Lexi keys for agents (§6), `lexi agents`, setup in the Providers tab, `agents_parallel` |
 
 Then the session plan's step 7 (the scoreboard, now counting agents too) and
@@ -517,6 +517,76 @@ step 8 (attachments, for models and agents).
   `claude`. It checks the exact command line for a first and a resumed run,
   that Lexi's OpenAI and Codex keys don't reach it, the whole-message
   answer and a failed turn. Conformance: `conformance/cases/agent/codex.json`.
+
+### 13.3 As built: A3
+
+- **Write access:** `workspace: {path, access: write}` (CLI `--access
+  write`, Python `access="write"`, the app's **Make changes**). It's
+  refused unless the folder is in a git repository with a commit. `{access}`
+  alone changes the access of the folder already set.
+- **Worktrees** (§4.2; §14.1 as proposed): each agent works in
+  `sessions/<id>/work/<pid>` on branch `lexi/<id>/<pid>`, made before its
+  first write turn, one at a time.
+  - They start from `workspace.base`, the repository's HEAD when the
+    session's first worktree is made, kept with `workspace.repo` (the top
+    level). Uncommitted changes in your folder aren't in them.
+  - A workspace that's a folder inside a repository maps to the same folder
+    inside the worktree.
+  - Lexi runs `git` itself (`lexi_host::git`): with the repository's hooks
+    off (`core.hooksPath` set to a folder that doesn't exist) and without
+    the `GIT_*` variables that point at another repository.
+- **Changes** (§4.3): after each run, failed runs included, Lexi commits
+  everything in the worktree (`lexi: turn N (label)`, by `Lexi
+  <lexi@localhost>`, unsigned, `--no-verify`). It saves the diff
+  (`--binary`, no rename detection) as `files/t<N>-<pid>.diff`, the reply's
+  artifact `{type: diff, path, files, insertions, deletions, paths, commit,
+  parent}`. A run that changed nothing has none.
+- **Apply** (`apply_changes`; `session apply --with P [--turn N]
+  [--dry-run]`, `lexi.sessions.apply`, the reply's **Apply…**):
+  - Its scope is everything the agent changed up to that turn that isn't in
+    your folder yet: from the participant's `applied.commit`, else its
+    first diff's parent, to its last diff's commit at or before the turn.
+    So applying turn 1 and then turn 3 adds only turns 2 and 3.
+  - It runs `git apply` at the repository's top, after `git apply --check`.
+    That check stands in for "refused if the workspace has uncommitted
+    changes in those files": it refuses only when the changes don't apply
+    cleanly. Your edits elsewhere in the same files don't block it, and the
+    earlier Apply's uncommitted changes don't block the next.
+  - Nothing is committed: the changes are left for you to review.
+  - The app runs a dry run first and names the files in its confirmation.
+- **The judge** (§8) reads each diff after the steps, cut to
+  `agent_diff_chars` (config.json, default 20,000). The judge's
+  instructions weigh changes ("a working, minimal change beats a long
+  explanation").
+- **The carried reply** (§5.2): when another agent's reply is carried, the
+  next message says what it changed in its own copy, and that this
+  agent's copy doesn't have those changes (§14.3 as proposed).
+- **Cleanup** (§4.4): deleting a session (by hand or by retention) removes
+  its worktrees and branches (`git worktree remove --force`, `branch -D`,
+  `worktree prune`). Removing an agent removes its own; changing the
+  workspace folder removes them all, since they belong to the old
+  repository. A worktree is part of the session's size on disk.
+  `new --from` takes the folder and the access but not the worktrees.
+- **App:** the folder dialog's Read only / Make changes; the workspace
+  line says "(each changes its own copy)". A reply's 📝 **Changes** lists
+  the files, with the diff, coloured, loaded when opened (`POST
+  /api/sessions/file` returns a diff's text). **Apply…** becomes "✓ In
+  your folder" once applied.
+- **Tests:** the fake `claude` and `codex` write files (`WRITE PATH TEXT`)
+  when given write access. `agents.rs` checks:
+  - the worktrees, the command lines (`acceptEdits`, `workspace-write`)
+    and the diffs;
+  - that your folder is untouched;
+  - the judge's input;
+  - a dry run, Apply, "already applied", a clash refused with nothing
+    changed, a later turn applying only what's new, and the carried
+    agent's changes named;
+  - cleanup on delete, and write refused outside git.
+
+  There's also a Python test.
+- **Not yet:** the "Let agents work in ~/proj?" trust prompt (§12), an
+  **Open folder** button for a worktree, "everyone continue from this"
+  (§14.3), and `agents_parallel` (A4).
 
 ## 14. Open questions
 

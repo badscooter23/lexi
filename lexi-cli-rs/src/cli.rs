@@ -30,6 +30,9 @@ pub struct Cli {
     pub cmd: Option<Cmd>,
 }
 
+// Parsed once per command: the size of the largest variant (`session`)
+// doesn't matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
     /// Send a prompt to a provider; get back text, images, or both.
@@ -285,7 +288,7 @@ pub enum SessionCmd {
         /// Start from a summary of this session: a model (--summarizer, else
         /// its synthesizer, judge or first participant) summarizes it, and
         /// the new session sends the summary before its first message.
-        #[arg(long, value_name = "ID", conflicts_with_all = ["with", "set", "judge", "synthesizer", "auto_judge", "auto_synthesize", "keep", "tools", "system", "workspace"])]
+        #[arg(long, value_name = "ID", conflicts_with_all = ["with", "set", "judge", "synthesizer", "auto_judge", "auto_synthesize", "keep", "tools", "system", "workspace", "access"])]
         from: Option<String>,
         /// With --from: the model that writes the summary.
         #[arg(long, value_name = "PROVIDER[#KEY][:MODEL]", requires = "from")]
@@ -324,6 +327,11 @@ pub enum SessionCmd {
         /// it, and run read-only commands there, to answer.
         #[arg(long, value_name = "PATH")]
         workspace: Option<String>,
+        /// What agents may do in the workspace: read (the default), or
+        /// write — each changes its own git worktree of it, and `session
+        /// apply` puts one's changes into your folder.
+        #[arg(long, value_name = "read|write", requires = "workspace")]
+        access: Option<String>,
     },
     /// Have the judge rank a turn's replies (default: the last turn).
     Judge {
@@ -447,6 +455,28 @@ pub enum SessionCmd {
         /// The folder coding agents work in, or `none`.
         #[arg(long, value_name = "PATH|none")]
         workspace: Option<String>,
+        /// What agents may do in the workspace: read, or write (each in its
+        /// own git worktree).
+        #[arg(long, value_name = "read|write")]
+        access: Option<String>,
+    },
+    /// Put an agent's changes into the session's workspace (with write
+    /// access, each agent changes its own git worktree): everything it
+    /// changed up to the turn that isn't in yet, left uncommitted for you to
+    /// review. Refused, changing nothing, when they don't apply cleanly.
+    Apply {
+        /// The session (default: the latest).
+        #[arg(long, short)]
+        session: Option<String>,
+        /// The turn (default: the last).
+        #[arg(long)]
+        turn: Option<usize>,
+        /// The agent: its id (p2) or label.
+        #[arg(long = "with", value_name = "P")]
+        with: String,
+        /// Only check that they'd apply.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Choose the reply a turn carries into the conversation (what every
     /// participant sees next); without --with, clear the choice.

@@ -412,6 +412,17 @@
     .agent-steps li { margin: 1px 0; font-family: var(--mono, monospace); font-size: 0.8rem; }
     .agent-live { font-family: var(--mono, monospace); font-size: 0.8rem; color: var(--muted); margin-top: 6px; }
     .agent-denied { color: var(--warning, #f59e0b); font-size: 0.84rem; margin-top: 6px; }
+    .agent-changes { margin-top: 8px; font-size: 0.84rem; }
+    .agent-changes summary { cursor: pointer; color: var(--muted); }
+    .agent-changes .files { margin: 4px 0; font-family: var(--mono, monospace); font-size: 0.8rem; color: var(--muted); }
+    .agent-changes pre { margin: 4px 0 0; max-height: 360px; overflow: auto; font-size: 0.78rem; line-height: 1.4; background: var(--panel-2, rgba(127,127,127,0.08)); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+    .agent-changes pre .add { color: var(--success); }
+    .agent-changes pre .del { color: var(--danger); }
+    .agent-changes pre .hunk { color: var(--muted); }
+    .agent-applied { color: var(--success); font-size: 0.84rem; }
+    .ws-access { display: grid; gap: 6px; margin-top: 10px; }
+    .ws-access label { display: flex; gap: 8px; align-items: flex-start; margin: 0; font-weight: normal; }
+    .ws-access input { margin-top: 3px; }
     .session-space { flex: 1 1 100%; -webkit-appearance: none; appearance: none; display: block; text-align: left; background: none; border: 0; padding: 0; margin: 0; font: inherit; color: var(--muted); cursor: pointer; line-height: 1.45; }
     .session-space > span { white-space: nowrap; }
     .session-space:hover { color: var(--text); }
@@ -5617,9 +5628,17 @@
         const ids = sessionTicked.size ? [...sessionTicked] : [{ ph: 'ID' }, { ph: 'ID' }];
         return { cli: [cliLine('session rm', ...ids.map(shArg))], py: [pyCall('sessions.remove', ids)] };
       },
-      'session-workspace': () => ({
-        cli: [cliLine('session edit', currentSession ? currentSession.id : '', '--workspace', shq((currentSession && currentSession.workspace && currentSession.workspace.path) || 'PATH'))],
-        py: [pyCall('sessions.update', [currentSession ? currentSession.id : { ph: 'ID' }], { workspace: (currentSession && currentSession.workspace && currentSession.workspace.path) || { ph: 'PATH' } })],
+      'session-workspace': () => {
+        const ws = (currentSession && currentSession.workspace) || {};
+        const access = ws.access || 'read';
+        return {
+          cli: [cliLine('session edit', currentSession ? currentSession.id : '', '--workspace', shq(ws.path || 'PATH'), `--access ${access}`)],
+          py: [pyCall('sessions.update', [currentSession ? currentSession.id : { ph: 'ID' }], { workspace: ws.path || { ph: 'PATH' }, access })],
+        };
+      },
+      'session-apply': (el) => ({
+        cli: [cliLine('session apply', currentSession ? `--session ${currentSession.id}` : '', `--turn ${el.dataset.turn}`, `--with ${el.dataset.p}`, '--dry-run'), cliLine('session apply', currentSession ? `--session ${currentSession.id}` : '', `--turn ${el.dataset.turn}`, `--with ${el.dataset.p}`)],
+        py: [pyCall('sessions.apply', [el.dataset.p, Number(el.dataset.turn)], { id: currentSession ? currentSession.id : undefined, dry_run: true }), pyCall('sessions.apply', [el.dataset.p, Number(el.dataset.turn)], { id: currentSession ? currentSession.id : undefined })],
       }),
       'session-limits': () => {
         const sp = sessionSpace || {};
@@ -7195,27 +7214,69 @@
       sessionUpdate({ settings: { [p.id]: patch } }, `Saved ${p.label}'s settings.`);
     }
 
-    // The folder the session's agents work in (they read it, and run
-    // read-only commands there).
+    // The folder the session's agents work in, and what they may do there:
+    // read it (and run read-only commands), or write — each in a git
+    // worktree of its own, with Apply to bring one's changes in.
     async function chooseWorkspace() {
       if (!currentSession) return;
-      const cur = (currentSession.workspace && currentSession.workspace.path) || '';
+      const ws = currentSession.workspace || {};
+      const cur = ws.path || '';
+      const writes = ws.access === 'write';
       const r = await openDialog({
         title: 'The folder agents work in',
         okLabel: 'Use this folder',
         body: `<label for="wsPath" style="margin-top:0;">Folder</label>
           <input id="wsPath" type="text" spellcheck="false" value="${esc(cur)}" placeholder="~/projects/my-app">
-          <p class="hint">The project the session is about. The session's agents read it, and run read-only commands in it, to answer; they don't change it. It's sent to their own accounts as they work.</p>`,
+          <div class="ws-access">
+            <label><input type="radio" name="wsAccess" value="read" ${writes ? '' : 'checked'}><span><strong>Read only</strong> — agents read the folder, and run read-only commands in it, to answer. They don't change it.</span></label>
+            <label><input type="radio" name="wsAccess" value="write" ${writes ? 'checked' : ''}><span><strong>Make changes</strong> — each agent changes its own copy (a git worktree, so the folder must be in a git repository), starting from its last commit. You see each turn's changes, and <strong>Apply</strong> puts the ones you want into your folder.</span></label>
+          </div>
+          <p class="hint">The project is sent to the agents' own accounts as they work.</p>`,
         onOk: async (dlg) => {
           const path = dlg.querySelector('#wsPath').value.trim();
           if (!path) throw new Error('Give a folder.');
-          const s = await api('/api/sessions/update', { method: 'POST', body: JSON.stringify({ id: currentSession.id, patch: { workspace: path } }) });
+          const access = (dlg.querySelector('input[name="wsAccess"]:checked') || {}).value || 'read';
+          const s = await api('/api/sessions/update', { method: 'POST', body: JSON.stringify({ id: currentSession.id, patch: { workspace: { path, access } } }) });
           return s;
         },
       });
       if (!r || r === true) return;
       showSession(r);
-      setStatus(`Agents work in ${r.workspace.path}.`, 'success');
+      setStatus(r.workspace.access === 'write'
+        ? `Agents work in their own copies of ${r.workspace.path}.`
+        : `Agents read ${r.workspace.path}.`, 'success');
+    }
+
+    // An agent's changes into the workspace: checked first (a dry run), then
+    // confirmed, then applied (left uncommitted).
+    async function applyAgentChanges(turn, pid) {
+      const s = currentSession;
+      const body = { id: s.id, turn, participant: pid };
+      let check;
+      try {
+        check = await api('/api/sessions/apply', { method: 'POST', body: JSON.stringify({ ...body, dry_run: true }) });
+      } catch (err) { setStatus(err.message, 'error'); return; }
+      const files = (check.paths || []).slice(0, 12).join(', ') + ((check.paths || []).length > 12 ? ', …' : '');
+      const ok = await confirmDialog(`Apply ${check.label}'s changes?`,
+        `Put ${check.label}'s changes through turn ${check.turn} (${diffstatText(check)}: ${files}) into ${check.workspace}? They're left uncommitted, for you to review and commit.`, 'Apply', false);
+      if (!ok) return;
+      try {
+        const r = await api('/api/sessions/apply', { method: 'POST', body: JSON.stringify(body) });
+        showSession(await api('/api/sessions/get', { method: 'POST', body: JSON.stringify({ id: s.id }) }));
+        setStatus(`Applied ${r.label}'s changes (${diffstatText(r)}) to ${r.workspace}: not committed.`, 'success');
+      } catch (err) { setStatus(err.message, 'error'); }
+    }
+    const diffstatText = (a) => `${a.files} file${a.files === 1 ? '' : 's'}, +${a.insertions} −${a.deletions}`;
+    // A diff, coloured by line.
+    function diffHtml(text) {
+      const max = 200000;
+      const cut = text.length > max;
+      return (cut ? text.slice(0, max) : text).split('\n').map((l) => {
+        const cls = l.startsWith('+') && !l.startsWith('+++') ? 'add'
+          : l.startsWith('-') && !l.startsWith('---') ? 'del'
+            : l.startsWith('@@') ? 'hunk' : '';
+        return cls ? `<span class="${cls}">${esc(l)}</span>` : esc(l);
+      }).join('\n') + (cut ? '\n… (cut here: the whole diff is in the session\'s folder)' : '');
     }
 
     // Above the message box, when the session has agents: their folder.
@@ -7227,7 +7288,7 @@
       const ws = s.workspace;
       el.classList.toggle('missing', !ws);
       el.innerHTML = ws
-        ? `<span>🤖 Agents work in</span><code>${esc(ws.path)}</code><span>(read-only)</span><button type="button" class="link-btn" data-act="workspace" data-cmd="session-workspace" data-tip="Change the folder the session's agents work in">Change…</button>`
+        ? `<span>🤖 Agents work in</span><code>${esc(ws.path)}</code><span>${ws.access === 'write' ? '(each changes its own copy)' : '(read-only)'}</span><button type="button" class="link-btn" data-act="workspace" data-cmd="session-workspace" data-tip="Change the folder the session's agents work in, or whether they may change it (each in its own copy)">Change…</button>`
         : `<span>🤖 Choose the folder the session's agents work in</span><button type="button" class="link-btn" data-act="workspace" data-cmd="session-workspace" data-tip="The project the session is about: agents read it to answer">Choose…</button>`;
     }
 
@@ -7314,7 +7375,8 @@
       }
       // Files the reply made: images inline (loaded by loadSessionImages),
       // anything else by its path.
-      const imgs = (r.dropped ? [] : (r.artifacts || [])).map((a, i) => (a.type === 'image'
+      const imgs = (r.dropped ? [] : (r.artifacts || [])).map((a, i) => (a.type === 'diff' ? ''
+        : a.type === 'image'
         ? `<figure style="margin:0;"><button type="button" class="session-img" data-act="img" data-turn="${t.n || ''}" data-p="${esc(r.participant)}" data-i="${i}" data-cmd="none" data-tip="View larger"><img data-img-path="${esc(a.path)}" alt="${esc(a.revised_prompt || 'An image from this reply')}"></button>${a.revised_prompt ? `<figcaption>${esc(a.revised_prompt)}</figcaption>` : ''}</figure>`
         : `<div class="muted" style="font-size:0.85rem;">Saved ${esc(a.type || 'file')}: ${esc(a.path)}</div>`)).join('');
       const carried = carriedOf(t) === r.participant;
@@ -7322,6 +7384,7 @@
         ? `<span class="reply-actions">
              ${carried ? `<span class="st carried">↪ carried into the conversation (${esc(carriedWhy(t))})</span>` : `<button type="button" class="btn btn-ghost" data-act="carry" data-turn="${t.n}" data-p="${esc(r.participant)}" data-cmd="session-carry" data-tip="Every participant sees this reply as the answer to this turn from now on">Continue with this</button>`}
              <button type="button" class="btn btn-ghost" data-act="copy" data-turn="${t.n}" data-p="${esc(r.participant)}" data-cmd="none" data-tip="Copy the reply">Copy</button>
+             APPLY_BTN
            </span>`
         : '';
       const by = r.participant === 'synthesis' && r.by ? `by ${r.by}` : '';
@@ -7331,11 +7394,21 @@
       // A coding agent's work: its steps, and what it wasn't allowed to do.
       const steps = r.kind === 'agent' && r.status && r.status !== 'running' && (r.steps || []).length
         ? `<details class="agent-steps"><summary>🤖 What it did: ${r.steps.length} step${r.steps.length === 1 ? '' : 's'}</summary><ol>${r.steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol></details>` : '';
+      // An agent that writes: this turn's changes (in its own copy), and
+      // Apply, which brings everything it changed up to here into the folder.
+      const diff = r.kind === 'agent' && !r.dropped ? (r.artifacts || []).find((a) => a.type === 'diff') : null;
+      const p = (currentSession.participants || []).find((x) => x.id === r.participant);
+      const applied = p && p.applied && t.n && p.applied.turn >= t.n;
+      const changes = diff
+        ? `<details class="agent-changes" data-path="${esc(diff.path)}"><summary>📝 Changes: ${esc(diffstatText(diff))}</summary><div class="files">${(diff.paths || []).map(esc).join('<br>')}</div><pre class="diff-text">Loading…</pre></details>` : '';
+      const applyBtn = diff && t.n
+        ? (applied ? `<span class="agent-applied" data-tip="Applied through turn ${esc(p.applied.turn)}, not committed">✓ In your folder</span>`
+          : `<button type="button" class="btn btn-ghost" data-act="apply" data-turn="${t.n}" data-p="${esc(r.participant)}" data-cmd="session-apply" data-tip="Put this agent's changes, through this turn, into your folder (left uncommitted)">Apply…</button>`) : '';
       const denied = r.kind === 'agent' && (r.denied || []).length
         ? `<div class="agent-denied">⚠ Denied, since nobody could approve it: ${esc(r.denied.map((d) => d.tool_name || JSON.stringify(d)).join(', '))}</div>` : '';
       const foot = [sessionStats(r.stats), agentStats(r)].filter(Boolean).join(' · ');
-      return `<div class="reply-body" data-p="${esc(r.participant)}">${body}</div>${imgs ? `<div class="reply-images">${imgs}</div>` : ''}${sources}${missing}${steps}${denied}
-        <div class="reply-foot"><span>${esc(by || r.model || '')}</span><span>${esc(foot)}</span>${actions}</div>`;
+      return `<div class="reply-body" data-p="${esc(r.participant)}">${body}</div>${imgs ? `<div class="reply-images">${imgs}</div>` : ''}${sources}${missing}${steps}${changes}${denied}
+        <div class="reply-foot"><span>${esc(by || r.model || '')}</span><span>${esc(foot)}</span>${actions.replace('APPLY_BTN', applyBtn) || (applyBtn ? `<span class="reply-actions">${applyBtn}</span>` : '')}</div>`;
     }
 
     function judgementHtml(t) {
@@ -7877,6 +7950,18 @@
     document.getElementById('sessionWorkspace').addEventListener('click', (e) => {
       if (e.target.closest('button[data-act="workspace"]')) chooseWorkspace();
     });
+    // An agent's diff loads when its Changes are opened (toggle doesn't
+    // bubble: caught on the way down).
+    sessionTranscriptEl.addEventListener('toggle', async (e) => {
+      const d = e.target;
+      if (!d.classList || !d.classList.contains('agent-changes') || !d.open || d.dataset.loaded) return;
+      const pre = d.querySelector('.diff-text');
+      try {
+        const f = await api('/api/sessions/file', { method: 'POST', body: JSON.stringify({ id: currentSession.id, path: d.dataset.path }) });
+        pre.innerHTML = diffHtml(f.text || '');
+        d.dataset.loaded = '1';
+      } catch (err) { pre.textContent = err.message; }
+    }, true);
     sessionTranscriptEl.addEventListener('click', async (e) => {
       const btn = e.target.closest('button[data-act]');
       if (!btn || !currentSession) return;
@@ -7903,6 +7988,8 @@
           const msg = typeof t.message.content === 'string' ? t.message.content : '';
           openImgViewer({ prompt: msg, provider: r.label, model: r.model }, { data_url: img.src, path: a.path, revised_prompt: a.revised_prompt });
         }
+      } else if (btn.dataset.act === 'apply') {
+        applyAgentChanges(Number(btn.dataset.turn), btn.dataset.p);
       } else if (btn.dataset.act === 'copy') {
         const t = (currentSession.turns || []).find((x) => String(x.n) === btn.dataset.turn);
         const r = t && turnTabs(t).find((x) => x.participant === btn.dataset.p);
