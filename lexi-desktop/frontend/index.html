@@ -1052,6 +1052,8 @@
     .key-sources .src-error .src-state { color: var(--warning, #f59e0b); }
     .key-sources .src-not-checked { opacity: 0.7; }
     .key-sources .warn-text { color: var(--warning, #f59e0b); font-size: 0.84rem; }
+    #agentsTable .warn-text { color: var(--warning, #f59e0b); }
+    #agentsTable td { color: var(--text); }
     .key-view-state {
       margin-top: 4px;
       font-size: 0.78rem;
@@ -2681,6 +2683,14 @@
         <h2>Providers</h2>
         <div id="providerTable"></div>
       </section>
+      <section class="panel" id="agentsPanel">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+          <h2 style="margin:0;">🤖 Coding agents</h2>
+          <button class="btn btn-ghost" id="agentsCheckBtn" data-cmd="agents-check" type="button" data-tip="Check again whether each agent is installed and signed in (runs its version and sign-in checks; nothing is paid for)">Check again</button>
+        </div>
+        <div id="agentsTable" class="muted">Loading…</div>
+        <p class="panel-hint">An agent runs its own command (<code>claude</code>, <code>codex</code>) as a chat session's participant, signed in the way you signed in to it — your subscription or account, not Lexi's keys. To bill one of Lexi's keys instead, add the agent here, give it a key under API Keys below, and pick that key when you add it to a session (<code>claude-code#work</code>).</p>
+      </section>
       <section class="panel api-key-panel">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
           <h2 style="margin:0;">API Keys</h2>
@@ -2849,6 +2859,11 @@
               <button class="btn btn-primary" id="cfgSessSaveBtn" data-cmd="config-sessions" type="button" data-tip="Save the session limits">Save</button>
               <p class="panel-hint" id="cfgSessNow"></p>
             </div>
+          </div>
+          <div class="config-grid" style="margin-top:12px;">
+            <label for="cfgAgentsParallel">Coding agents</label>
+            <span class="field">run at most <input id="cfgAgentsParallel" type="text" inputmode="numeric" spellcheck="false" placeholder="2" style="width:4em;" data-tip="How many coding agents a turn runs at once; the others wait their turn. Agents are whole programs, so this keeps a laptop responsive"> at once
+              <button class="btn btn-ghost" id="cfgAgentsSaveBtn" data-cmd="config-agents" type="button" data-tip="Save how many coding agents run at once">Save</button></span>
           </div>
           <p class="panel-hint">Starting a session removes the least recently used unpinned sessions past either limit; pinned sessions are never removed, and don't count toward the number (their space does). Under the Chat tab's session list, a line shows how close you are; at the thresholds it offers tools to sort by size, delete several and clean up. The command line and Python use the same settings: <code>lexi session limits --keep 50 --max-size 2GB</code>, <code>lexi.sessions.limits(keep=50)</code>.</p>
         </section>
@@ -3199,6 +3214,14 @@
     // a default model), else Not ready with what's needed.
     function providerStatus(p) {
       const info = p.keys || {};
+      if (info.agent) {
+        // A coding agent: ready when its command is installed and signed in.
+        const a = agentOf(p.name);
+        if (!a) return { cls: 'badge-ready badge-unverified', label: 'Agent', tip: `${p.name} is a coding agent: see Coding agents below.` };
+        if (!a.installed) return { cls: 'badge-incomplete', label: 'Not installed', need: 'Install it', tip: `${a.title} isn't installed: see Coding agents below.` };
+        if (a.signed_in === false) return { cls: 'badge-incomplete', label: 'Not signed in', need: `Run ${(a.setup && a.setup.signin) || 'its sign-in'}`, tip: `${a.title} isn't signed in: run ${(a.setup && a.setup.signin) || 'its sign-in'} in a terminal.` };
+        return { cls: 'badge-ready', label: 'Ready', tip: `${a.title} is installed${a.signed_in ? ' and signed in' : ''}: sessions can use it.` };
+      }
       const keys = Array.isArray(info.keys) ? info.keys : [];
       const verified = keys.filter((k) => k.check && k.check.status === 'ok').map((k) => `${p.name}${k.label}`);
       if (info.variable && info.variable.check && info.variable.check.status === 'ok') verified.push(`$${info.variable.name}`);
@@ -4471,6 +4494,10 @@
       const keys = (apiKeyList && apiKeyList.keys) || [];
       const v = apiKeyList && apiKeyList.variable;
       const varSet = !!(v && v.set);
+      if (apiKeyList && apiKeyList.agent && !keys.length) {
+        apiKeyListEl.innerHTML = `<div class="key-list-empty">🤖 ${esc(provider)} is a coding agent: it uses its own sign-in. <strong>+ Add Key</strong> adds one of Lexi's keys it can bill instead, when a session names it (<code>${esc(provider)}#NAME</code>).</div>`;
+        return;
+      }
       if (!keys.length && !varSet) {
         apiKeyListEl.innerHTML = `<div class="key-list-empty">No keys yet: ${esc(provider)} isn't ready. Add one with <strong>+ Add Key</strong>${v ? `, or set <code>$${esc(v.name)}</code>` : ''}.</div>`;
         return;
@@ -4490,7 +4517,7 @@
           <td>${state}</td>
           <td class="key-actions">
             ${several || !k.default ? def : `<span class="key-default-badge" data-tip="The only key: requests that name no key use it${varSet ? ` when $${esc(v.name)} isn't set` : ''}">★ Default${varSet ? ` <span class="muted">(after $${esc(v.name)})</span>` : ''}</span>`}
-            ${keyIconBtn('test', k.name, 'key-test', 'test', `Test: ask ${provider} whether it accepts this key (lists its models; nothing is generated or billed)`, k.source ? '' : 'disabled')}
+            ${apiKeyList && apiKeyList.agent ? '' : keyIconBtn('test', k.name, 'key-test', 'test', `Test: ask ${provider} whether it accepts this key (lists its models; nothing is generated or billed)`, k.source ? '' : 'disabled')}
             ${keyIconBtn('edit', k.name, 'key-edit', 'edit', `Edit: change this key's value, ${unnamed ? 'give it a name' : 'its name'}, or where Lexi looks for it`)}
             ${keyIconBtn('delete', k.name, 'key-delete', 'trash', 'Delete this key and its saved value')}
           </td></tr>`;
@@ -5859,6 +5886,16 @@
       'api-preview': () => (selectedApiName ? { cli: [cliLine('api preview', shq(selectedApiName))], py: [pyCall('apis.preview', [selectedApiName])] } : null),
       // Configure tab
       'theme': (el) => ({ cli: [cliLine('config set theme', shq(el.dataset.theme))], py: [pyCall('config.set', ['theme', el.dataset.theme])] }),
+      'config-agents': () => {
+        const raw = cfgSess('cfgAgentsParallel').value.trim();
+        const v = /^\d+$/.test(raw) ? Number(raw) : { ph: 'N' };
+        return { cli: [cliLine('config set agents_parallel', shArg(v))], py: [pyCall('config.set', ['agents_parallel', v], {})] };
+      },
+      'agents-check': () => ({ cli: [cliLine('agents')], py: [pyCall('agents.list', [], {})] }),
+      'agents-add': (el) => {
+        const name = (el && el.dataset.agent) || 'claude-code';
+        return { cli: [cliLine('agents add', name)], py: [pyCall('agents.add', [name], {})] };
+      },
       'config-timeout': () => {
         const raw = cfgRequestTimeoutEl.value.trim();
         const v = /^\d+$/.test(raw) ? Number(raw) : { ph: 'SECONDS' };
@@ -8593,6 +8630,23 @@
         showSessionLimits(r);
       } catch (err) { setStatus(err.message, 'error'); }
     }
+    // Configure → Chat sessions: how many coding agents run at once
+    // (`agents_parallel` in config.json).
+    async function loadAgentsParallel() {
+      try {
+        const cfg = await api('/api/config', { method: 'GET' });
+        cfgSess('cfgAgentsParallel').value = String(cfg.agents_parallel || 2);
+      } catch { /* the field keeps its placeholder */ }
+    }
+    cfgSess('cfgAgentsSaveBtn').addEventListener('click', async () => {
+      const raw = cfgSess('cfgAgentsParallel').value.trim();
+      if (!/^\d+$/.test(raw) || Number(raw) < 1) { setStatus('How many agents run at once is a whole number from 1.', 'error'); return; }
+      try {
+        const saved = await api('/api/config', { method: 'POST', body: JSON.stringify({ agents_parallel: Number(raw) }) });
+        const n = Number(saved.agents_parallel);
+        setStatus(n === 1 ? 'Coding agents now run one at a time.' : `Up to ${n} coding agents now run at once.`, 'success');
+      } catch (err) { setStatus(err.message, 'error'); }
+    });
     cfgSess('cfgSessSaveBtn').addEventListener('click', async () => {
       const v = sessionLimitsForm();
       const patch = Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null));
@@ -9333,6 +9387,7 @@
         }
         if (target === 'providers') {
           fetchProvidersList();
+          loadAgentsPanel(false);
         }
         if (target === 'models') {
           populateModelsProviderDropdown();
@@ -9344,6 +9399,7 @@
         if (target === 'configure') {
           fetchConfig();
           loadSessionLimits();
+          loadAgentsParallel();
           loadThemes();   // picks up edits to themes.json
         }
         if (target === 'cli') {
@@ -9619,7 +9675,7 @@
         const out = names.map((name) => ({ name, keys: providerKeys[name] || (imgProviders.find((p) => p.name === name) || {}).keys }));
         for (const a of AGENTS || []) {
           for (const name of (a.providers && a.providers.length ? a.providers : (a.installed ? [a.name] : []))) {
-            if (!out.some((x) => x.name === name)) out.push({ name, agent: a, keys: { ready: true, agent: true, keys: [] } });
+            if (!out.some((x) => x.name === name)) out.push({ name, agent: a, keys: providerKeys[name] || { ready: true, agent: true, keys: [] } });
           }
         }
         return out;
@@ -9636,6 +9692,77 @@
       return AGENTS;
     }
     const agentOf = (provider) => (AGENTS || []).find((a) => a.name === provider || (a.providers || []).includes(provider));
+
+    // Providers → Coding agents: each agent Lexi can run, whether it's
+    // installed and signed in, how it's billed, and how to set it up.
+    const agentsTableEl = document.getElementById('agentsTable');
+    async function loadAgentsPanel(fresh) {
+      if (fresh) AGENTS = null;
+      if (fresh || !AGENTS) agentsTableEl.innerHTML = '<div class="muted">Checking the agents…</div>';
+      await ensureAgents();
+      // The providers' status badges read the agents' state, and the panel
+      // reads the providers' keys.
+      await fetchProvidersList();
+      renderAgentsPanel();
+    }
+    function renderAgentsPanel() {
+      const list = AGENTS || [];
+      if (!list.length) { agentsTableEl.innerHTML = '<div class="muted">No coding agents found.</div>'; return; }
+      const rows = list.map((a) => {
+        const installed = a.installed ? `✓ <span class="muted">${esc(a.version || '')}</span>` : '<span class="warn-text">Not installed</span>';
+        const signed = a.signed_in === true ? '✓' : a.signed_in === false ? '<span class="warn-text">Not signed in</span>' : '<span class="muted">—</span>';
+        const provs = a.providers || [];
+        const keys = provs.flatMap((p) => ((providerKeys[p] && providerKeys[p].keys) || []).filter((k) => k.source).map((k) => `<code>${esc(p)}${esc(k.label)}</code>`));
+        const billing = `Its sign-in${keys.length ? `, or ${keys.join(', ')}` : ''}`;
+        const provider = provs.length ? provs.map((p) => `<code>${esc(p)}</code>`).join(', ')
+          : `<button type="button" class="link-btn" data-act="agent-add" data-agent="${esc(a.name)}" data-cmd="agents-add" data-tip="Add ${esc(a.title)} to Lexi's providers now, so it can have keys of Lexi's to bill (a session adds it anyway when it first uses it)">Add</button>`;
+        const setup = !a.installed || a.signed_in === false
+          ? `<button type="button" class="btn btn-ghost" data-act="agent-setup" data-agent="${esc(a.name)}" data-cmd="agents-check" data-tip="How to install ${esc(a.title)} and sign in to it">Set up…</button>` : '';
+        return `<tr><td>🤖 ${esc(a.title)}</td><td>${installed}</td><td>${signed}</td><td>${provider}</td><td>${billing}</td><td>${setup}</td></tr>`;
+      }).join('');
+      agentsTableEl.classList.remove('muted');
+      agentsTableEl.innerHTML = `<table class="data-table"><thead><tr><th>Agent</th><th>Installed</th><th>Signed in</th><th>Provider</th><th>Billed to</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+    }
+    async function agentSetup(name) {
+      const a = (AGENTS || []).find((x) => x.name === name);
+      if (!a) return;
+      const setup = a.setup || {};
+      const steps = (setup.steps || []).map((x) => `<li>${esc(x)}</li>`).join('');
+      const signin = setup.signin
+        ? `<p style="margin:10px 0 4px;">Sign in, in a terminal:</p><div class="field-row"><code style="flex:1;">${esc(setup.signin)}</code><button type="button" class="btn btn-ghost" data-copy="${esc(setup.signin)}" data-cmd="none" data-tip="Copy the command">Copy</button></div>` : '';
+      const state = !a.installed ? `${esc(a.title)} isn't installed yet.` : a.signed_in === false ? `${esc(a.title)} ${esc(a.version || '')} is installed, but not signed in.` : `${esc(a.title)} is ready.`;
+      const body = document.createElement('div');
+      body.innerHTML = `<p style="margin-top:0;">${state}</p><ol style="padding-left:20px;">${steps}</ol>${signin}
+        <p class="hint">Lexi runs the command you installed, signed in your own way: your runs count against that account. Lexi's own Anthropic and OpenAI keys are kept out of its way.</p>`;
+      body.addEventListener('click', async (e) => {
+        const b = e.target.closest('button[data-copy]');
+        if (b) { await navigator.clipboard.writeText(b.dataset.copy); setStatus('Copied the command.', 'success'); }
+      });
+      const again = await openDialog({ title: `Set up ${a.title}`, body, okLabel: 'Check again', onOk: () => true });
+      if (again) {
+        await loadAgentsPanel(true);
+        const b = (AGENTS || []).find((x) => x.name === name) || {};
+        setStatus(b.installed && b.signed_in !== false ? `${b.title} is ready.` : `${b.title || name} isn't ready yet: ${!b.installed ? 'not installed' : 'not signed in'}.`, b.installed && b.signed_in !== false ? 'success' : 'warn');
+      }
+    }
+    document.getElementById('agentsCheckBtn').addEventListener('click', async () => {
+      setStatus('Checking the coding agents…', 'busy');
+      await loadAgentsPanel(true);
+      const ready = (AGENTS || []).filter((a) => a.installed && a.signed_in !== false).map((a) => a.title);
+      setStatus(ready.length ? `Ready: ${ready.join(', ')}.` : 'No coding agent is ready yet: see Set up….', ready.length ? 'success' : 'warn');
+    });
+    agentsTableEl.addEventListener('click', async (e) => {
+      const b = e.target.closest('button[data-act]');
+      if (!b) return;
+      if (b.dataset.act === 'agent-setup') agentSetup(b.dataset.agent);
+      if (b.dataset.act === 'agent-add') {
+        try {
+          const r = await api('/api/agents/add', { method: 'POST', body: JSON.stringify({ name: b.dataset.agent }) });
+          await loadAgentsPanel(true);
+          setStatus(r.added ? `Added ${r.agent}: give it a key under API Keys to bill one of Lexi's keys instead of its sign-in.` : `${r.agent} is already a provider.`, 'success');
+        } catch (err) { setStatus(err.message, 'error'); }
+      }
+    });
 
     // A tab's models for a provider: {models: [{id, name}], defaultModel}.
     const pickModelCache = { chat: {}, images: {}, session: {} };
@@ -9819,14 +9946,17 @@
         if (prov.agent || (prov.keys && prov.keys.agent)) {
           // A coding agent: its own sign-in, the CLI's models.
           const a = prov.agent || agentOf(prov.name) || {};
-          keyEl.innerHTML = '<option value="">Its own sign-in</option>';
-          keyEl.disabled = true;
+          // Its own sign-in, or one of Lexi's keys to bill instead (§6).
+          const akeys = ((prov.keys && prov.keys.keys) || []).filter((k) => k.source);
+          keyEl.innerHTML = '<option value="">Its own sign-in</option>'
+            + akeys.map((k) => `<option value="${esc(k.name)}">${esc(prov.name)}${esc(k.label)} (bills this key)</option>`).join('');
+          keyEl.disabled = !akeys.length;
           modelEl.innerHTML = '<option value="">Default (its own)</option>' + (a.models || []).map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('');
           hintEl.textContent = a.installed === false
             ? `🤖 ${a.title || prov.name} isn't installed: ${((a.setup && a.setup.steps) || [])[0] || ''}`
             : a.signed_in === false
               ? `🤖 ${a.title || prov.name} isn't signed in: run ${(a.setup && a.setup.signin) || 'its sign-in'} in a terminal.`
-              : `🤖 A coding agent: it works in the session's folder (it reads it, and runs read-only commands there), with its own sign-in — no API key. Its runs count against that account.`;
+              : `🤖 A coding agent: it works on the message in the session's project folder, or in a folder of its own when there's none. With its own sign-in, its runs count against that account; with a key of Lexi's, against that key.`;
           return;
         }
         keyEl.disabled = false;

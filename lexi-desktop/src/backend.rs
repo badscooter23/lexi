@@ -34,6 +34,7 @@ pub async fn handle(method: &str, path: &str, body: Option<Value>) -> Result<Val
                 Ok(json!({ "sessions": s, "space": space }))
             })
             .map_err(|e| e.to_string()),
+        ("POST", "/api/agents/add") => agents_add(body.unwrap_or(Value::Null)),
         ("GET", "/api/agents") => lexi_host::agent::list_agents()
             .await
             .map(|a| json!({ "agents": a }))
@@ -1101,6 +1102,17 @@ fn session_op(path: &str, body: Value) -> Result<Value, String> {
         other => return Err(format!("unknown sessions operation {other:?}")),
     };
     r.map_err(|e| e.to_string())
+}
+
+/// `POST /api/agents/add` — `{name}`: the coding agent's provider, so it
+/// can have keys of Lexi's (`{agent, added}`).
+fn agents_add(body: Value) -> Result<Value, String> {
+    let name = body
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or("name is required")?;
+    let added = lexi_host::agent::add_agent(name).map_err(|e| e.to_string())?;
+    Ok(json!({ "agent": name, "added": added }))
 }
 
 /// `POST /api/sessions/file` — `{id, path}`: a file a reply in session `id`

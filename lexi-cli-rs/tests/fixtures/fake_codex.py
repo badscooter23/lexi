@@ -20,6 +20,7 @@ if log:
             "cwd": os.getcwd(),
             "stdin": message,
             "keys": [k for k in ("CODEX_API_KEY", "OPENAI_API_KEY") if k in os.environ],
+            "codex_key_value": os.environ.get("CODEX_API_KEY"),
         }) + "\n")
 
 thread = args[args.index("resume") + 1] if "resume" in args else "thr-1"

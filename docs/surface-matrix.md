@@ -68,7 +68,8 @@ not enforced). The wheel's engine functions (`lexi.compose_request_body`, …) w
 | How close a session's next turn is to each model's context window | `session_usage` | `session usage` | `lexi.sessions.usage` | Chat |
 | Compress a session (summarize its oldest turns; the summary is sent instead) | `compress_session` | `session compress` | `lexi.sessions.compress` | Chat |
 | Leave a session's oldest turns out of what's sent | `prune_session` | `session prune` | `lexi.sessions.prune` | Chat |
-| List the coding agents Lexi can run as participants (installed, signed in; `docs/agent-design.md`) | `list_agents` | `agents` | `lexi.agents.list` | Chat |
+| List the coding agents Lexi can run as participants (installed, signed in; `docs/agent-design.md`) | `list_agents` | `agents list` | `lexi.agents.list` | Chat, Providers |
+| Add a coding agent's provider, so it can have keys of Lexi's to bill (`docs/agent-design.md` §6) | `add_agent` | `agents add` | `lexi.agents.add` | Providers |
 | Start a new session from a summary of another | `new_session_from_summary` | `session new` (--from ID) | `lexi.sessions.new_from` | Chat |
 | Show or change the session limits (how many, how much space, when the tools show) | `sessions_space`, `set_session_limits` | `session limits`, `session list` | `lexi.sessions.limits` | Chat, Configure |
 | Put a coding agent's changes (its worktree, in a write session) into the workspace | `apply_changes` | `session apply` | `lexi.sessions.apply` | Chat |

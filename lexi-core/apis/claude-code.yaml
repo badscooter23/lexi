@@ -29,8 +29,11 @@ args:
 prompt: { as: stdin }
 # In -p mode Claude Code always uses ANTHROPIC_API_KEY when it's set, ahead of
 # your sign-in: the run gets Lexi's environment without these.
+# A participant named with one of Lexi's keys (claude-code#work) bills that
+# key instead: it's passed as ANTHROPIC_API_KEY (§6).
 env:
   remove: [ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN]
+  key_as: ANTHROPIC_API_KEY
 events:
   session_id:
     match: { type: system, subtype: init }

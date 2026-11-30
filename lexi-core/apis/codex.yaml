@@ -20,9 +20,11 @@ args:
 # `-`: the message is on standard input.
 prompt: { as: stdin, arg: "-" }
 # Codex's own sign-in (`codex login`), not a key of Lexi's: CODEX_API_KEY
-# would be used ahead of it.
+# would be used ahead of it. A participant named with one of Lexi's keys
+# (codex#work) bills that key instead, passed as CODEX_API_KEY (§6).
 env:
   remove: [CODEX_API_KEY, OPENAI_API_KEY]
+  key_as: CODEX_API_KEY
 events:
   session_id:
     match: { type: thread.started }

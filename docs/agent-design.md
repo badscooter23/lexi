@@ -431,7 +431,7 @@ on the maintainer's own sign-ins.
 | **A2** | Codex (definition and template only, if A1's transport holds), verifying `thread_id` = the resume id |
 | **A3** | `write` access: worktrees, per-turn diffs, Apply, cleanup and retention, the judge reading diffs (§13.3) |
 | **A3.5** | Agents in a chat: no workspace needed (a folder of their own), the pictures and files they make attached to their replies (§13.4) |
-| **A4** | Lexi keys for agents (§6), `lexi agents`, setup in the Providers tab, `agents_parallel` |
+| **A4** | Lexi keys for agents (§6), `lexi agents`, setup in the Providers tab, `agents_parallel` (§13.5) |
 
 Then the session plan's step 7 (the scoreboard, now counting agents too) and
 step 8 (attachments, for models and agents).
@@ -659,6 +659,62 @@ What was built:
   - Claude Code with `acceptEdits` can write files but not run commands
     (they'd ask for approval, which is refused). So its charts are drawn
     as SVG, while Codex can run a script in its folder.
+
+### 13.5 As built: A4
+
+- **Keys of Lexi's** (§6):
+  - An agent definition names the variable a key goes in: `env.key_as`
+    (`ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` for Codex).
+    `validate_process_definition` checks it's a name.
+  - A participant named with a key (`claude-code#work`) has its value
+    looked up like any provider key (`config::with_key_sync` +
+    `resolve_api_key`). It's set in the run's environment after the
+    definition's `env.remove`, so that key is billed rather than the CLI's
+    sign-in.
+  - The key is never in the command line, the reply or the session file.
+  - The reply's `key` is the key's name. A key that can't be found fails
+    that participant, naming it.
+  - A participant without a key still uses the sign-in, even when the
+    agent's provider has a ★ default key: `key_names` reports `uses:
+    {signin: true}` for every agent provider.
+- **`lexi agents add NAME`** (`add_agent`, `lexi.agents.add`, the Providers
+  tab's **Add**) adds an agent's provider before a session names it, so it
+  can be given keys (`providers api-key set claude-code#work`). A name
+  that isn't a shipped agent is refused, listing the ones that are.
+  `lexi agents list` is the same as `lexi agents`.
+- **`agents_parallel`** (config.json, default 2, at least 1; §14.5 as
+  proposed): a turn runs at most that many agents at once (a
+  `tokio::sync::Semaphore` in `send_turn`); models aren't limited. An
+  agent that has to wait shows the step "Waiting: one agent runs at a
+  time (agents_parallel)", and its time is counted from when it starts.
+  Configure → Chat sessions has the setting ("Coding agents: run at most
+  N at once").
+- **Setup in the Providers tab:**
+  - A 🤖 **Coding agents** panel lists each agent: installed (and its
+    version), signed in, its provider (or **Add**), and what it's billed
+    to ("Its sign-in, or `claude-code#work`").
+  - **Set up…** shows the install and sign-in steps, with the sign-in
+    command to copy. **Check again** reruns the version and sign-in checks
+    (free).
+  - An agent provider's status badge comes from that: Ready, Not
+    installed, or Not signed in, instead of "No URL".
+  - Its API Keys list says it uses its own sign-in, and has no Test button
+    (an agent's key isn't checked by listing models).
+- **Choosing a key:** the Chat tab's + dialog offers an agent's keys
+  ("claude-code#work (bills this key)") beside "Its own sign-in".
+- **Tests:** `agents.rs` covers the following. The fakes log the key
+  variables they see.
+  - `agents add` (added, then already there; a non-agent refused).
+  - `uses: signin` with a default key.
+  - Both agents run with their named keys, and never Lexi's own.
+  - A run without a key gets none.
+  - No key in session.json.
+  - A missing key failing that participant.
+  - `agents_parallel` refusing 0, and at 1 making the second agent wait.
+
+  There's also a Python test for `lexi.agents.add`.
+- **Not yet:** the "Let agents work in ~/proj?" trust prompt (§12), and
+  **Open folder** for a worktree.
 
 ## 14. Open questions
 

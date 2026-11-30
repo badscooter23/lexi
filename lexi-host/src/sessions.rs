@@ -540,6 +540,18 @@ pub const DEFAULT_SESSIONS_KEEP: u64 = 100;
 /// How much of an agent's changes (its diff) the judge and synthesizer read
 /// (`agent_diff_chars` in config.json; 0 = none).
 pub const DEFAULT_AGENT_DIFF_CHARS: u64 = 20_000;
+
+/// How many coding agents a turn runs at once (`agents_parallel` in
+/// config.json): the rest wait (agent-design §14.5).
+pub const DEFAULT_AGENTS_PARALLEL: u64 = 2;
+
+fn agents_parallel() -> usize {
+    config::load_config()
+        .ok()
+        .and_then(|c| c.get("agents_parallel").and_then(config::whole_number))
+        .filter(|n| *n > 0)
+        .unwrap_or(DEFAULT_AGENTS_PARALLEL) as usize
+}
 /// `sessions_max_size` when config.json doesn't set it: 1 GB.
 pub const DEFAULT_SESSIONS_MAX_SIZE: &str = "1 GB";
 /// `sessions_keep_threshold` / `sessions_size_threshold` when not set: the
@@ -1694,11 +1706,12 @@ async fn run_participant<F: FnMut(SessionEvent)>(
     message: &Value,
     files: &Path,
     workdirs: &std::collections::HashMap<String, Result<PathBuf, String>>,
+    agent_slots: &tokio::sync::Semaphore,
     on_event: &Mutex<F>,
 ) -> Value {
     if is_agent(p) {
         let dir = p["id"].as_str().and_then(|id| workdirs.get(id));
-        return run_agent_participant(s, p, message, files, dir, on_event).await;
+        return run_agent_participant(s, p, message, files, dir, agent_slots, on_event).await;
     }
     let pid = p["id"].as_str().unwrap_or_default().to_string();
     let tools = wanted_tools(s, p);
@@ -1766,6 +1779,19 @@ fn agent_message(s: &Value, pid: &str, message: &Value, resumes: bool, own: bool
     }
 }
 
+/// The value of a Lexi key an agent participant bills (`claude-code#work`):
+/// `key` of the agent's provider (`""` the unnamed one).
+fn agent_key(provider: &str, key: &str) -> Result<String, HostError> {
+    let providers = config::load_providers()?;
+    let entry = providers
+        .pointer(&format!("/providers/{provider}"))
+        .cloned()
+        .ok_or_else(|| HostError::UnknownProvider(provider.to_string()))?;
+    config::with_key_sync(Some(key.to_string()), || {
+        config::resolve_api_key(provider, &entry)
+    })
+}
+
 /// The agent session `pid` resumes, and what it had cost so far: from its
 /// last reply that has one — when that ran in `workdir` (an agent's
 /// sessions belong to the folder they ran in, so after the session's folder
@@ -1804,6 +1830,7 @@ async fn run_agent_participant<F: FnMut(SessionEvent)>(
     message: &Value,
     files: &Path,
     workdir: Option<&Result<PathBuf, String>>,
+    agent_slots: &tokio::sync::Semaphore,
     on_event: &Mutex<F>,
 ) -> Value {
     let emit = |ev: SessionEvent| {
@@ -1823,7 +1850,7 @@ async fn run_agent_participant<F: FnMut(SessionEvent)>(
         "participant": pid,
         "label": label,
         "provider": provider,
-        "key": null,
+        "key": p["key"],
         "kind": "agent",
         "model": p["model"],
         "settings": p["settings"],
@@ -1840,6 +1867,15 @@ async fn run_agent_participant<F: FnMut(SessionEvent)>(
         return fail(reply, format!("{provider} isn't an agent provider"));
     };
     reply["api"] = Value::from(api);
+    // Named with a key of Lexi's (claude-code#work): that key is billed,
+    // not the CLI's sign-in (§6).
+    let api_key = match p["key"].as_str() {
+        Some(k) => match agent_key(&provider, k) {
+            Ok(v) => Some(v),
+            Err(e) => return fail(reply, e.to_string()),
+        },
+        None => None,
+    };
     // No workspace: a folder of its own, which it may write in (§13.4).
     let empty = Map::new();
     let ws = s["workspace"].as_object().unwrap_or(&empty);
@@ -1878,9 +1914,24 @@ async fn run_agent_participant<F: FnMut(SessionEvent)>(
     {
         warnings.push("agents get the message's text only so far (not its images)".to_string());
     }
+    // Wait for a free slot (`agents_parallel`); the run's time starts here.
+    let _permit = match agent_slots.try_acquire() {
+        Ok(p) => Some(p),
+        Err(_) => {
+            emit(SessionEvent::Activity {
+                participant: pid.clone(),
+                label: match agents_parallel() {
+                    1 => "Waiting: one agent runs at a time (agents_parallel)".to_string(),
+                    n => format!("Waiting: {n} agents run at a time (agents_parallel)"),
+                },
+            });
+            agent_slots.acquire().await.ok()
+        }
+    };
+    let start = Instant::now();
     let (resume, cost_before) = agent_resume(s, &pid, &folder);
     let before = own.as_deref().map(folder_snapshot);
-    let req = json!({
+    let mut req = json!({
         "message": agent_message(s, &pid, message, resume.is_some(), own.is_some()),
         "workspace": folder,
         "access": if own.is_some() {
@@ -1893,6 +1944,9 @@ async fn run_agent_participant<F: FnMut(SessionEvent)>(
         "system": s["system"],
         "settings": p["settings"],
     });
+    if let Some(k) = api_key {
+        req["api_key"] = Value::from(k);
+    }
     let first = Mutex::new(None::<Instant>);
     let result = crate::agent::run_agent(&def, &req, |ev| match ev {
         crate::agent::AgentEvent::Delta(t) => {
@@ -2206,9 +2260,19 @@ pub async fn send_turn<F: FnMut(SessionEvent)>(
         write_session(&s)?;
     }
     let snapshot = s.clone();
-    let futures = participants
-        .iter()
-        .map(|p| run_participant(&snapshot, p, &message, &files, &workdirs, &events));
+    // At most `agents_parallel` agents run at once; models aren't limited.
+    let agent_slots = tokio::sync::Semaphore::new(agents_parallel());
+    let futures = participants.iter().map(|p| {
+        run_participant(
+            &snapshot,
+            p,
+            &message,
+            &files,
+            &workdirs,
+            &agent_slots,
+            &events,
+        )
+    });
     let mut replies = Vec::new();
     // Each finishes when it finishes; `Done` goes out in that order.
     let mut pending: futures_util::stream::FuturesUnordered<_> = futures.collect();

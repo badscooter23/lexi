@@ -1249,10 +1249,11 @@ fn key_names_in(home: &Path, provider: &str) -> Result<Value, HostError> {
         }
         (_, Err(why)) => (Value::Null, Value::from(why.reason())),
     };
-    // A coding agent (docs/agent-design.md §6) uses its own CLI's sign-in:
-    // without a key of Lexi's it's still ready.
+    // A coding agent (docs/agent-design.md §6) uses its own CLI's sign-in
+    // unless a session names one of its keys (claude-code#work): what a
+    // request that names no key uses is the sign-in, keys or not.
     let agent = is_agent_entry(&resolved);
-    let (uses, reason) = if agent && uses.is_null() {
+    let (uses, reason) = if agent {
         (serde_json::json!({ "signin": true }), Value::Null)
     } else {
         (uses, reason)
@@ -2360,6 +2361,12 @@ fn set_config_in(home: &Path, updates: &Map) -> Result<Value, HostError> {
             Value::from(whole_number(v).ok_or_else(|| {
                 HostError::Invalid(format!(
                     "agent_diff_chars is how much of an agent's changes the judge reads, a whole number of characters (0 = none), not {v}"
+                ))
+            })?)
+        } else if k == "agents_parallel" {
+            Value::from(whole_number(v).filter(|n| *n > 0).ok_or_else(|| {
+                HostError::Invalid(format!(
+                    "agents_parallel is how many coding agents a turn runs at once, a whole number from 1, not {v}"
                 ))
             })?)
         } else if k == "sessions_max_size" {

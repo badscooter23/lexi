@@ -1541,8 +1541,23 @@ pub(crate) async fn agents(io: &mut Io<'_>) -> u8 {
         .map(|a| format!("--with {}", scalar(a.get("name"))))
         .collect();
     human.push_str(&format!(
-        "\nUse them in a session: lexi session new {} --workspace .  (each uses its own sign-in, not an API key)",
+        "\nUse them in a session: lexi session new {}  (add --workspace PATH for a project). Each uses its own sign-in; to bill one of Lexi's keys instead: lexi agents add NAME, lexi providers api-key set NAME#KEY, then --with NAME#KEY.",
         names.join(" ")
     ));
     io.result(human, Value::Array(list))
+}
+
+/// `lexi agents add NAME`: the agent's provider, so it can have keys.
+pub(crate) fn add_agent(io: &mut Io<'_>, name: &str) -> u8 {
+    match lexi_host::agent::add_agent(name) {
+        Ok(added) => io.result(
+            if added {
+                format!("Added the {name} provider: it uses its own sign-in, or one of its keys when a session names it ({name}#KEY).")
+            } else {
+                format!("{name} is already a provider.")
+            },
+            json!({ "agent": name, "added": added }),
+        ),
+        Err(e) => io.fail(e),
+    }
 }

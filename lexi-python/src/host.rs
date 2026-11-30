@@ -1014,6 +1014,10 @@ fn _admin<'py>(py: Python<'py>, op: &str, args: &Bound<'py, PyAny>) -> PyResult<
         "agents.list" => json!(block_on(py, async move {
             lexi_host::agent::list_agents().await
         })?),
+        "agents.add" => {
+            let name = a.str("name")?;
+            json!({ "agent": name, "added": lexi_host::agent::add_agent(name).map_err(e)? })
+        }
         "sessions.participant" => {
             lexi_host::sessions::parse_participant(a.str("spec")?).map_err(e)?
         }

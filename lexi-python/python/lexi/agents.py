@@ -20,3 +20,12 @@ def list() -> List[Dict[str, Any]]:
     (from its own version and sign-in checks; nothing is paid for), and the
     providers that use it."""
     return call("agents.list")
+
+
+def add(name: str) -> Dict[str, Any]:
+    """Add a coding agent's provider (``"claude-code"``, ``"codex"``) before
+    a session names it, so it can have keys of Lexi's: a session participant
+    named ``"claude-code#work"`` bills that key instead of the agent's own
+    sign-in (``lexi agents add``). Returns ``{agent, added}`` (``added``
+    false: it was a provider already)."""
+    return call("agents.add", name=name)

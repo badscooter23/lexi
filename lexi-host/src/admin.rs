@@ -40,6 +40,10 @@ pub fn settings() -> Result<Map<String, Value>, HostError> {
         "agent_diff_chars".into(),
         Value::from(crate::sessions::DEFAULT_AGENT_DIFF_CHARS),
     );
+    merged.insert(
+        "agents_parallel".into(),
+        Value::from(crate::sessions::DEFAULT_AGENTS_PARALLEL),
+    );
     for k in ["sessions_keep_threshold", "sessions_size_threshold"] {
         merged.insert(
             k.into(),

@@ -471,3 +471,12 @@ def test_an_agent_that_writes_and_apply(mock, tmp_path, monkeypatch):
         lexi.sessions.apply("p1")
     s = lexi.sessions.update(access="read")
     assert s["workspace"]["access"] == "read" and s["workspace"]["path"]
+
+
+def test_agents_add(mock):
+    # An agent's provider can be added up front (so it can have keys);
+    # anything else is refused.
+    assert lexi.agents.add("codex") == {"agent": "codex", "added": True}
+    assert lexi.agents.add("codex") == {"agent": "codex", "added": False}
+    with pytest.raises(lexi.LexiError, match="isn't a coding agent"):
+        lexi.agents.add("openai")

@@ -266,6 +266,17 @@ session new --with claude-code --with codex --with openai --judge anthropic
 session send "How tall is the Empire State Building? Answer with text and a picture, with comparisons."
 ```
 
+By default an agent uses its own sign-in (your subscription or account). To bill
+one of Lexi's keys instead, give the agent a key and name it in the session;
+`agents_parallel` in config.json (default 2) says how many agents run at once:
+
+```bash
+agents add claude-code                                   # its provider, so it can have keys
+providers api-key set claude-code#work                   # the key it bills (ANTHROPIC_API_KEY)
+session new --with claude-code#work --with codex --judge openai
+config set agents_parallel 3
+```
+
 To let agents change files, give the session write access. The folder must be in
 a git repository: each agent gets its own copy (a git worktree, starting from the
 last commit) and works there, so their changes don't collide and yours stay

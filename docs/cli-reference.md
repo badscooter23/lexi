@@ -513,13 +513,25 @@ lexi session rm [OPTIONS] [IDS]...
 
 ## `agents`
 
-#### `agents`
+The coding agents Lexi can run as session participants (Claude Code, Codex): whether each is installed and signed in, and its setup
 
-The coding agents Lexi can run as session participants (Claude Code): whether each is installed and signed in, and its setup
+#### `agents list`
+
+The coding agents Lexi can run: whether each is installed and signed in, and its setup (the same as `lexi agents`)
 
 ```
-lexi agents
+lexi agents list
 ```
+
+#### `agents add`
+
+Add a coding agent's provider (claude-code, codex) before a session names it: so it can have keys of Lexi's to bill instead of its sign-in (`providers api-key set claude-code#work`, then `--with claude-code#work`)
+
+```
+lexi agents add <NAME>
+```
+
+- `<NAME>` — The agent: claude-code or codex
 
 ## `prompts`
 

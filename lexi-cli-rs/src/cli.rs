@@ -180,8 +180,11 @@ pub enum Cmd {
         cmd: SessionCmd,
     },
     /// The coding agents Lexi can run as session participants (Claude
-    /// Code): whether each is installed and signed in, and its setup.
-    Agents,
+    /// Code, Codex): whether each is installed and signed in, and its setup.
+    Agents {
+        #[command(subcommand)]
+        cmd: Option<AgentsCmd>,
+    },
     /// Manage saved prompts.
     Prompts {
         #[command(subcommand)]
@@ -201,6 +204,22 @@ pub enum Cmd {
     Api {
         #[command(subcommand)]
         cmd: ApiCmd,
+    },
+}
+
+/// `lexi agents …` (none: the list).
+#[derive(Debug, Subcommand)]
+pub enum AgentsCmd {
+    /// The coding agents Lexi can run: whether each is installed and
+    /// signed in, and its setup (the same as `lexi agents`).
+    List,
+    /// Add a coding agent's provider (claude-code, codex) before a session
+    /// names it: so it can have keys of Lexi's to bill instead of its
+    /// sign-in (`providers api-key set claude-code#work`, then `--with
+    /// claude-code#work`).
+    Add {
+        /// The agent: claude-code or codex.
+        name: String,
     },
 }
 

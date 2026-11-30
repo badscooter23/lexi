@@ -28,6 +28,7 @@ if log:
             "cwd": cwd,
             "stdin": message,
             "anthropic_key": "ANTHROPIC_API_KEY" in os.environ,
+            "anthropic_key_value": os.environ.get("ANTHROPIC_API_KEY"),
         }) + "\n")
 
 if "CRASH" in message:

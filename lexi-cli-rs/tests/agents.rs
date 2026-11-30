@@ -823,3 +823,117 @@ async fn without_a_workspace_agents_answer_in_folders_of_their_own_and_attach_wh
     assert!(!own.join("p1").exists());
     assert!(own.join("p2").exists());
 }
+
+#[tokio::test]
+async fn an_agent_named_with_a_lexi_key_bills_it_instead_of_its_sign_in() {
+    let env = setup().await;
+    // An agent's provider can be added up front; anything else is refused.
+    let a = ok(&env, &["agents", "add", "claude-code"]).await;
+    assert_eq!(
+        a,
+        json!({ "agent": "claude-code", "added": false }),
+        "setup adds it"
+    );
+    let o = lexi_run(&env, &["agents", "add", "openai"]).await;
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("isn't a coding agent"),
+        "{}",
+        stderr(&o)
+    );
+    for (p, v) in [
+        ("claude-code#work", "sk-ant-work"),
+        ("codex#work", "sk-codex-work"),
+    ] {
+        ok(&env, &["providers", "api-key", "set", p, "-v", v]).await;
+    }
+    // A request that names no key still uses the agent's sign-in.
+    let k = ok(&env, &["providers", "keys", "list", "claude-code"]).await;
+    assert_eq!(k["uses"], json!({ "signin": true }), "{k}");
+
+    let s = ok(
+        &env,
+        &[
+            "session",
+            "new",
+            "--with",
+            "claude-code#work",
+            "--with",
+            "codex#work",
+            "--with",
+            "claude-code",
+        ],
+    )
+    .await;
+    assert_eq!(s["participants"][0]["label"], "claude-code#work", "{s}");
+    let t = ok(&env, &["session", "send", "Hi"]).await;
+    assert_eq!(reply(&t["turn"], "p1")["key"], "work");
+    let c = calls(&env);
+    let claude: Vec<&Value> = c.iter().filter(|x| x["agent"].is_null()).collect();
+    let keys: Vec<&Value> = claude.iter().map(|x| &x["anthropic_key_value"]).collect();
+    // Lexi's own ANTHROPIC_API_KEY never reaches it; the named key does.
+    assert!(keys.contains(&&json!("sk-ant-work")), "{keys:?}");
+    assert!(keys.contains(&&Value::Null), "{keys:?}");
+    assert!(!keys.contains(&&json!("sk-ant-lexi")), "{keys:?}");
+    let codex = c.iter().find(|x| x["agent"] == "codex").unwrap();
+    assert_eq!(codex["codex_key_value"], "sk-codex-work", "{codex}");
+    assert_eq!(codex["keys"], json!(["CODEX_API_KEY"]), "{codex}");
+    // The key never shows in what's saved.
+    let saved = std::fs::read_to_string(
+        env.home
+            .path()
+            .join("sessions")
+            .join(s["id"].as_str().unwrap())
+            .join("session.json"),
+    )
+    .unwrap();
+    assert!(!saved.contains("sk-ant-work") && !saved.contains("sk-codex-work"));
+
+    // A key that isn't there fails that participant, saying so.
+    ok(
+        &env,
+        &[
+            "session",
+            "new",
+            "--with",
+            "claude-code#nope",
+            "--with",
+            "m",
+        ],
+    )
+    .await;
+    let t = any(&env, &["session", "send", "Hi"]).await;
+    let r = reply(&t["turn"], "p1");
+    assert_eq!(r["status"], "error", "{r}");
+    assert!(r["error"].as_str().unwrap().contains("nope"), "{r}");
+}
+
+#[tokio::test]
+async fn agents_parallel_limits_how_many_run_at_once() {
+    let env = setup().await;
+    let o = lexi_run(&env, &["config", "set", "agents_parallel", "0"]).await;
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("from 1"), "{}", stderr(&o));
+    ok(&env, &["config", "set", "agents_parallel", "1"]).await;
+    ok(
+        &env,
+        &[
+            "session",
+            "new",
+            "--with",
+            "claude-code",
+            "--with",
+            "codex",
+            "--with",
+            "m",
+        ],
+    )
+    .await;
+    let o = lexi_run(&env, &["session", "send", "Hi"]).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("Waiting: one agent runs at a time (agents_parallel)"),
+        "{}",
+        stderr(&o)
+    );
+}

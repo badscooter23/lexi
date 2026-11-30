@@ -15,7 +15,7 @@
 //!   - { flag: -c, from: settings.effort, format: "model_reasoning_effort={}" }
 //!   - { flag: --json }                            # always
 //! prompt: { as: stdin }      # or { as: last_arg }; `arg: "-"` also passes `-`
-//! env: { remove: [ANTHROPIC_API_KEY] }
+//! env: { remove: [ANTHROPIC_API_KEY], key_as: ANTHROPIC_API_KEY }  # key_as: a Lexi key, when one's given
 //! events:
 //!   session_id: { match: { type: system }, path: session_id }
 //!   delta: { match: { type: stream_event }, path: event.delta.text }
@@ -383,6 +383,12 @@ pub fn validate_process_definition(def: &Value) -> Vec<String> {
         if how != "stdin" && how != "last_arg" {
             errors.push(format!("'prompt.as' is stdin or last_arg, not {how:?}."));
         }
+    }
+    if def
+        .pointer("/env/key_as")
+        .is_some_and(|v| !v.as_str().is_some_and(|s| !s.is_empty()))
+    {
+        errors.push("'env.key_as' must be the name of an environment variable.".into());
     }
     if def.pointer("/events/final").is_none() {
         errors.push("Missing 'events.final' (how the run's end is recognized).".into());

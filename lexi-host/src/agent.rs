@@ -67,7 +67,9 @@ impl Drop for GroupGuard {
 }
 
 /// Run an agent once: `req` is `{message, workspace, access, model?,
-/// agent_session?, system?, settings?}` (see `lexi_core::agent_invocation`).
+/// agent_session?, system?, settings?, api_key?}` (see
+/// `lexi_core::agent_invocation`; `api_key`: a Lexi key to bill, passed as
+/// the definition's `env.key_as`).
 /// Returns `{session_id?, text, error?, metadata, steps: [label…], request:
 /// {argv, workdir}}` — `error` when the run failed (its text kept, if any).
 /// `Err` only when it couldn't start.
@@ -101,6 +103,18 @@ pub(crate) async fn run_agent<F: FnMut(AgentEvent)>(
         if let Some(v) = v.as_str() {
             cmd.env_remove(v);
         }
+    }
+    // A Lexi key the run bills instead of the CLI's sign-in (§6), as the
+    // variable the definition names. It's never in the command line or the
+    // reply.
+    if let Some(key) = req.get("api_key").and_then(Value::as_str) {
+        let Some(var) = def.pointer("/env/key_as").and_then(Value::as_str) else {
+            return Err(HostError::Invalid(format!(
+                "{} can't use a Lexi key: its definition names no variable to pass it in (env.key_as)",
+                def.get("name").and_then(Value::as_str).unwrap_or("this agent")
+            )));
+        };
+        cmd.env(var, key);
     }
     #[cfg(unix)]
     cmd.process_group(0);
@@ -356,6 +370,31 @@ pub async fn list_agents() -> Result<Vec<Value>, HostError> {
         }));
     }
     Ok(out)
+}
+
+/// Add the provider for a shipped coding agent (`claude-code`, `codex`), so
+/// it can have keys of Lexi's (§6) and be set up before a session names it:
+/// `{template: name}` in providers-config.yaml. Whether it was added (false:
+/// it's there already).
+pub fn add_agent(name: &str) -> Result<bool, HostError> {
+    let is_agent = config::provider_template(name)
+        .ok()
+        .is_some_and(|t| config::is_agent_entry(&t));
+    if !is_agent {
+        let known: Vec<&str> = config::template_names()
+            .into_iter()
+            .filter(|n| {
+                config::provider_template(n)
+                    .ok()
+                    .is_some_and(|t| config::is_agent_entry(&t))
+            })
+            .collect();
+        return Err(HostError::Invalid(format!(
+            "{name} isn't a coding agent Lexi can run (it can run: {})",
+            known.join(", ")
+        )));
+    }
+    ensure_agent_provider(name)
 }
 
 /// Add a provider for a shipped agent template (`claude-code`) when a
