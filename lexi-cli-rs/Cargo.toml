@@ -17,6 +17,7 @@ name = "lexi"
 path = "src/main.rs"
 
 [dependencies]
+dirs = "5"
 lexi-host = { path = "../lexi-host" }
 lexi-core = { path = "../lexi-core" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

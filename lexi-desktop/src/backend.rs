@@ -1534,7 +1534,7 @@ async fn respond(body: Value) -> Result<Value, String> {
 
 /// Where generated images go: `images_dir` in `config.json` (`~` expanded),
 /// else `~/Pictures/Lexi`.
-fn images_dir() -> std::path::PathBuf {
+pub(crate) fn images_dir() -> std::path::PathBuf {
     let home = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
     let configured = config::load_config()
         .ok()

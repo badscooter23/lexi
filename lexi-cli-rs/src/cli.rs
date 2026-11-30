@@ -46,7 +46,8 @@ pub enum Cmd {
     /// The words are the prompt (`-` reads stdin); with none, the saved prompt
     /// --prompt NAME, else the active one. The model's tags pick the API;
     /// --output image picks the provider's image API and default image model.
-    /// Images are saved to --out (default: here), never overwriting a file.
+    /// Images are saved to --out (default: here; in the app's CLI tab, your
+    /// images folder), never overwriting a file.
     ///
     /// Schema flags (e.g. --temperature, --size) come from the selected API's
     /// definition: see `lexi api show <api>` (the cli= entries).
@@ -82,9 +83,10 @@ pub enum Cmd {
         /// Override the provider's default model.
         #[arg(long)]
         model: Option<String>,
-        /// Directory to write images into.
-        #[arg(long, default_value = ".")]
-        out: PathBuf,
+        /// Directory to write images into (default: here; in the app's CLI
+        /// tab, your images folder).
+        #[arg(long)]
+        out: Option<String>,
         /// This request's time limit in seconds (0 = none), instead of
         /// request_timeout in config.json.
         #[arg(long, value_name = "SECS")]

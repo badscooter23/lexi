@@ -18,7 +18,7 @@ Send a prompt to a provider; get back text, images, or both.
 
 respond <provider> [TEXT…|-] [--prompt NAME] [--model M] [--output KIND] [--out DIR] [--role R] [--stream] [--background [--detach]] [--image URL|PATH]... [<schema flags>] [--set path=value]... [--unset path]... [--tool preset[,preset]]... [--params FILE] [--cite] [--raw|-r] [--verbose|-v] [--no-validate] [--timeout SECS] [--key KEY]
 
-The words are the prompt (`-` reads stdin); with none, the saved prompt --prompt NAME, else the active one. The model's tags pick the API; --output image picks the provider's image API and default image model. Images are saved to --out (default: here), never overwriting a file.
+The words are the prompt (`-` reads stdin); with none, the saved prompt --prompt NAME, else the active one. The model's tags pick the API; --output image picks the provider's image API and default image model. Images are saved to --out (default: here; in the app's CLI tab, your images folder), never overwriting a file.
 
 Schema flags (e.g. --temperature, --size) come from the selected API's definition: see `lexi api show <api>` (the cli= entries).
 
@@ -48,7 +48,7 @@ lexi generate [OPTIONS] <PROVIDER> <PROMPT>
 - `<PROVIDER>` — Provider name
 - `<PROMPT>` — The image prompt
 - `--model` — Override the provider's default model
-- `--out` — Directory to write images into
+- `--out` — Directory to write images into (default: here; in the app's CLI tab, your images folder)
 - `--timeout` — This request's time limit in seconds (0 = none), instead of request_timeout in config.json
 - `--key` — Use this named key of the provider (or write PROVIDER#KEY)
 

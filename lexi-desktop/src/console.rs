@@ -95,6 +95,8 @@ where
     let outcome = {
         let mut io = lexi_cli::Io::new(&mut out, &mut err, false);
         io.input = Some(&mut ask);
+        // The app has no folder of its own: images go to the images folder.
+        io.out_dir = Some(crate::backend::images_dir());
         let opts = lexi_cli::RunOptions {
             color: false,
             allow_shell: false,

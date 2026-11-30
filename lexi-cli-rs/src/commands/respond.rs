@@ -18,7 +18,8 @@
 //! `--reasoning`, `--system`, …; `lexi options list`) work with every API:
 //! each is sent as the field that API calls it, or ignored where it has none
 //! (`-v` says which). An API's own flag of the same name wins. Images and other artifacts are saved to
-//! `--out` (default: the current directory) and never overwrite a file.
+//! `--out` (default: the current directory — in the desktop app's CLI tab,
+//! the images folder: [`Io::save_dir`]) and never overwrite a file.
 
 use serde_json::{json, Map, Value};
 
@@ -473,7 +474,7 @@ pub(crate) async fn respond(io: &mut Io<'_>, provider: &str, label: &str, args: 
     };
 
     // Images (and other artifacts) the response carried go to files.
-    let out_dir = std::path::PathBuf::from(plan.out_dir.as_deref().unwrap_or("."));
+    let out_dir = io.save_dir(plan.out_dir.as_deref());
     let saved = match lexi_host::generate::save_artifacts(&chat, &res, &out_dir).await {
         Ok(s) => s,
         Err(e) => return io.fail(e),

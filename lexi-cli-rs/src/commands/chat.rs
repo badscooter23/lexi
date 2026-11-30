@@ -12,16 +12,17 @@ pub(crate) async fn generate(
     label: String,
     prompt: String,
     model: Option<String>,
-    out: std::path::PathBuf,
+    out: Option<String>,
 ) -> u8 {
     let mut args = vec![
         "--text".to_string(),
         prompt,
         "--output".into(),
         "image".into(),
-        "--out".into(),
-        out.display().to_string(),
     ];
+    if let Some(out) = out {
+        args.extend(["--out".into(), out]);
+    }
     if let Some(m) = model {
         args.extend(["--model".into(), m]);
     }
