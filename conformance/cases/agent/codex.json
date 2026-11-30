@@ -1,0 +1,157 @@
+{
+  "name": "codex",
+  "description": "Codex headless (codex exec --json): the command line for a first and a resumed read-only run (--sandbox before `resume`, the rest after; `-` for the message on stdin), and the events in each kind of line (samples as in Codex's non-interactive docs).",
+  "api": "codex",
+  "invocations": [
+    {
+      "request": {
+        "message": "Why does the test fail?",
+        "workspace": "/w/proj",
+        "access": "read"
+      },
+      "expect": {
+        "argv": [
+          "codex",
+          "exec",
+          "--sandbox",
+          "read-only",
+          "--json",
+          "--skip-git-repo-check",
+          "-"
+        ],
+        "workdir": "/w/proj",
+        "env_remove": [
+          "CODEX_API_KEY",
+          "OPENAI_API_KEY"
+        ],
+        "stdin": "Why does the test fail?"
+      }
+    },
+    {
+      "request": {
+        "message": "And now?",
+        "workspace": "/w/proj",
+        "access": "read",
+        "model": "gpt-x",
+        "agent_session": "0199a213-81c0-7800-8aa1-bbab2a035a53",
+        "settings": {
+          "effort": "high"
+        }
+      },
+      "expect": {
+        "argv": [
+          "codex",
+          "exec",
+          "--sandbox",
+          "read-only",
+          "resume",
+          "0199a213-81c0-7800-8aa1-bbab2a035a53",
+          "--json",
+          "--skip-git-repo-check",
+          "--model",
+          "gpt-x",
+          "-c",
+          "model_reasoning_effort=high",
+          "-"
+        ],
+        "workdir": "/w/proj",
+        "env_remove": [
+          "CODEX_API_KEY",
+          "OPENAI_API_KEY"
+        ],
+        "stdin": "And now?"
+      }
+    }
+  ],
+  "lines": [
+    {
+      "line": "{\"type\": \"thread.started\", \"thread_id\": \"0199a213-81c0-7800-8aa1-bbab2a035a53\"}",
+      "expect": [
+        {
+          "kind": "session",
+          "id": "0199a213-81c0-7800-8aa1-bbab2a035a53"
+        }
+      ]
+    },
+    {
+      "line": "{\"type\": \"turn.started\"}",
+      "expect": []
+    },
+    {
+      "line": "{\"type\": \"item.started\", \"item\": {\"id\": \"item_1\", \"type\": \"command_execution\", \"command\": \"bash -lc ls\", \"status\": \"in_progress\"}}",
+      "expect": [
+        {
+          "kind": "step",
+          "label": "Ran bash -lc ls"
+        }
+      ]
+    },
+    {
+      "line": "{\"type\": \"item.completed\", \"item\": {\"id\": \"item_1\", \"type\": \"command_execution\", \"command\": \"bash -lc ls\", \"exit_code\": 0, \"status\": \"completed\"}}",
+      "expect": []
+    },
+    {
+      "line": "{\"type\": \"item.completed\", \"item\": {\"id\": \"item_2\", \"type\": \"file_change\", \"changes\": [{\"path\": \"src/a.rs\", \"kind\": \"update\"}, {\"path\": \"src/b.rs\", \"kind\": \"add\"}], \"status\": \"completed\"}}",
+      "expect": [
+        {
+          "kind": "step",
+          "label": "Changed src/a.rs"
+        },
+        {
+          "kind": "step",
+          "label": "Changed src/b.rs"
+        }
+      ]
+    },
+    {
+      "line": "{\"type\": \"item.started\", \"item\": {\"id\": \"item_4\", \"type\": \"web_search\", \"query\": \"rust retry backoff\"}}",
+      "expect": [
+        {
+          "kind": "step",
+          "label": "Searched the web rust retry backoff"
+        }
+      ]
+    },
+    {
+      "line": "{\"type\": \"item.completed\", \"item\": {\"id\": \"item_3\", \"type\": \"agent_message\", \"text\": \"Repo contains docs, sdk, and examples directories.\"}}",
+      "expect": [
+        {
+          "kind": "text",
+          "text": "Repo contains docs, sdk, and examples directories."
+        }
+      ]
+    },
+    {
+      "line": "{\"type\": \"turn.completed\", \"usage\": {\"input_tokens\": 24763, \"cached_input_tokens\": 24448, \"output_tokens\": 122, \"reasoning_output_tokens\": 64}}",
+      "expect": [
+        {
+          "kind": "final",
+          "metadata": {
+            "input_tokens": 24763,
+            "cached_input_tokens": 24448,
+            "output_tokens": 122,
+            "reasoning_tokens": 64
+          }
+        }
+      ]
+    },
+    {
+      "line": "{\"type\": \"turn.failed\", \"error\": {\"message\": \"You've hit your usage limit.\"}}",
+      "expect": [
+        {
+          "kind": "error",
+          "text": "You've hit your usage limit."
+        }
+      ]
+    },
+    {
+      "line": "{\"type\": \"error\", \"message\": \"stream disconnected\"}",
+      "expect": [
+        {
+          "kind": "error",
+          "text": "stream disconnected"
+        }
+      ]
+    }
+  ]
+}

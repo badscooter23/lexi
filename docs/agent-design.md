@@ -1,6 +1,6 @@
 # Agents as Session Participants — Design
 
-**Status:** accepted · 2026-11-29 · §14 answered as proposed · A1 (Claude Code, read-only) implemented
+**Status:** accepted · 2026-11-29 · §14 answered as proposed · A1 (Claude Code, read-only) and A2 (Codex) implemented
 **Scope:** coding agents (Claude Code, Codex, later others) as participants in
 a chat session, beside plain models: how Lexi runs them, where they work,
 what they see, what comes back, and how they're judged, in the runtime
@@ -486,6 +486,37 @@ step 8 (attachments, for models and agents).
   - Conformance: `conformance/cases/agent/claude-code.json`.
 - **Not yet:** images to agents (a warning says so), and killing a Windows
   run's child processes (a job object).
+
+### 13.2 As built: A2
+
+- **Codex** is a definition and a template only (`lexi-core/apis/codex.yaml`,
+  `lexi-core/providers/codex.yaml`); the A1 transport held. The command is
+  `codex exec --sandbox read-only [resume <thread_id>] --json
+  --skip-git-repo-check [--model M] [-c model_reasoning_effort=E] -`, with
+  the message on stdin.
+  - `--sandbox` goes before `resume`, and the rest after: `exec resume`
+    has its own `--json`, `--model` and `--skip-git-repo-check`, but no
+    `--sandbox`.
+  - The next turn resumes the `thread_id` from `thread.started`.
+    `codex exec resume` takes "a conversation/session id (UUID)", and
+    thread ids are UUIDs. A real run should confirm it's the same id.
+  - Steps: commands, file changes, MCP tool calls and web searches.
+  - The answer is the last `agent_message`. Codex sends whole messages,
+    which now also go out live.
+  - Usage comes from `turn.completed`. `turn.failed` and `error` are the
+    failure.
+  - `CODEX_API_KEY` and `OPENAI_API_KEY` are removed from its environment,
+    so it uses `codex login`.
+- **Engine additions**, all in `docs/spec/api-definition-v0.md` §11:
+  - an `args` entry with only a `flag` is always passed;
+  - `format` shapes a value (`model_reasoning_effort={}`);
+  - `prompt.arg` adds `-` for a CLI that reads stdin only when told to.
+- **Sign-in hints:** each template's `setup.signin` (`claude auth login`,
+  `codex login`) is the hint in `lexi agents` and the app.
+- **Tests:** a fake `codex` (`tests/fixtures/fake_codex.py`) beside the fake
+  `claude`. It checks the exact command line for a first and a resumed run,
+  that Lexi's OpenAI and Codex keys don't reach it, the whole-message
+  answer and a failed turn. Conformance: `conformance/cases/agent/codex.json`.
 
 ## 14. Open questions
 

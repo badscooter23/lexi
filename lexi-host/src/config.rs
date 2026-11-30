@@ -33,6 +33,7 @@ const EMBEDDED_APIS: &[(&str, &str)] = &[
         "claude-code",
         include_str!("../../lexi-core/apis/claude-code.yaml"),
     ),
+    ("codex", include_str!("../../lexi-core/apis/codex.yaml")),
     (
         "image-generations",
         include_str!("../../lexi-core/apis/image-generations.yaml"),
@@ -65,6 +66,10 @@ const EMBEDDED_TEMPLATES: &[(&str, &str)] = &[
     (
         "claude-code",
         include_str!("../../lexi-core/providers/claude-code.yaml"),
+    ),
+    (
+        "codex",
+        include_str!("../../lexi-core/providers/codex.yaml"),
     ),
 ];
 
@@ -3296,6 +3301,20 @@ pub fn remove_provider_api(name: &str, api: &str) -> Result<(), HostError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shipped_definitions_and_templates_are_named_once() {
+        for names in [embedded_api_names(), template_names()] {
+            let mut sorted = names.clone();
+            sorted.sort();
+            sorted.dedup();
+            assert_eq!(
+                sorted.len(),
+                names.len(),
+                "a name is listed twice: {names:?}"
+            );
+        }
+    }
     use serde_json::json;
 
     #[test]
