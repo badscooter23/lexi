@@ -7,21 +7,43 @@ the message makes the turn fail. With --sandbox workspace-write, a line
 import json
 import os
 import sys
+import time
+
+
+def append_log(path, record):
+    """Append one JSON line to the shared log, under a lock file: the fake
+    agents of a turn run at once, and Windows doesn't make two processes'
+    appends to one file atomic."""
+    lock = path + ".lock"
+    fd = None
+    for _ in range(1000):
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except (FileExistsError, PermissionError):  # Windows: a lock being removed
+            time.sleep(0.01)
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
+    finally:
+        if fd is not None:
+            os.close(fd)
+            os.remove(lock)
+
 
 args = sys.argv[1:]
 # UTF-8, as Lexi sends it (Windows would decode it in its code page).
 message = sys.stdin.buffer.read().decode("utf-8") if args and args[-1] == "-" else ""
 log = os.environ.get("FAKE_AGENT_LOG")
 if log:
-    with open(log, "a", encoding="utf-8") as f:
-        f.write(json.dumps({
-            "agent": "codex",
-            "argv": args,
-            "cwd": os.getcwd(),
-            "stdin": message,
-            "keys": [k for k in ("CODEX_API_KEY", "OPENAI_API_KEY") if k in os.environ],
-            "codex_key_value": os.environ.get("CODEX_API_KEY"),
-        }) + "\n")
+    append_log(log, {
+        "agent": "codex",
+        "argv": args,
+        "cwd": os.getcwd(),
+        "stdin": message,
+        "keys": [k for k in ("CODEX_API_KEY", "OPENAI_API_KEY") if k in os.environ],
+        "codex_key_value": os.environ.get("CODEX_API_KEY"),
+    })
 
 thread = args[args.index("resume") + 1] if "resume" in args else "thr-1"
 last = message.strip().splitlines()[-1] if message.strip() else ""

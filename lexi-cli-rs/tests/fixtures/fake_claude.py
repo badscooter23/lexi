@@ -10,6 +10,28 @@ import os
 import sys
 import time
 
+
+def append_log(path, record):
+    """Append one JSON line to the shared log, under a lock file: the fake
+    agents of a turn run at once, and Windows doesn't make two processes'
+    appends to one file atomic."""
+    lock = path + ".lock"
+    fd = None
+    for _ in range(1000):
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except (FileExistsError, PermissionError):  # Windows: a lock being removed
+            time.sleep(0.01)
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
+    finally:
+        if fd is not None:
+            os.close(fd)
+            os.remove(lock)
+
+
 args = sys.argv[1:]
 
 
@@ -22,14 +44,13 @@ message = sys.stdin.buffer.read().decode("utf-8")
 cwd = os.getcwd()
 log = os.environ.get("FAKE_AGENT_LOG")
 if log:
-    with open(log, "a", encoding="utf-8") as f:
-        f.write(json.dumps({
-            "argv": args,
-            "cwd": cwd,
-            "stdin": message,
-            "anthropic_key": "ANTHROPIC_API_KEY" in os.environ,
-            "anthropic_key_value": os.environ.get("ANTHROPIC_API_KEY"),
-        }) + "\n")
+    append_log(log, {
+        "argv": args,
+        "cwd": cwd,
+        "stdin": message,
+        "anthropic_key": "ANTHROPIC_API_KEY" in os.environ,
+        "anthropic_key_value": os.environ.get("ANTHROPIC_API_KEY"),
+    })
 
 if "CRASH" in message:
     sys.stderr.write("boom: not signed in\n")
