@@ -583,11 +583,6 @@ fn participants_text(s: &Value) -> String {
                 "read-only"
             }
         ));
-    } else if s["participants"]
-        .as_array()
-        .is_some_and(|ps| ps.iter().any(|p| p["kind"] == "agent"))
-    {
-        out.push_str("; agents work in folders of their own (no project)");
     }
     out
 }

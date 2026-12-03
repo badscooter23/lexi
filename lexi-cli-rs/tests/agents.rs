@@ -258,7 +258,7 @@ async fn an_agent_answers_in_the_workspace_resumes_and_is_judged() {
 async fn agent_failures_are_kept_and_explained() {
     let env = setup().await;
     let ws = env.ws.path().to_string_lossy().to_string();
-    // An agent can't judge.
+    // An agent can't judge, and needs a workspace to work in.
     let o = lexi_run(
         &env,
         &["session", "new", "--with", "m", "--judge", "claude-code"],
@@ -266,11 +266,14 @@ async fn agent_failures_are_kept_and_explained() {
     .await;
     assert!(!o.status.success());
     assert!(stderr(&o).contains("can't be the judge"), "{}", stderr(&o));
-    // Without a workspace it answers in a folder of its own; once there is
-    // one, it starts afresh there (its session belonged to the other folder).
     ok(&env, &["session", "new", "--with", "claude-code"]).await;
     let t = any(&env, &["session", "send", "Hi"]).await;
-    assert_eq!(t["turn"]["replies"][0]["status"], "done", "{t}");
+    let r = &t["turn"]["replies"][0];
+    assert_eq!(r["status"], "error");
+    assert!(
+        r["error"].as_str().unwrap().contains("no workspace folder"),
+        "{r}"
+    );
 
     ok(&env, &["session", "edit", "--workspace", &ws]).await;
     // (FAIL first: until the agent has run once, it's sent the conversation
@@ -700,126 +703,4 @@ async fn a_workspace_inside_a_repository_maps_to_the_same_folder_in_the_worktree
     assert!(same_dir(calls(&env)[0]["cwd"].as_str().unwrap(), &wt));
     ok(&env, &["session", "apply", "--with", "p1"]).await;
     assert_eq!(read(&repo.join("app/new.txt")), "x (claude)\n");
-}
-
-#[tokio::test]
-async fn without_a_workspace_agents_answer_in_folders_of_their_own_and_attach_what_they_make() {
-    let env = setup().await;
-    let s = ok(
-        &env,
-        &[
-            "session",
-            "new",
-            "--with",
-            "claude-code",
-            "--with",
-            "codex",
-            "--with",
-            "m",
-            "--judge",
-            "j",
-        ],
-    )
-    .await;
-    let id = s["id"].as_str().unwrap().to_string();
-    let own = env.home.path().join("sessions").join(&id).join("own");
-    let msg =
-        "Draw it\nWRITE chart.svg <svg xmlns='http://www.w3.org/2000/svg'/>\nWRITE notes.txt tall";
-    let t = ok(&env, &["session", "send", msg]).await;
-    for (pid, who) in [("p1", "claude"), ("p2", "codex")] {
-        let r = reply(&t["turn"], pid);
-        assert_eq!(r["status"], "done", "{r}");
-        assert!(r["agent"]["workspace"].is_null(), "{r}");
-        assert!(
-            same_dir(r["agent"]["folder"].as_str().unwrap(), &own.join(pid)),
-            "{r}"
-        );
-        let arts = r["artifacts"].as_array().unwrap();
-        assert_eq!(arts.len(), 2, "{r}");
-        let img = arts.iter().find(|a| a["type"] == "image").unwrap();
-        assert_eq!(
-            (img["name"].as_str(), img["media_type"].as_str()),
-            (Some("chart.svg"), Some("image/svg+xml"))
-        );
-        let path = Path::new(img["path"].as_str().unwrap());
-        assert_eq!(
-            path.file_name().unwrap().to_string_lossy(),
-            format!("t1-{pid}-chart.svg")
-        );
-        assert!(read(path).contains(&format!(
-            "<svg xmlns='http://www.w3.org/2000/svg'/> ({who})"
-        )));
-        let file = arts.iter().find(|a| a["type"] == "file").unwrap();
-        assert_eq!(file["name"], "notes.txt", "{r}");
-        assert_eq!(file["size"], json!(format!("tall ({who})\n").len()));
-    }
-    // Each was run in its folder with leave to write there, and told it's
-    // answering in a chat.
-    let c = calls(&env);
-    let claude = c.iter().find(|x| x["agent"].is_null()).unwrap();
-    assert!(
-        claude["argv"].to_string().contains("acceptEdits"),
-        "{claude}"
-    );
-    assert!(same_dir(claude["cwd"].as_str().unwrap(), &own.join("p1")));
-    assert!(claude["stdin"]
-        .as_str()
-        .unwrap()
-        .starts_with("[You're answering in a chat"));
-    let codex = c.iter().find(|x| x["agent"] == "codex").unwrap();
-    assert!(
-        codex["argv"].to_string().contains("workspace-write"),
-        "{codex}"
-    );
-    assert!(same_dir(codex["cwd"].as_str().unwrap(), &own.join("p2")));
-    assert!(codex["stdin"]
-        .as_str()
-        .unwrap()
-        .starts_with("[You're answering in a chat"));
-
-    // The judge reads the drawing and the file as data (no in:image needed).
-    let j = ok(&env, &["session", "judge"]).await;
-    assert_eq!(j["status"], "done", "{j}");
-    let jb: Vec<Value> = env
-        .server
-        .received_requests()
-        .await
-        .unwrap()
-        .iter()
-        .filter(|r| r.url.path() == "/j/messages")
-        .map(|r| serde_json::from_slice(&r.body).unwrap())
-        .collect();
-    let input = jb[0]["messages"][0]["content"].to_string();
-    assert!(
-        input.contains("The picture it drew, as SVG, chart.svg"),
-        "{input}"
-    );
-    assert!(input.contains("The file it made, notes.txt"), "{input}");
-
-    // Turn 2: it resumes in the same folder, without the note again; only
-    // what changed is attached.
-    let before = calls(&env).len();
-    let t = ok(&env, &["session", "send", "Again\nWRITE chart.svg <svg/>"]).await;
-    let r = reply(&t["turn"], "p1");
-    let arts = r["artifacts"].as_array().unwrap();
-    assert_eq!(arts.len(), 1, "{r}");
-    assert!(arts[0]["path"]
-        .as_str()
-        .unwrap()
-        .ends_with("t2-p1-chart.svg"));
-    let c = calls(&env);
-    let claude = c[before..].iter().find(|x| x["agent"].is_null()).unwrap();
-    assert!(claude["argv"].to_string().contains("--resume"), "{claude}");
-    assert!(!claude["stdin"]
-        .as_str()
-        .unwrap()
-        .contains("answering in a chat"));
-    // Turn 1's copy is kept as it was.
-    let first = own.parent().unwrap().join("files/t1-p1-chart.svg");
-    assert!(read(&first).contains("xmlns"));
-
-    // A removed agent's folder goes with it.
-    ok(&env, &["session", "edit", "--remove", "p1"]).await;
-    assert!(!own.join("p1").exists());
-    assert!(own.join("p2").exists());
 }

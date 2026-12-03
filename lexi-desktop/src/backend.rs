@@ -1134,7 +1134,6 @@ fn session_file(id: &str, body: &Value) -> Result<Value, String> {
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
         "gif" => "image/gif",
-        "svg" => "image/svg+xml",
         _ => "image/png",
     };
     Ok(json!({

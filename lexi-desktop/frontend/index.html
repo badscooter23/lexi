@@ -405,9 +405,7 @@
     .session-workspace { display: flex; align-items: center; gap: 8px; font-size: 0.85rem; margin-bottom: 6px; color: var(--muted); }
     .session-workspace[hidden] { display: none; }
     .session-workspace code { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .session-workspace.missing { color: var(--muted); }
-    .reply-panel .agent-file span:first-of-type { color: var(--text); }
-    .reply-panel .agent-file { align-self: flex-start; display: flex; align-items: center; gap: 8px; font-size: 0.85rem; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--input-bg); }
+    .session-workspace.missing { color: var(--warning, #f59e0b); }
     .agent-steps { margin-top: 8px; font-size: 0.84rem; }
     .agent-steps summary { cursor: pointer; color: var(--muted); }
     .agent-steps ol { margin: 4px 0 0; padding-left: 22px; max-height: 220px; overflow: auto; }
@@ -7233,19 +7231,17 @@
             <label><input type="radio" name="wsAccess" value="read" ${writes ? '' : 'checked'}><span><strong>Read only</strong> — agents read the folder, and run read-only commands in it, to answer. They don't change it.</span></label>
             <label><input type="radio" name="wsAccess" value="write" ${writes ? 'checked' : ''}><span><strong>Make changes</strong> — each agent changes its own copy (a git worktree, so the folder must be in a git repository), starting from its last commit. You see each turn's changes, and <strong>Apply</strong> puts the ones you want into your folder.</span></label>
           </div>
-          <p class="hint">The project is sent to the agents' own accounts as they work. Leave the folder empty for no project: each agent then answers in an empty folder of its own, and the pictures and files it makes there come with its answer.</p>`,
+          <p class="hint">The project is sent to the agents' own accounts as they work.</p>`,
         onOk: async (dlg) => {
           const path = dlg.querySelector('#wsPath').value.trim();
+          if (!path) throw new Error('Give a folder.');
           const access = (dlg.querySelector('input[name="wsAccess"]:checked') || {}).value || 'read';
-          const workspace = path ? { path, access } : null;
-          if (!path && !cur) return true;
-          const s = await api('/api/sessions/update', { method: 'POST', body: JSON.stringify({ id: currentSession.id, patch: { workspace } }) });
+          const s = await api('/api/sessions/update', { method: 'POST', body: JSON.stringify({ id: currentSession.id, patch: { workspace: { path, access } } }) });
           return s;
         },
       });
       if (!r || r === true) return;
       showSession(r);
-      if (!r.workspace) { setStatus('No project: agents answer in folders of their own.', 'success'); return; }
       setStatus(r.workspace.access === 'write'
         ? `Agents work in their own copies of ${r.workspace.path}.`
         : `Agents read ${r.workspace.path}.`, 'success');
@@ -7293,7 +7289,7 @@
       el.classList.toggle('missing', !ws);
       el.innerHTML = ws
         ? `<span>🤖 Agents work in</span><code>${esc(ws.path)}</code><span>${ws.access === 'write' ? '(each changes its own copy)' : '(read-only)'}</span><button type="button" class="link-btn" data-act="workspace" data-cmd="session-workspace" data-tip="Change the folder the session's agents work in, or whether they may change it (each in its own copy)">Change…</button>`
-        : `<span>🤖 No project: each agent answers in a folder of its own, and the pictures and files it makes there come with its answer.</span><button type="button" class="link-btn" data-act="workspace" data-cmd="session-workspace" data-tip="A project the session is about: agents read it (or change copies of it) to answer">Choose a project…</button>`;
+        : `<span>🤖 Choose the folder the session's agents work in</span><button type="button" class="link-btn" data-act="workspace" data-cmd="session-workspace" data-tip="The project the session is about: agents read it to answer">Choose…</button>`;
     }
 
     async function sessionUpdate(patch, done) {
@@ -7378,14 +7374,11 @@
         body = '';
       }
       // Files the reply made: images inline (loaded by loadSessionImages),
-      // a file an agent made with Show, anything else by its path.
-      const imgs = (r.dropped ? [] : (r.artifacts || [])).map((a, i) => {
-        if (a.type === 'diff') return '';
-        const caption = a.revised_prompt || a.name;
-        if (a.type === 'image') return `<figure style="margin:0;"><button type="button" class="session-img" data-act="img" data-turn="${t.n || ''}" data-p="${esc(r.participant)}" data-i="${i}" data-cmd="none" data-tip="View larger"><img data-img-path="${esc(a.path)}" alt="${esc(caption || 'An image from this reply')}"></button>${caption ? `<figcaption>${esc(caption)}</figcaption>` : ''}</figure>`;
-        if (a.type === 'file' && a.name) return `<div class="agent-file">📎 <span>${esc(a.name)}</span><span class="muted">${esc(sizeText(a.size || 0))}</span><button type="button" class="link-btn" data-act="reveal-file" data-path="${esc(a.path)}" data-cmd="none" data-tip="Show this file in ${FILE_MANAGER}">Show</button></div>`;
-        return `<div class="muted" style="font-size:0.85rem;">Saved ${esc(a.type || 'file')}: ${esc(a.path)}</div>`;
-      }).join('');
+      // anything else by its path.
+      const imgs = (r.dropped ? [] : (r.artifacts || [])).map((a, i) => (a.type === 'diff' ? ''
+        : a.type === 'image'
+        ? `<figure style="margin:0;"><button type="button" class="session-img" data-act="img" data-turn="${t.n || ''}" data-p="${esc(r.participant)}" data-i="${i}" data-cmd="none" data-tip="View larger"><img data-img-path="${esc(a.path)}" alt="${esc(a.revised_prompt || 'An image from this reply')}"></button>${a.revised_prompt ? `<figcaption>${esc(a.revised_prompt)}</figcaption>` : ''}</figure>`
+        : `<div class="muted" style="font-size:0.85rem;">Saved ${esc(a.type || 'file')}: ${esc(a.path)}</div>`)).join('');
       const carried = carriedOf(t) === r.participant;
       const actions = r.status === 'done' && t.n && !r.dropped
         ? `<span class="reply-actions">
@@ -7945,6 +7938,7 @@
         const pick = await choosePick('session', currentSession.participants.map((p) => p.label), 'Add a participant (a chat model, one that makes images, or a coding agent)');
         if (!pick) return;
         const s = await sessionUpdate({ add: [{ provider: pick.provider, key: pick.key, model: pick.model }] }, `Added ${pickLabel(pick)}.`);
+        if (s && sessionHasAgents(s) && !s.workspace) await chooseWorkspace();
       } else if (btn.dataset.act === 'remove') {
         if (currentSession.participants.length <= 1) { setStatus('A session needs at least one participant.', 'error'); return; }
         const p = currentSession.participants.find((x) => x.id === btn.dataset.p);
@@ -7996,8 +7990,6 @@
         }
       } else if (btn.dataset.act === 'apply') {
         applyAgentChanges(Number(btn.dataset.turn), btn.dataset.p);
-      } else if (btn.dataset.act === 'reveal-file') {
-        revealImage(btn.dataset.path);
       } else if (btn.dataset.act === 'copy') {
         const t = (currentSession.turns || []).find((x) => String(x.n) === btn.dataset.turn);
         const r = t && turnTabs(t).find((x) => x.participant === btn.dataset.p);

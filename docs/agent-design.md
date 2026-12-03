@@ -430,7 +430,6 @@ on the maintainer's own sign-ins.
 | **A1** | The process transport (engine + host), the Claude Code definition and template, `read` access in the session's folder, steps and answer, resume, Stop, the time limit, sign-in env handling; CLI and Python; the app's agent pick, folder and steps. Fake-CLI tests |
 | **A2** | Codex (definition and template only, if A1's transport holds), verifying `thread_id` = the resume id |
 | **A3** | `write` access: worktrees, per-turn diffs, Apply, cleanup and retention, the judge reading diffs (§13.3) |
-| **A3.5** | Agents in a chat: no workspace needed (a folder of their own), the pictures and files they make attached to their replies (§13.4) |
 | **A4** | Lexi keys for agents (§6), `lexi agents`, setup in the Providers tab, `agents_parallel` |
 
 Then the session plan's step 7 (the scoreboard, now counting agents too) and
@@ -588,77 +587,6 @@ step 8 (attachments, for models and agents).
 - **Not yet:** the "Let agents work in ~/proj?" trust prompt (§12), an
   **Open folder** button for a worktree, "everyone continue from this"
   (§14.3), and `agents_parallel` (A4).
-
-### 13.4 As built: A3.5 — agents in a chat
-
-Trying agents on questions that aren't about code ("How tall is the Empire
-State Building? Answer with text and a picture, with comparisons") showed
-three mismatches:
-
-- They couldn't run without a workspace, so a plain question needed a
-  project folder.
-- In a read-only folder they can't make anything: Claude Code runs in plan
-  mode, and Codex in a read-only sandbox, so a picture was impossible.
-- With write access, a picture became a change to **Apply** to your code.
-
-What was built:
-
-- **No workspace, a folder of its own.** In a session without a workspace,
-  each agent works in `sessions/<id>/own/<pid>`, which starts empty and is
-  kept across turns. It may write there: `access` is `write` for its command
-  line (`acceptEdits`, `workspace-write`), without git, worktrees or diffs.
-  The reply's `agent` has `folder` and `workspace: null`.
-- **What it makes comes with its answer.** Before a run, Lexi notes every
-  file in the folder (its length and modification time; hidden files,
-  `node_modules` and `__pycache__` are left out). After it, failed runs
-  included, each new or changed file is copied to
-  `files/t<N>-<pid>-<name>` and attached to the reply:
-  - pictures (PNG, JPEG, GIF, WebP, SVG) as `{type: image, path,
-    media_type, name}`;
-  - anything else as `{type: file, path, name, size}`.
-
-  At most 20 files are attached, each up to 20 MB; a warning names any
-  left out. Turn 1's copy stays as it was when turn 2 changes the file.
-- **It's told.** The first time it runs in its folder, the message starts
-  with a note: it's answering in a chat beside other assistants, its last
-  message is the answer, and a picture or a file saved in its folder is
-  shown with the answer. Resumed runs don't repeat it.
-- **A session belongs to its folder.** An agent resumes its last session
-  only when that ran in the same folder (`request.workdir`). After the
-  session's folder changes (own folder → a workspace, or one workspace →
-  another), it starts afresh and is sent the conversation so far.
-- **Judging and carrying:**
-  - An SVG drawing and a text file go to the judge and the synthesizer as
-    their text ("The picture it drew, as SVG, chart.svg (as data):"), cut
-    at `agent_diff_chars`. So a judge without `in:image` can still compare
-    them.
-  - Raster pictures go as images, as an image model's do.
-  - In the conversation, files are notes (`[image: chart.svg]`, `[file:
-    heights.csv]`); raster pictures also go to models that take images.
-- **Cleanup:** removing an agent removes its folder; deleting the session
-  removes everything.
-- **App:**
-  - The workspace line says "No project: each agent answers in a folder of
-    its own…", with **Choose a project…**. Adding an agent no longer asks
-    for a folder.
-  - In the folder dialog, an empty folder means no project.
-  - Pictures show inline in the reply (`/api/sessions/file` serves SVG as
-    `image/svg+xml`, drawn by an `<img>`, so its scripts don't run). Other
-    files are 📎 rows with **Show** (in Finder).
-- **CLI:** the participants line says "agents work in folders of their own
-  (no project)"; replies list `[saved image: PATH]` / `[saved file: PATH]`.
-  `--workspace none` goes back to no project.
-- **Tests:** `agents.rs` checks the folders, both agents' command lines and
-  the note; the attached SVG and text file and their copies; the judge
-  reading them as data; turn 2 resuming in the same folder and attaching
-  only what changed; and removal.
-- **Not yet:**
-  - A session with a read-only workspace still can't make pictures (plan
-    mode can't write anywhere). That needs a separate output folder there
-    (Claude Code's `--add-dir` can't write in plan mode).
-  - Claude Code with `acceptEdits` can write files but not run commands
-    (they'd ask for approval, which is refused). So its charts are drawn
-    as SVG, while Codex can run a script in its folder.
 
 ## 14. Open questions
 

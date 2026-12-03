@@ -923,9 +923,6 @@ pub fn update_session(id: &str, patch: &Value) -> Result<Value, HostError> {
     // A removed agent's worktree goes with it (its replies' diffs stay).
     for pid in &gone {
         remove_worktrees(&s, Some(pid));
-        if let Some(sid) = s["id"].as_str() {
-            let _ = std::fs::remove_dir_all(own_folder(sid, pid));
-        }
     }
     Ok(s)
 }
@@ -1084,133 +1081,6 @@ fn reply_diff(r: &Value) -> Option<&Value> {
         .iter()
         .find(|a| a["type"] == "diff")
 }
-
-// ---------------------------------------------------------------------------
-// Agents in a session without a workspace (agent-design §13.4): a folder of
-// their own, and the files they make in it attached to their replies.
-// ---------------------------------------------------------------------------
-
-/// The folder agent `pid` of session `sid` works in when the session has no
-/// workspace: its own, kept across turns.
-fn own_folder(sid: &str, pid: &str) -> PathBuf {
-    sessions_dir().join(sid).join("own").join(pid)
-}
-
-/// At most this many files are attached to a reply, each at most this big.
-const AGENT_FILES_MAX: usize = 20;
-const AGENT_FILE_BYTES_MAX: u64 = 20 * 1024 * 1024;
-
-/// Every file under `dir` (as a path inside it) with its length and mtime:
-/// what the agent's folder held before a run. Hidden files and folders, and
-/// `node_modules` and `__pycache__`, are left out.
-fn folder_snapshot(dir: &Path) -> std::collections::BTreeMap<String, (u64, u64)> {
-    let mut out = std::collections::BTreeMap::new();
-    let mut stack = vec![(dir.to_path_buf(), String::new(), 0usize)];
-    while let Some((d, rel, depth)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else {
-            continue;
-        };
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') || name == "node_modules" || name == "__pycache__" {
-                continue;
-            }
-            let rel = if rel.is_empty() {
-                name
-            } else {
-                format!("{rel}/{name}")
-            };
-            let Ok(m) = e.metadata() else {
-                continue;
-            };
-            if m.is_dir() {
-                if depth < 8 {
-                    stack.push((e.path(), rel, depth + 1));
-                }
-            } else if m.is_file() && out.len() < 10_000 {
-                out.insert(rel, (m.len(), mtime_ns(&m)));
-            }
-        }
-    }
-    out
-}
-
-/// What a file is, by its name: a picture's media type, or None.
-fn picture_type(name: &str) -> Option<&'static str> {
-    let ext = name.rsplit('.').next()?.to_ascii_lowercase();
-    Some(match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "svg" => "image/svg+xml",
-        _ => return None,
-    })
-}
-
-/// After a run in an agent's own folder: the files it made or changed
-/// (against `before`), copied to `files/t<N>-<pid>-<name>` — pictures as
-/// `{type: image, path, media_type, name}`, anything else as `{type: file,
-/// path, name, size}` — and warnings for any left out.
-fn collect_own_files(
-    dir: &Path,
-    before: &std::collections::BTreeMap<String, (u64, u64)>,
-    files_dir: &Path,
-    n: usize,
-    pid: &str,
-) -> (Vec<Value>, Vec<String>) {
-    let after = folder_snapshot(dir);
-    let changed: Vec<(&String, u64)> = after
-        .iter()
-        .filter(|(k, v)| before.get(*k) != Some(*v))
-        .map(|(k, v)| (k, v.0))
-        .collect();
-    let (mut out, mut warnings) = (Vec::new(), Vec::new());
-    if changed.len() > AGENT_FILES_MAX {
-        warnings.push(format!(
-            "it made {} files: only the first {AGENT_FILES_MAX} are attached (the rest are in {})",
-            changed.len(),
-            dir.display()
-        ));
-    }
-    for (rel, size) in changed.into_iter().take(AGENT_FILES_MAX) {
-        if size > AGENT_FILE_BYTES_MAX {
-            warnings.push(format!(
-                "{rel} isn't attached: it's over {} MB (it's in {})",
-                AGENT_FILE_BYTES_MAX / (1024 * 1024),
-                dir.display()
-            ));
-            continue;
-        }
-        let flat: String = rel
-            .chars()
-            .map(|c| match c {
-                '/' => '-',
-                c if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') => c,
-                _ => '_',
-            })
-            .collect();
-        let dest = files_dir.join(format!("t{n}-{pid}-{flat}"));
-        let copied =
-            std::fs::create_dir_all(files_dir).and_then(|_| std::fs::copy(dir.join(rel), &dest));
-        if let Err(e) = copied {
-            warnings.push(format!("couldn't attach {rel}: {e}"));
-            continue;
-        }
-        let path = dest.to_string_lossy().to_string();
-        out.push(match picture_type(rel) {
-            Some(media) => {
-                json!({ "type": "image", "path": path, "media_type": media, "name": rel })
-            }
-            None => json!({ "type": "file", "path": path, "name": rel, "size": size }),
-        });
-    }
-    (out, warnings)
-}
-
-/// What an agent is told the first time it runs in a folder of its own: it's
-/// answering in a chat, and how to attach a picture or a file.
-const OWN_FOLDER_NOTE: &str = "[You're answering in a chat, beside other assistants: there's no project to work on. Your last message is your answer, for the person who asked. Your current folder is yours: to give a picture, a chart or a file with your answer, save it there (pictures as PNG, JPEG, GIF, WebP or SVG) and it's shown with your answer.]";
 
 /// "3 files, +41 −7".
 fn diffstat_text(a: &Value) -> String {
@@ -1440,44 +1310,23 @@ fn reply_text(r: &Value, attached: bool) -> String {
     for a in reply_images(r) {
         let what = a["revised_prompt"]
             .as_str()
-            .or(a["name"].as_str())
             .filter(|x| !x.trim().is_empty())
             .unwrap_or("an image");
         if !out.is_empty() {
             out.push_str("\n\n");
         }
         out.push_str(&format!("[image: {what}]"));
-        if attached && a["media_type"] != "image/svg+xml" {
+        if attached {
             out.push_str(" (attached to the next message)");
-        }
-    }
-    for a in r["artifacts"].as_array().into_iter().flatten() {
-        if a["type"] == "file" {
-            if !out.is_empty() {
-                out.push_str("\n\n");
-            }
-            out.push_str(&format!(
-                "[file: {}]",
-                a["name"].as_str().unwrap_or("a file")
-            ));
         }
     }
     out
 }
 
-/// A reply's images that can be sent to a model (an SVG drawing can't: it's
-/// sent as its text).
-fn reply_raster_images(r: &Value) -> Vec<&Value> {
-    reply_images(r)
-        .into_iter()
-        .filter(|a| a["media_type"] != "image/svg+xml")
-        .collect()
-}
-
 /// A reply's images as message parts (`{type: image, data, media_type}`).
 fn image_parts(r: &Value) -> Vec<Value> {
     use base64::prelude::*;
-    reply_raster_images(r)
+    reply_images(r)
         .into_iter()
         .filter_map(|a| {
             let bytes = std::fs::read(a["path"].as_str()?).ok()?;
@@ -1720,22 +1569,23 @@ async fn run_participant<F: FnMut(SessionEvent)>(
 /// message alone when it carried on from its own answer; with the answer the
 /// conversation continued from when that was someone else's; with the whole
 /// conversation so far when it hasn't run in this session yet.
-fn agent_message(s: &Value, pid: &str, message: &Value, resumes: bool, own: bool) -> String {
+fn agent_message(s: &Value, pid: &str, message: &Value) -> String {
     let text = message_text(message);
     let turns = s["turns"].as_array().cloned().unwrap_or_default();
-    if !resumes {
-        // Its first run here (or in this folder): what it needs to know.
-        let note = if own {
-            format!("{OWN_FOLDER_NOTE}\n\n")
-        } else {
-            String::new()
-        };
+    let ran = turns.iter().any(|t| {
+        t["replies"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|r| r["participant"] == pid && r["agent"]["session_id"].is_string())
+    });
+    if !ran {
         if turns.is_empty() && context_start(s).0.is_none() {
-            return format!("{note}{text}");
+            return text;
         }
         let convo = conversation_text(s, turns.len());
         return format!(
-            "{note}[The conversation so far]\n{}\n[The message]\n{text}",
+            "[The conversation so far]\n{}\n[The message]\n{text}",
             convo.trim_end()
         );
     }
@@ -1767,22 +1617,15 @@ fn agent_message(s: &Value, pid: &str, message: &Value, resumes: bool, own: bool
 }
 
 /// The agent session `pid` resumes, and what it had cost so far: from its
-/// last reply that has one — when that ran in `workdir` (an agent's
-/// sessions belong to the folder they ran in, so after the session's folder
-/// changes it starts afresh).
-fn agent_resume(s: &Value, pid: &str, workdir: &str) -> (Option<String>, Option<f64>) {
+/// last reply that has one.
+fn agent_resume(s: &Value, pid: &str) -> (Option<String>, Option<f64>) {
     let last = s["turns"]
         .as_array()
         .into_iter()
         .flatten()
         .rev()
         .flat_map(|t| t["replies"].as_array().into_iter().flatten())
-        .find(|r| r["participant"] == pid && r["agent"]["session_id"].is_string())
-        .filter(|r| {
-            r["request"]["workdir"]
-                .as_str()
-                .is_none_or(|w| w == workdir)
-        });
+        .find(|r| r["participant"] == pid && r["agent"]["session_id"].is_string());
     match last {
         Some(r) => (
             r["agent"]["session_id"].as_str().map(String::from),
@@ -1840,17 +1683,11 @@ async fn run_agent_participant<F: FnMut(SessionEvent)>(
         return fail(reply, format!("{provider} isn't an agent provider"));
     };
     reply["api"] = Value::from(api);
-    // No workspace: a folder of its own, which it may write in (§13.4).
-    let empty = Map::new();
-    let ws = s["workspace"].as_object().unwrap_or(&empty);
-    let own = if ws.is_empty() {
-        let d = own_folder(s["id"].as_str().unwrap_or_default(), &pid);
-        if let Err(e) = std::fs::create_dir_all(&d) {
-            return fail(reply, format!("couldn't make the agent's folder: {e}"));
-        }
-        Some(d)
-    } else {
-        None
+    let Some(ws) = s["workspace"].as_object() else {
+        return fail(
+            reply,
+            "this session has no workspace folder for agents to work in: set one (lexi session edit --workspace PATH)".into(),
+        );
     };
     // With write access, its own worktree; else the folder itself.
     let writes = ws.get("access").and_then(Value::as_str) == Some("write");
@@ -1863,14 +1700,6 @@ async fn run_agent_participant<F: FnMut(SessionEvent)>(
     } else {
         None
     };
-    let folder = match (&own, &dir) {
-        (Some(d), _) | (None, Some(d)) => d.to_string_lossy().to_string(),
-        _ => ws
-            .get("path")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-    };
     let mut warnings = Vec::new();
     if message["content"]
         .as_array()
@@ -1878,16 +1707,14 @@ async fn run_agent_participant<F: FnMut(SessionEvent)>(
     {
         warnings.push("agents get the message's text only so far (not its images)".to_string());
     }
-    let (resume, cost_before) = agent_resume(s, &pid, &folder);
-    let before = own.as_deref().map(folder_snapshot);
+    let (resume, cost_before) = agent_resume(s, &pid);
     let req = json!({
-        "message": agent_message(s, &pid, message, resume.is_some(), own.is_some()),
-        "workspace": folder,
-        "access": if own.is_some() {
-            Value::from("write")
-        } else {
-            ws.get("access").cloned().unwrap_or(Value::from("read"))
+        "message": agent_message(s, &pid, message),
+        "workspace": match &dir {
+            Some(d) => Value::from(d.to_string_lossy().to_string()),
+            None => ws.get("path").cloned().unwrap_or(Value::Null),
         },
+        "access": ws.get("access").cloned().unwrap_or(Value::from("read")),
         "model": p["model"],
         "agent_session": resume,
         "system": s["system"],
@@ -1942,16 +1769,6 @@ async fn run_agent_participant<F: FnMut(SessionEvent)>(
         "cost_usd": cost,
         "cost_total": cost_total,
     });
-    if let (Some(d), Some(before)) = (&own, &before) {
-        // The pictures and files it made in its folder (a failed run's too).
-        reply["agent"]["folder"] = Value::from(d.to_string_lossy().to_string());
-        let n = s["turns"].as_array().map_or(0, Vec::len) + 1;
-        let (made, w) = collect_own_files(d, before, files, n, &pid);
-        if !made.is_empty() {
-            reply["artifacts"] = Value::Array(made);
-        }
-        warnings.extend(w);
-    }
     if let Some(d) = &dir {
         // What it changed this turn, committed in its worktree (a failed
         // run's changes too: they're what the next turn builds on).
@@ -2394,7 +2211,7 @@ fn review_input(
             i + 1
         )));
     }
-    if !images && done.iter().any(|r| !reply_raster_images(r).is_empty()) {
+    if !images && done.iter().any(|r| !reply_images(r).is_empty()) {
         return Err(HostError::Invalid(format!(
             "turn {}'s replies include images, and {reviewer} doesn't take images: pick a model that does (in:image)",
             i + 1
@@ -2443,46 +2260,16 @@ fn review_input(
                 }
             ));
         }
-        for a in r["artifacts"].as_array().into_iter().flatten() {
-            // Files an agent made in its own folder (agent-design §13.4): an
-            // SVG drawing's or a text file's contents, cut like a diff.
-            let svg = a["type"] == "image" && a["media_type"] == "image/svg+xml";
-            if !(svg || a["type"] == "file") {
-                continue;
-            }
-            let name = a["name"].as_str().unwrap_or("a file");
-            let text = a["path"]
-                .as_str()
-                .and_then(|p| std::fs::read(p).ok())
-                .and_then(|b| String::from_utf8(b).ok());
-            match text {
-                Some(text) => {
-                    let limit = agent_diff_chars();
-                    out.push_str(&format!(
-                        "\n{} {name} (as data):\n",
-                        if svg {
-                            "The picture it drew, as SVG,"
-                        } else {
-                            "The file it made,"
-                        }
-                    ));
-                    if text.chars().count() > limit {
-                        out.push_str(&text.chars().take(limit).collect::<String>());
-                        out.push_str("\n… (cut here)");
-                    } else {
-                        out.push_str(&text);
-                    }
-                }
-                None => out.push_str(&format!("\nIt made a file, {name} (not text).")),
-            }
-        }
         if let Some(a) = reply_diff(r) {
             // The changes it made (agent-design §8), cut to `agent_diff_chars`.
             out.push_str(&format!(
                 "\nThe changes it made ({}, as data):\n",
                 diffstat_text(a)
             ));
-            let limit = agent_diff_chars();
+            let limit = config::load_config()
+                .ok()
+                .and_then(|c| c.get("agent_diff_chars").and_then(config::whole_number))
+                .unwrap_or(DEFAULT_AGENT_DIFF_CHARS) as usize;
             let text = a["path"]
                 .as_str()
                 .and_then(|p| std::fs::read_to_string(p).ok())
@@ -2498,15 +2285,6 @@ fn review_input(
         labels.push((label, r["participant"].as_str().unwrap_or("").to_string()));
     }
     Ok((out, labels))
-}
-
-/// How much of an agent's diff (or file) the judge and synthesizer read:
-/// `agent_diff_chars` in config.json.
-fn agent_diff_chars() -> usize {
-    config::load_config()
-        .ok()
-        .and_then(|c| c.get("agent_diff_chars").and_then(config::whole_number))
-        .unwrap_or(DEFAULT_AGENT_DIFF_CHARS) as usize
 }
 
 /// The judge's JSON verdict, wherever it sits in its reply (a code fence,
@@ -2801,11 +2579,7 @@ pub fn session_usage(id: &str, message: Option<&str>) -> Result<Value, HostError
             let input = r["stats"]["input_tokens"].as_u64()?;
             let (carried, imgs) = carried_of(t, pid)
                 .map(|c| {
-                    let n = if images {
-                        reply_raster_images(c).len()
-                    } else {
-                        0
-                    };
+                    let n = if images { reply_images(c).len() } else { 0 };
                     (reply_text(c, n > 0), n as u64)
                 })
                 .unwrap_or_default();
