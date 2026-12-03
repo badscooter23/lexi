@@ -18,10 +18,54 @@ use crate::{config, HostError};
 /// What a run reports as it goes.
 #[derive(Debug, Clone)]
 pub enum AgentEvent {
+    /// A turn of task `task` starts (sent first, before anything runs).
+    Started { task: String, turn: usize },
     /// Live text.
     Delta(String),
-    /// A tool call or command: "Read src/upload.rs".
-    Step(String),
+    /// A tool call or command: "Read src/upload.rs" — with its id and kind
+    /// (`read`, `edit`, `execute`, …) when the agent gives them (ACP).
+    Step {
+        id: Option<String>,
+        label: String,
+        kind: Option<String>,
+    },
+    /// A step's status changed (`in_progress`, `completed`, `failed`).
+    ToolStatus { id: String, status: String },
+    /// Something the agent wasn't allowed to do, and why.
+    Refused { label: String, reason: String },
+    /// The agent's plan: `[{content, priority, status}]`.
+    Plan(Value),
+}
+
+impl AgentEvent {
+    /// A step with only a label.
+    pub(crate) fn step(label: impl Into<String>) -> Self {
+        AgentEvent::Step {
+            id: None,
+            label: label.into(),
+            kind: None,
+        }
+    }
+
+    /// The event as JSON, for a UI: `{event: started|delta|step|tool|refused|plan, …}`.
+    pub fn to_value(&self) -> Value {
+        match self {
+            AgentEvent::Started { task, turn } => {
+                json!({ "event": "started", "task": task, "turn": turn })
+            }
+            AgentEvent::Delta(t) => json!({ "event": "delta", "text": t }),
+            AgentEvent::Step { id, label, kind } => {
+                json!({ "event": "step", "id": id, "label": label, "kind": kind })
+            }
+            AgentEvent::ToolStatus { id, status } => {
+                json!({ "event": "tool", "id": id, "status": status })
+            }
+            AgentEvent::Refused { label, reason } => {
+                json!({ "event": "refused", "label": label, "reason": reason })
+            }
+            AgentEvent::Plan(entries) => json!({ "event": "plan", "entries": entries }),
+        }
+    }
 }
 
 /// Ends a process group when dropped (a run that was stopped, timed out or
@@ -178,7 +222,7 @@ pub(crate) async fn run_agent<F: FnMut(AgentEvent)>(
                     if let Some(l) = ev["label"].as_str() {
                         let l =
                             short(&prefixes.iter().fold(l.to_string(), |l, p| l.replace(p, "")));
-                        on_event(AgentEvent::Step(l.clone()));
+                        on_event(AgentEvent::step(l.clone()));
                         steps.push(l);
                     }
                 }

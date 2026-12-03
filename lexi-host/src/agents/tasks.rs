@@ -257,6 +257,10 @@ async fn run_turn<F: FnMut(AgentEvent)>(
         d["command"] = cmd.clone();
     }
     let n = task["turns"].as_array().map_or(0, Vec::len) + 1;
+    emit(AgentEvent::Started {
+        task: task["id"].as_str().unwrap_or_default().to_string(),
+        turn: n,
+    });
     let kind = task["folder"]["kind"].as_str().unwrap_or("own").to_string();
     let own = kind == "own";
     let copy = kind == "copy";
@@ -334,10 +338,14 @@ async fn run_turn<F: FnMut(AgentEvent)>(
     let _permit = match slots().try_acquire() {
         Ok(p) => Some(p),
         Err(_) => {
-            emit(AgentEvent::Step(match super::agents_parallel() {
-                1 => "Waiting: one agent runs at a time (agents_parallel)".to_string(),
-                k => format!("Waiting: {k} agents run at a time (agents_parallel)"),
-            }));
+            emit(AgentEvent::Step {
+                id: None,
+                label: match super::agents_parallel() {
+                    1 => "Waiting: one agent runs at a time (agents_parallel)".to_string(),
+                    k => format!("Waiting: {k} agents run at a time (agents_parallel)"),
+                },
+                kind: Some("wait".into()),
+            });
             slots().acquire().await.ok()
         }
     };
@@ -360,10 +368,28 @@ async fn run_turn<F: FnMut(AgentEvent)>(
     let key = billing
         .as_ref()
         .map(|(var, value, _)| (var.as_str(), value.as_str()));
+    // The turn's timeline: each step with its status, and the refusals.
+    let timeline = Mutex::new(Vec::<Value>::new());
     let on_run_event = |ev: AgentEvent| {
         if matches!(ev, AgentEvent::Delta(_)) {
             if let Ok(mut f) = first.lock() {
                 f.get_or_insert_with(Instant::now);
+            }
+        }
+        if let Ok(mut tl) = timeline.lock() {
+            match &ev {
+                AgentEvent::Step { id, label, kind } => {
+                    tl.push(json!({ "id": id, "label": label, "kind": kind, "status": "pending" }))
+                }
+                AgentEvent::ToolStatus { id, status } => {
+                    if let Some(e) = tl.iter_mut().rev().find(|e| e["id"] == id.as_str()) {
+                        e["status"] = Value::from(status.as_str());
+                    }
+                }
+                AgentEvent::Refused { label, reason } => {
+                    tl.push(json!({ "label": label, "refused": reason }))
+                }
+                _ => {}
             }
         }
         emit(ev);
@@ -448,6 +474,10 @@ async fn run_turn<F: FnMut(AgentEvent)>(
         );
     }
     turn["stats"] = Value::Object(stats);
+    let tl = timeline.into_inner().unwrap_or_default();
+    if !tl.is_empty() {
+        turn["timeline"] = Value::Array(tl);
+    }
     if !warnings.is_empty() {
         turn["warnings"] = json!(warnings);
     }

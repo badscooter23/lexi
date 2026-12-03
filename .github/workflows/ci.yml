@@ -123,8 +123,10 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Format check
-        run: cargo fmt -p lexi-desktop -- --check
+        run: cargo fmt -p lexi-desktop -p lexi-code -- --check
       - name: Clippy (warnings = errors)
-        run: cargo clippy -p lexi-desktop --all-targets -- -D warnings
+        run: cargo clippy -p lexi-desktop -p lexi-code --all-targets -- -D warnings
       - name: Build
-        run: cargo build -p lexi-desktop
+        run: cargo build -p lexi-desktop -p lexi-code
+      - name: Test Lexi Code (its backend over the fake agents)
+        run: cargo test -p lexi-code

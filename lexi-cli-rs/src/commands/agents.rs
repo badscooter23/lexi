@@ -353,7 +353,7 @@ async fn compare(io: &mut Io<'_>, spec: Value) -> u8 {
             if json_mode {
                 return;
             }
-            if let AgentEvent::Step(l) = ev {
+            if let Some(l) = step_line(&ev) {
                 let _ = writeln!(err, "{}", dim(&format!("› [{name}] {l}"), color));
             }
         };
@@ -678,6 +678,15 @@ fn drivers(io: &mut Io<'_>) -> u8 {
     }
 }
 
+/// The line a step or refusal prints as (others print nothing).
+fn step_line(ev: &AgentEvent) -> Option<String> {
+    match ev {
+        AgentEvent::Step { label, .. } => Some(label.clone()),
+        AgentEvent::Refused { label, reason } => Some(format!("Refused: {label} ({reason})")),
+        _ => None,
+    }
+}
+
 enum Turn {
     New(Value),
     Continue(Option<String>, String),
@@ -713,13 +722,15 @@ async fn run_turn(io: &mut Io<'_>, turn: Turn) -> u8 {
                     let _ = out.flush();
                     streamed = true;
                 }
-                AgentEvent::Step(l) => {
-                    after_step = true;
-                    if streamed {
-                        let _ = writeln!(out);
-                        streamed = false;
+                other => {
+                    if let Some(l) = step_line(&other) {
+                        after_step = true;
+                        if streamed {
+                            let _ = writeln!(out);
+                            streamed = false;
+                        }
+                        let _ = writeln!(err, "{}", dim(&format!("› {l}"), color));
                     }
-                    let _ = writeln!(err, "{}", dim(&format!("› {l}"), color));
                 }
             }
         };

@@ -228,9 +228,10 @@ impl<F: FnMut(AgentEvent)> Run<F> {
         self.denied
             .push(json!({ "tool": label, "kind": call["kind"], "reason": why }));
         if !self.replaying {
-            (self.on_event)(AgentEvent::Step(short(&format!(
-                "Refused: {label} ({why})"
-            ))));
+            (self.on_event)(AgentEvent::Refused {
+                label: short(&label),
+                reason: why.to_string(),
+            });
         }
     }
 
@@ -270,7 +271,19 @@ impl<F: FnMut(AgentEvent)> Run<F> {
                     let label = short(ev["label"].as_str().unwrap_or("tool"));
                     self.steps.push(label.clone());
                     self.after_step = true;
-                    (self.on_event)(AgentEvent::Step(label));
+                    (self.on_event)(AgentEvent::Step {
+                        id: ev["id"].as_str().map(String::from),
+                        label,
+                        kind: ev["tool_kind"].as_str().map(String::from),
+                    });
+                }
+                Some("tool_status") => {
+                    if let (Some(id), Some(st)) = (ev["id"].as_str(), ev["status"].as_str()) {
+                        (self.on_event)(AgentEvent::ToolStatus {
+                            id: id.to_string(),
+                            status: st.to_string(),
+                        });
+                    }
                 }
                 Some("usage") => {
                     if let Some(c) = ev.get("cost_usd") {
@@ -282,6 +295,7 @@ impl<F: FnMut(AgentEvent)> Run<F> {
                 }
                 Some("plan") => {
                     self.meta.insert("plan".into(), ev["entries"].clone());
+                    (self.on_event)(AgentEvent::Plan(ev["entries"].clone()));
                 }
                 _ => {}
             }

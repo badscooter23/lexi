@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lexi Code</title>
+  <style>
+    /* The Studio's Dark Cyan, and a light scheme that follows the OS. */
+    :root {
+      color-scheme: dark;
+      --bg: #0a1628;
+      --card: #0f1f36;
+      --input-bg: #0c1a2e;
+      --muted: #8badc4;
+      --accent: #06b6d4;
+      --text: #e0f2fe;
+      --border: #164e63;
+      --success: #22c55e;
+      --danger: #ef4444;
+      --warning: #f59e0b;
+      --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        color-scheme: light;
+        --bg: #f4f7fb;
+        --card: #ffffff;
+        --input-bg: #f8fafc;
+        --muted: #52677d;
+        --accent: #0e7490;
+        --text: #0f172a;
+        --border: #cbd5e1;
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body { margin: 0; background: var(--bg); color: var(--text); display: flex; flex-direction: column; }
+    button { font: inherit; color: inherit; }
+    .btn { border: 1px solid var(--border); background: var(--card); border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 0.9rem; }
+    .btn:hover { border-color: var(--accent); }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    .btn-danger { border-color: var(--danger); color: var(--danger); }
+    .btn[disabled] { opacity: 0.5; cursor: default; }
+    .link-btn { background: none; border: none; color: var(--accent); cursor: pointer; padding: 0; font-size: 0.85rem; }
+    input, textarea, select { font: inherit; color: var(--text); background: var(--input-bg); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; }
+    textarea { width: 100%; resize: vertical; min-height: 70px; }
+    .muted { color: var(--muted); }
+    [hidden] { display: none !important; }
+
+    header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--border); }
+    header .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; }
+    header .brand img { height: 28px; }
+    header .spacer { flex: 1; }
+    .status { font-size: 0.9rem; color: var(--muted); max-width: 50vw; text-align: right; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .status[data-tone="success"] { color: var(--success); }
+    .status[data-tone="error"] { color: var(--danger); }
+    .status[data-tone="warn"] { color: var(--warning); }
+
+    main { flex: 1; display: grid; grid-template-columns: 280px 1fr; min-height: 0; }
+    .rail { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+    .rail-head { display: flex; align-items: center; justify-content: space-between; padding: 12px; }
+    .rail-head h2 { margin: 0; font-size: 0.95rem; }
+    .recent { overflow: auto; flex: 1; padding: 0 8px 8px; }
+    .recent .item { display: block; width: 100%; text-align: left; border: 1px solid transparent; background: none; border-radius: 8px; padding: 8px; cursor: pointer; }
+    .recent .item:hover { border-color: var(--border); }
+    .recent .item.active { border-color: var(--accent); background: var(--card); }
+    .recent .title { display: block; font-size: 0.9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .recent .meta { display: block; font-size: 0.78rem; color: var(--muted); }
+    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--muted); }
+    .dot.done { background: var(--success); }
+    .dot.error { background: var(--danger); }
+    .dot.running { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+    @keyframes pulse { 50% { opacity: 0.3; } }
+
+    .pane { overflow: auto; padding: 16px 20px 24px; min-height: 0; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+    .newtask h2 { margin: 0 0 10px; font-size: 1.05rem; }
+    .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+    .row label { font-size: 0.9rem; }
+    .where { display: flex; gap: 14px; align-items: center; }
+    .where input[type="text"] { min-width: 280px; }
+
+    .task-head { display: flex; align-items: flex-start; gap: 10px; }
+    .task-head h2 { margin: 0; font-size: 1.1rem; flex: 1; }
+    .task-meta { font-size: 0.85rem; color: var(--muted); margin: 4px 0 14px; }
+    .turn { margin-bottom: 16px; }
+    .prompt { background: var(--input-bg); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; white-space: pre-wrap; font-size: 0.92rem; }
+    .timeline { list-style: none; margin: 8px 0; padding: 0; font-family: var(--mono); font-size: 0.8rem; }
+    .timeline li { padding: 2px 0; color: var(--muted); }
+    .timeline li .icon { display: inline-block; width: 1.4em; }
+    .timeline li.completed .icon { color: var(--success); }
+    .timeline li.failed .icon, .timeline li.refused { color: var(--danger); }
+    .timeline li.in_progress .icon, .timeline li.pending .icon { color: var(--accent); }
+    .plan { font-size: 0.85rem; margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--accent); }
+    .plan ol { margin: 4px 0 0; padding-left: 20px; }
+    .answer { line-height: 1.5; }
+    .answer pre { background: var(--input-bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px; overflow: auto; }
+    .answer code { font-family: var(--mono); font-size: 0.85em; }
+    .live-text { white-space: pre-wrap; }
+    .error { color: var(--danger); }
+    .files { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
+    .files figure { margin: 0; }
+    .files img { max-width: 320px; max-height: 260px; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
+    .files figcaption, .file-row { font-size: 0.8rem; color: var(--muted); }
+    .turn-foot { font-size: 0.8rem; color: var(--muted); margin-top: 6px; }
+    .continue { margin-top: 12px; }
+
+    dialog { border: 1px solid var(--border); border-radius: 12px; background: var(--card); color: var(--text); padding: 0; min-width: 420px; max-width: min(900px, 92vw); }
+    dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+    dialog .d-head { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+    dialog .d-head h3 { margin: 0; font-size: 1rem; }
+    dialog .d-body { padding: 14px 16px; max-height: 70vh; overflow: auto; }
+    dialog .d-error { color: var(--danger); padding: 0 16px; font-size: 0.9rem; }
+    dialog .d-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); }
+    dialog label { display: block; font-size: 0.88rem; margin: 10px 0 4px; }
+    dialog .hint { font-size: 0.82rem; color: var(--muted); }
+    table.data { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    table.data th, table.data td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+    .warn-text { color: var(--warning); }
+
+    #tip { position: fixed; z-index: 100; pointer-events: none; max-width: 360px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 0.82rem; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); }
+    #tip .cli { display: block; margin-top: 4px; font-family: var(--mono); font-size: 0.76rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand"><img src="lexi-mark.png" alt=""><span>Lexi Code</span></div>
+    <div class="spacer"></div>
+    <div class="status" id="status" data-tone="muted">Ready</div>
+    <button type="button" class="btn" id="agentsBtn" data-cmd="agents-list" data-tip="The coding agents: whether each is installed and signed in, and how it's set up">⚙ Agents</button>
+  </header>
+  <main>
+    <aside class="rail">
+      <div class="rail-head">
+        <h2>Tasks</h2>
+        <button type="button" class="btn" id="newBtn" data-cmd="none" data-tip="Give an agent a new task">+ New</button>
+      </div>
+      <div class="recent" id="recent"><div class="muted" style="padding:8px;">Loading…</div></div>
+    </aside>
+    <section class="pane" id="pane">
+      <div class="card newtask" id="newTask">
+        <h2>New task</h2>
+        <textarea id="prompt" placeholder="What should the agent do?"></textarea>
+        <div class="row">
+          <label for="agent">Agent</label>
+          <select id="agent"><option>Loading…</option></select>
+          <span class="muted" id="agentNote"></span>
+        </div>
+        <div class="row where">
+          <label><input type="radio" name="where" value="own" checked> In a folder of its own</label>
+          <label><input type="radio" name="where" value="read"> Reading a folder of yours</label>
+          <input type="text" id="folder" placeholder="~/projects/my-app" spellcheck="false" hidden>
+        </div>
+        <div class="row">
+          <button type="button" class="btn btn-primary" id="runBtn" data-cmd="task-run" data-tip="Give the agent this task: its steps show as it works, then its answer">Run</button>
+          <span class="muted" style="font-size:0.85rem;">⌘↩ runs</span>
+        </div>
+      </div>
+      <div id="taskView" hidden></div>
+    </section>
+  </main>
+  <div id="tip" hidden></div>
+  <script src="vendor/marked.umd.js"></script>
+  <script src="vendor/purify.min.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
