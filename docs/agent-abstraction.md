@@ -1,6 +1,6 @@
 # Agents: a Layer of Their Own — Design
 
-**Status:** accepted · 2026-12-02 · G1 (agents out of providers and sessions), G2 (the agents layer, exec drivers) and G3 (ACP) built (§14)
+**Status:** accepted · 2026-12-02 · G1 (agents out of providers and sessions), G2 (the agents layer, exec drivers), G3 (ACP) and G4 (copies, trust, comparisons) built (§14)
 **Replaces:** the direction of [agent-design.md](agent-design.md), which
 made coding agents session participants. What was built for it (A1–A3.5, on
 `main` but unreleased) is reused here, moved under the new layer, or
@@ -533,3 +533,78 @@ saying agents no longer take part.
 - **Not yet:** terminals (`terminal: false`); `copy` folders, which might
   allow commands in a worktree (G4); real-agent checks; MCP servers; images
   in prompts.
+
+### 14.4 G4
+
+- **Copies** (`--copy`, `access: copy`, with `--folder`):
+  - **The worktree:** the task's folder is `{kind: copy, path, repo,
+    prefix, base, worktree, branch}`. Its worktree is
+    `agents/tasks/<id>/work`, on branch `lexi/task/<id>`, made at the first
+    turn from the commit your folder was at (`lexi_host::git`, brought back
+    from A3: hooks off, no `GIT_*` variables).
+  - **Where the agent works:** in the worktree's folder that matches yours.
+    Exec drivers get `copy` in their access maps (`acceptEdits`,
+    `workspace-write`); ACP gets the `copy` access.
+  - **Commands:** `acp_permission` allows them in a copy as well as changes
+    inside it, which is what a copy is for (running the tests). That's
+    pinned by new conformance cases. In its own folder or a folder of yours
+    it still refuses them.
+- **Diffs:** after each turn in a copy (a failed one too), everything is
+  committed in the worktree (`lexi: turn N (agent)`). The diff goes to
+  `files/t<N>.diff`, and the turn gets `diff: {path, files, insertions,
+  deletions, paths, commit, parent}`.
+- **Apply** (`apply_task`, `agents tasks apply [ID] [--turn N]
+  [--dry-run]`, `lexi.agents.apply`) is A3's: from the task's
+  `applied.commit` (else the first diff's parent) to the last diff at or
+  before the turn.
+  - It runs `git apply --check`, then `git apply`, at the repository's top,
+    and leaves the result uncommitted.
+  - It's refused with "already in your folder" when there's nothing new, and
+    changes nothing when the patch doesn't apply cleanly.
+- **Trust** (§12): agents work in a folder of yours (read or copy) only
+  once it's trusted.
+  - **Where it's kept:** `trusted_folders` in config.json, as real paths; a
+    folder inside a trusted one is trusted too.
+  - **Before a task:** `run_task` refuses an untrusted folder unless the
+    spec has `trust: true`, which trusts it.
+  - **The CLI asks:** "Let agents work in PATH? They read it … [y/N]". It
+    reads one line at a terminal, or uses the desktop CLI tab's input box.
+    Without either it refuses, pointing to `--yes` or `lexi agents trust`.
+  - **Commands:** `lexi agents trust|untrust|trusted`; Python `trust`,
+    `untrust`, `trusted`, `is_trusted`.
+- **Comparisons** (`compare_agents`, `judge_comparison`; `lexi agents
+  compare A,B PROMPT [--folder PATH] [--copy] [--judge MODEL] [--yes]`,
+  `lexi agents judge [ID] [--judge MODEL]`, `lexi agents comparisons
+  list|show|rm`; Python `compare`, `judge`, `comparisons`, `comparison`,
+  `remove_comparisons`):
+  - **Running:** each agent gets its own task (its own folder or copy),
+    all at once, at most `agents_parallel` at a time.
+  - **The record:** `agents/comparisons/<id>.json`, `{id, created, prompt,
+    folder?, agents, tasks: [{agent, task, status, error?}], judge?,
+    judgement?}`. The CLI prints steps as `› [agent] …`, then each agent's
+    answer, changes and files, then the verdict.
+  - **The judge** is a provider model (`sessions::ask_model`: a participant
+    spec, the review call and `parse_judgement`), with the instructions in
+    `lexi-core/agents/judge.md` (yours: `agents/judge.md`).
+  - **What it reads:** each task's last turn — its answer or failure, up to
+    40 steps, and its diff or files (text cut at `agent_diff_chars`, default
+    20,000) — under shuffled labels, never names.
+  - **The judgement:** `{status, judge, model, at, labels, agents: {task:
+    agent}, ranking, best, reasons, scores, stats}`.
+  - **Deleting** a comparison deletes its tasks, worktrees and branches.
+- **Removing tasks:** deleting a task (by hand, by retention, or with its
+  comparison) removes its worktree and branch.
+- **Tests:** `agents.rs` covers:
+  - trust (refused without it, `--yes`, remembered, subfolders, untrust);
+  - a copy (outside git refused, the diff, your folder untouched, a dry
+    run, Apply, "already", a later turn's Apply, cleanup);
+  - an ACP agent running a command and changing files in a copy;
+  - a judged comparison of Claude Code and Codex in copies (both diffs in
+    the blind input, the verdict mapped to agents, re-judging, listing,
+    deleting).
+
+  There's also a Python test for trust, copy and Apply.
+- **Not yet:**
+  - The desktop app has no agents UI; that's the coding app (G5).
+  - A comparison has one turn; it can't continue.
+  - There's no size limit for tasks.

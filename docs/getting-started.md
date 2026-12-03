@@ -257,6 +257,22 @@ agents set claude-code --billing anthropic#work       # bill a Lexi key instead
 
 Agents that speak the Agent Client Protocol are there too: `gemini` (Gemini CLI), `agy` (Antigravity CLI), and `claude-code-acp` / `codex-acp` (Claude Code and Codex through their ACP adapters). Lexi answers their permission requests itself: reading is allowed; changing files only in the task's own folder; commands are refused and listed.
 
+To let an agent change your code, give it a copy: `--copy` makes it work in a git
+worktree of your repository (from your last commit), where it may also run your
+tests. Each turn's changes are saved, and `agents tasks apply` puts them in your
+folder, uncommitted. To compare agents, give several the same task and let a
+model judge:
+
+```bash
+agents run codex "Make the upload retry work on Windows" --folder . --copy
+agents tasks apply --dry-run      # would its changes apply cleanly?
+agents tasks apply                # then: git diff
+agents compare claude-code,codex "Fix the flaky test" --folder . --copy --judge anthropic
+```
+
+The first time agents work in a folder of yours, Lexi asks (`--yes`, or
+`agents trust PATH`, says yes up front).
+
 With `--folder` the agent reads your folder and doesn't change it. Without it,
 the agent works in an empty folder of its own, and what it makes there is
 returned (`[saved image: …]`). Tasks are kept in `~/.lexi-cli/agents/tasks/`

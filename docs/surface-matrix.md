@@ -78,6 +78,10 @@ not enforced). The wheel's engine functions (`lexi.compose_request_body`, …) w
 | Another turn of a task (the agent resumes its own conversation) | `continue_task` | `agents tasks continue` | `lexi.agents.continue_task` | — |
 | List / show agent tasks | `list_tasks`, `get_task`, `latest_task_id` | `agents tasks list`, `agents tasks show` | `lexi.agents.tasks`, `lexi.agents.task` | — |
 | Delete agent tasks (named, or older than a date) | `remove_tasks` | `agents tasks rm` | `lexi.agents.remove_tasks` | — |
+| Put a copy task's changes into your folder (git apply, uncommitted) | `apply_task` | `agents tasks apply` | `lexi.agents.apply` | — |
+| Give the same task to several agents, and have a model judge them | `compare_agents`, `judge_comparison` | `agents compare`, `agents judge` | `lexi.agents.compare`, `lexi.agents.judge` | — |
+| List / show / delete comparisons | `list_comparisons`, `get_comparison`, `latest_comparison_id`, `remove_comparisons` | `agents comparisons list`, `agents comparisons show`, `agents comparisons rm` | `lexi.agents.comparisons`, `lexi.agents.comparison`, `lexi.agents.remove_comparisons` | — |
+| The folders of yours agents may work in | `trusted_folders`, `is_trusted`, `trust_folder`, `untrust_folder` | `agents trusted`, `agents trust`, `agents untrust` | `lexi.agents.trusted`, `lexi.agents.is_trusted`, `lexi.agents.trust`, `lexi.agents.untrust` | — |
 | List prompts | `load_prompts`, `prompt_summaries` | `prompts list` | `lexi.prompts.list`, `lexi.prompts.get` | Prompts |
 | Save / remove / activate prompts | `save_prompt`, `delete_prompt`, `set_active_prompt`, `update_prompt` | `prompts set`, `prompts rm`, `prompts activate` | `lexi.prompts.save`, `lexi.prompts.remove`, `lexi.prompts.activate` | Prompts |
 | List / show API definitions | `list_api_defs`, `load_api_raw`, `embedded_api_names`, `api_summaries` | `api list`, `api show` | `lexi.apis.list`, `lexi.apis.show` | API definitions |

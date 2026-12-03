@@ -1478,7 +1478,7 @@ fn review_template(name: &str) -> String {
 
 /// A small pseudo-random order for `n` items (Fisher–Yates on a xorshift
 /// seeded from the clock): the labels shouldn't follow the participants.
-fn shuffled(n: usize) -> Vec<usize> {
+pub(crate) fn shuffled(n: usize) -> Vec<usize> {
     let mut x = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
@@ -1690,6 +1690,25 @@ fn reviewer(p: &Value, id: &str, what: &str) -> Value {
     r["settings"] = p.get("settings").cloned().unwrap_or_else(|| json!({}));
     r["label"] = Value::from(format!("{what} · {}", p["label"].as_str().unwrap_or("")));
     r
+}
+
+/// Ask a model (`PROVIDER[#KEY][:MODEL]`, as a participant is named) once,
+/// as a reviewer (`what`: "Judge"): `system` and the user message `text`.
+/// The reply-shaped result (`status`, `text`, `error`, `model`, `stats`).
+pub(crate) async fn ask_model(
+    spec: &str,
+    what: &str,
+    system: String,
+    text: String,
+    files: &Path,
+) -> Result<Value, HostError> {
+    let p = complete_participant(parse_participant(spec)?, &[])?;
+    let r = reviewer(&p, "judge", what);
+    let thread = json!({ "system": system, "messages": [{ "role": "user", "content": text }] });
+    let events = Mutex::new(|_: SessionEvent| {});
+    let mut out = run_request(&r, thread, &[], files, &events).await;
+    out["by"] = p["label"].clone();
+    Ok(out)
 }
 
 /// Judge turn `turn` (default the last) with the session's judge: it ranks

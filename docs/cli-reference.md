@@ -577,6 +577,8 @@ lexi agents run [OPTIONS] <AGENT> [PROMPT]...
 - `<AGENT>` — The agent
 - `<TEXT>` — The prompt (`-` reads it from stdin)
 - `--folder` — A folder of yours it reads (and runs read-only commands in)
+- `--copy` — Work in a copy of --folder (a git worktree of its repository): it may change files and run commands there; `agents tasks apply` puts its changes in your folder
+- `-y, --yes` — Let agents work in --folder without asking (once; it's remembered: lexi agents trusted)
 - `--model` — The model, instead of the agent's
 - `--key` — A provider key to bill instead of the agent's billing (`anthropic#work`)
 - `--set` — A setting for this task (`--set effort=high`)
@@ -613,6 +615,18 @@ lexi agents tasks continue [OPTIONS] <PROMPT>...
 - `<TEXT>` — The prompt (`-` reads it from stdin)
 - `--timeout` — The longest the agent may go without printing anything, in seconds (0 = no limit)
 
+#### `agents tasks apply`
+
+Put a copy task's changes into your folder (left uncommitted): everything it changed up to --turn (default: its last) that isn't there yet
+
+```
+lexi agents tasks apply [OPTIONS] [ID]
+```
+
+- `<ID>` — The task (default: the latest)
+- `--turn` — Up to this turn
+- `--dry-run` — Only check that they'd apply cleanly
+
 #### `agents tasks rm`
 
 Delete tasks: the ones named, and/or every one last used before --older-than
@@ -624,6 +638,89 @@ lexi agents tasks rm [OPTIONS] [IDS]...
 - `<IDS>` — The tasks
 - `--older-than` — Also every task last used before this: a number of days (30d) or a UTC date (2026-11-01)
 - `--dry-run` — Only say what would be deleted
+
+#### `agents compare`
+
+Give the same task to several agents at once (each in its own folder, or its own copy of yours), and have a model judge them
+
+```
+lexi agents compare [OPTIONS] <AGENTS> [PROMPT]...
+```
+
+- `<AGENTS>` — The agents, separated by commas: claude-code,codex
+- `<TEXT>` — The prompt (`-` reads it from stdin)
+- `--folder` — A folder of yours they read
+- `--copy` — Each works in its own copy of --folder (a git worktree)
+- `--judge` — A model to judge them: PROVIDER[#KEY][:MODEL]
+- `-y, --yes` — Let agents work in --folder without asking
+- `--timeout` — The longest an agent may go without printing anything, in seconds (0 = no limit)
+
+#### `agents judge`
+
+Judge a comparison (default: the latest), or judge it again
+
+```
+lexi agents judge [OPTIONS] [ID]
+```
+
+- `<ID>` — The comparison
+- `--judge` — The model: PROVIDER[#KEY][:MODEL] (default: the one it had)
+
+#### `agents comparisons list`
+
+Every comparison, newest first
+
+```
+lexi agents comparisons list
+```
+
+#### `agents comparisons show`
+
+A comparison: each agent's result, and the judgement (default: the latest)
+
+```
+lexi agents comparisons show [ID]
+```
+
+- `<ID>` — The comparison
+
+#### `agents comparisons rm`
+
+Delete comparisons, and their tasks
+
+```
+lexi agents comparisons rm <IDS>...
+```
+
+- `<IDS>` — The comparisons
+
+#### `agents trust`
+
+Let agents work in a folder of yours (and the folders in it)
+
+```
+lexi agents trust <PATH>
+```
+
+- `<PATH>` — The folder
+
+#### `agents untrust`
+
+Stop letting agents work in a folder
+
+```
+lexi agents untrust <PATH>
+```
+
+- `<PATH>` — The folder, as it was trusted
+
+#### `agents trusted`
+
+The folders agents may work in
+
+```
+lexi agents trusted
+```
 
 ## `prompts`
 

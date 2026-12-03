@@ -442,3 +442,39 @@ def test_agents_and_tasks(home, monkeypatch):
 
     assert lexi.agents.add("claude-opus", "claude-code", model="opus")["driver"] == "claude-code"
     assert lexi.agents.remove("claude-opus")["removed"] is True
+
+
+def test_agents_trust_copy_and_apply(home, tmp_path):
+    # A folder of yours only once trusted; a copy (a git worktree) whose
+    # changes apply into it.
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    fake = (Path(__file__).resolve().parents[2] / "lexi-cli-rs" / "tests" / "fixtures" / "fake_claude.py").as_posix()
+    (home / "agents").mkdir()
+    (home / "agents" / "agents.yaml").write_text(
+        f"agents:\n  claude-code:\n    command: ['{Path(sys.executable).as_posix()}', '{fake}']\n"
+    )
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "README.md").write_text("# hi\n")
+    git = ["git", "-C", str(ws), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    for args in (["init", "-q"], ["config", "core.autocrlf", "false"], ["add", "-A"], ["commit", "-q", "-m", "start"]):
+        subprocess.run(git + args, check=True)
+
+    with pytest.raises(lexi.LexiError, match="haven't been allowed"):
+        lexi.agents.run("claude-code", "Hi", folder=str(ws))
+    assert lexi.agents.is_trusted(str(ws)) is False
+    lexi.agents.trust(str(ws))
+    assert lexi.agents.is_trusted(str(ws)) is True and len(lexi.agents.trusted()) == 1
+
+    task = lexi.agents.run("claude-code", "Add it\nWRITE notes.txt hi", folder=str(ws), copy=True)
+    assert task["turns"][-1]["diff"]["paths"] == ["notes.txt"]
+    assert not (ws / "notes.txt").exists()
+    assert lexi.agents.apply(dry_run=True)["applied"] is False
+    assert lexi.agents.apply()["applied"] is True
+    assert (ws / "notes.txt").read_text().replace("\r", "") == "hi (claude)\n"
+    with pytest.raises(lexi.LexiError, match="already in your folder"):
+        lexi.agents.apply(task["id"])
+    assert lexi.agents.untrust(str(ws)) == []

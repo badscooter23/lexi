@@ -1038,6 +1038,48 @@ fn _admin<'py>(py: Python<'py>, op: &str, args: &Bound<'py, PyAny>) -> PyResult<
             })?
         }
         "agents.tasks.list" => json!(lexi_host::agents::list_tasks().map_err(e)?),
+        "agents.tasks.apply" => lexi_host::agents::apply_task(
+            a.opt_str("id"),
+            a.0.get("turn").and_then(Value::as_u64).map(|n| n as usize),
+            a.flag("dry_run"),
+        )
+        .map_err(e)?,
+        "agents.compare" => {
+            let spec = Value::Object(a.map("spec"));
+            let timeout = a.0.get("timeout").and_then(Value::as_u64);
+            block_on(py, async move {
+                timed(timeout, lexi_host::agents::compare_agents(&spec, |_, _| {})).await
+            })?
+        }
+        "agents.judge" => {
+            let id = a.opt_str("id").map(String::from);
+            let judge = a.opt_str("judge").map(String::from);
+            block_on(py, async move {
+                lexi_host::agents::judge_comparison(id.as_deref(), judge.as_deref()).await
+            })?
+        }
+        "agents.comparisons.list" => json!(lexi_host::agents::list_comparisons().map_err(e)?),
+        "agents.comparisons.get" => {
+            let id = match a.opt_str("id") {
+                Some(i) => i.to_string(),
+                None => lexi_host::agents::latest_comparison_id()
+                    .map_err(e)?
+                    .ok_or_else(|| lexi_err("there's no comparison yet"))?,
+            };
+            lexi_host::agents::get_comparison(&id).map_err(e)?
+        }
+        "agents.comparisons.remove" => {
+            let ids: Vec<String> =
+                a.0.get("ids")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+            lexi_host::agents::remove_comparisons(&ids).map_err(e)?
+        }
+        "agents.trusted" => json!(lexi_host::agents::trusted_folders().map_err(e)?),
+        "agents.trust" => json!(lexi_host::agents::trust_folder(a.str("path")?).map_err(e)?),
+        "agents.untrust" => json!(lexi_host::agents::untrust_folder(a.str("path")?).map_err(e)?),
+        "agents.is_trusted" => json!(lexi_host::agents::is_trusted(a.str("path")?).map_err(e)?),
         "agents.tasks.get" => {
             let id = match a.opt_str("id") {
                 Some(i) => i.to_string(),

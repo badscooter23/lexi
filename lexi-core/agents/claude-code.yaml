@@ -22,7 +22,7 @@ args:
   - { flag: --resume, from: thread }
   # read: look and run read-only tools; write (its own folder, or a
   # worktree): edits and simple file commands.
-  - { flag: --permission-mode, from: access, map: { read: plan, write: acceptEdits } }
+  - { flag: --permission-mode, from: access, map: { read: plan, write: acceptEdits, copy: acceptEdits } }
   - { flag: --append-system-prompt, from: system }
   - { flag: --max-budget-usd, from: settings.max_budget_usd }
   - { flag: --max-turns, from: settings.max_turns }

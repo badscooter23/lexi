@@ -1,6 +1,6 @@
 {
   "name": "permissions",
-  "description": "How Lexi answers session/request_permission by the task's access: reading is allowed; changes only with write access and only inside the task's folder; commands and other tools are refused. The first allow_* or reject_* option is chosen; none fitting is 'cancelled'.",
+  "description": "How Lexi answers session/request_permission by the task's access: reading is allowed; changes only with write access and only inside the task's folder; commands only in a copy (a git worktree); other tools are refused. The first allow_* or reject_* option is chosen; none fitting is 'cancelled'.",
   "permissions": [
     {
       "request": {
@@ -271,7 +271,7 @@
       },
       "expect": {
         "allowed": false,
-        "reason": "tasks don't run commands yet",
+        "reason": "only a task in a copy runs commands (--copy)",
         "response": {
           "outcome": {
             "outcome": "selected",
@@ -375,6 +375,125 @@
         "response": {
           "outcome": {
             "outcome": "cancelled"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "access": "copy",
+        "folder": "/w/own",
+        "tool_call": {
+          "kind": "execute",
+          "title": "cargo test"
+        },
+        "options": [
+          {
+            "optionId": "allow",
+            "name": "Allow",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "always",
+            "name": "Always",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "reject",
+            "name": "Reject",
+            "kind": "reject_once"
+          }
+        ]
+      },
+      "expect": {
+        "allowed": true,
+        "reason": "it runs in the task's copy",
+        "response": {
+          "outcome": {
+            "outcome": "selected",
+            "optionId": "allow"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "access": "copy",
+        "folder": "/w/own",
+        "tool_call": {
+          "kind": "edit",
+          "locations": [
+            {
+              "path": "/w/own/src/a.rs"
+            }
+          ]
+        },
+        "options": [
+          {
+            "optionId": "allow",
+            "name": "Allow",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "always",
+            "name": "Always",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "reject",
+            "name": "Reject",
+            "kind": "reject_once"
+          }
+        ]
+      },
+      "expect": {
+        "allowed": true,
+        "reason": "inside the task's folder",
+        "response": {
+          "outcome": {
+            "outcome": "selected",
+            "optionId": "allow"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "access": "copy",
+        "folder": "/w/own",
+        "tool_call": {
+          "kind": "edit",
+          "locations": [
+            {
+              "path": "/home/me/.zshrc"
+            }
+          ]
+        },
+        "options": [
+          {
+            "optionId": "allow",
+            "name": "Allow",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "always",
+            "name": "Always",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "reject",
+            "name": "Reject",
+            "kind": "reject_once"
+          }
+        ]
+      },
+      "expect": {
+        "allowed": false,
+        "reason": "outside the task's folder: /home/me/.zshrc",
+        "response": {
+          "outcome": {
+            "outcome": "selected",
+            "optionId": "reject"
           }
         }
       }

@@ -513,7 +513,7 @@ async fn converse<F: FnMut(AgentEvent)>(
             HostError::Invalid(format!("{name} refused {method}: {}", e.message))
         }
     };
-    let write = run.access == "write";
+    let write = run.access != "read";
     let init = match run
         .call(
             "initialize",

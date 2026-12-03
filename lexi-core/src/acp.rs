@@ -8,7 +8,9 @@
 //!   anything that changes or runs something is refused.
 //! - `write` (its own folder): the same, plus edits, deletes and moves whose
 //!   every location is inside the folder. Running commands is refused (as
-//!   the exec drivers' modes do); `copy` folders (G4) may allow it.
+//!   the exec drivers' modes do).
+//! - `copy` (a git worktree of your project): changes as for `write`, and
+//!   commands too — that's what a copy is for (running the tests).
 //!
 //! Nothing waits for a person: a refusal is answered at once, and recorded.
 
@@ -46,7 +48,7 @@ pub fn acp_permission(req: &Value) -> Value {
     let (allowed, reason) = if LOOKING.contains(&kind) {
         (true, "it only looks".to_string())
     } else if CHANGING.contains(&kind) {
-        if access != "write" {
+        if access != "write" && access != "copy" {
             (false, "the task only reads its folder".to_string())
         } else if paths.is_empty() {
             (
@@ -59,7 +61,14 @@ pub fn acp_permission(req: &Value) -> Value {
             (true, "inside the task's folder".to_string())
         }
     } else if kind == "execute" {
-        (false, "tasks don't run commands yet".to_string())
+        if access == "copy" {
+            (true, "it runs in the task's copy".to_string())
+        } else {
+            (
+                false,
+                "only a task in a copy runs commands (--copy)".to_string(),
+            )
+        }
     } else {
         (false, format!("a {kind} tool isn't allowed"))
     };

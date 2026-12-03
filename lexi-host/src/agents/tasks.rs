@@ -85,7 +85,38 @@ pub async fn run_task<F: FnMut(AgentEvent)>(spec: &Value, on_event: F) -> Result
                     p.display()
                 )));
             }
-            json!({ "kind": "read", "path": real.to_string_lossy() })
+            // Your folder: agents work there only once you've said they may.
+            if !super::path_trusted(&real) {
+                if spec["trust"] == true {
+                    super::trust_folder(&real.to_string_lossy())?;
+                } else {
+                    return Err(HostError::Invalid(format!(
+                        "agents haven't been allowed to work in {} yet: trust it first (lexi agents trust PATH, or --yes)",
+                        real.display()
+                    )));
+                }
+            }
+            match spec["access"].as_str().unwrap_or("read") {
+                "read" => json!({ "kind": "read", "path": real.to_string_lossy() }),
+                "copy" => {
+                    let (repo, prefix, head) =
+                        crate::git::repo_of(&real).map_err(HostError::Invalid)?;
+                    json!({
+                        "kind": "copy",
+                        "path": real.to_string_lossy(),
+                        "repo": repo.to_string_lossy(),
+                        "prefix": prefix,
+                        "base": head,
+                        "worktree": task_dir(&id)?.join("work").to_string_lossy(),
+                        "branch": format!("lexi/task/{id}"),
+                    })
+                }
+                other => {
+                    return Err(HostError::Invalid(format!(
+                        "access is read or copy, not {other:?}"
+                    )))
+                }
+            }
         }
         None => json!({
             "kind": "own",
@@ -157,7 +188,7 @@ pub async fn continue_task<F: FnMut(AgentEvent)>(
 /// A folder's real path, as an agent reports it: symlinks resolved (macOS
 /// `/private/var/…`), and on Windows without the `\\?\` prefix
 /// `canonicalize` adds to a drive path (`C:\…`, which is what CLIs print).
-fn real_path(p: &Path) -> std::io::Result<PathBuf> {
+pub(crate) fn real_path(p: &Path) -> std::io::Result<PathBuf> {
     let real = std::fs::canonicalize(p)?;
     #[cfg(windows)]
     {
@@ -171,7 +202,7 @@ fn real_path(p: &Path) -> std::io::Result<PathBuf> {
     Ok(real)
 }
 
-fn expand_home(p: &str) -> PathBuf {
+pub(crate) fn expand_home(p: &str) -> PathBuf {
     match p.strip_prefix("~/").or(p.strip_prefix("~\\")) {
         Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
         None if p == "~" => dirs::home_dir().unwrap_or_default(),
@@ -226,8 +257,33 @@ async fn run_turn<F: FnMut(AgentEvent)>(
         d["command"] = cmd.clone();
     }
     let n = task["turns"].as_array().map_or(0, Vec::len) + 1;
-    let own = task["folder"]["kind"] == "own";
-    let folder = PathBuf::from(task["folder"]["path"].as_str().unwrap_or_default());
+    let kind = task["folder"]["kind"].as_str().unwrap_or("own").to_string();
+    let own = kind == "own";
+    let copy = kind == "copy";
+    let folder = if copy {
+        // Its worktree, made at the first turn from the commit your folder
+        // was at; the folder inside it that matches yours.
+        let wt = PathBuf::from(task["folder"]["worktree"].as_str().unwrap_or_default());
+        if !wt.join(".git").exists() {
+            let f = &task["folder"];
+            crate::git::add_worktree(
+                Path::new(f["repo"].as_str().unwrap_or_default()),
+                &wt,
+                f["branch"].as_str().unwrap_or_default(),
+                f["base"].as_str().unwrap_or_default(),
+            )
+            .map_err(|e| HostError::Invalid(format!("couldn't make the task's copy: {e}")))?;
+        }
+        match task["folder"]["prefix"]
+            .as_str()
+            .map(|p| p.trim_end_matches('/'))
+        {
+            Some(p) if !p.is_empty() => wt.join(p),
+            _ => wt,
+        }
+    } else {
+        PathBuf::from(task["folder"]["path"].as_str().unwrap_or_default())
+    };
     if own {
         std::fs::create_dir_all(&folder)?;
     }
@@ -290,7 +346,11 @@ async fn run_turn<F: FnMut(AgentEvent)>(
     let req = json!({
         "message": message,
         "folder": folder.to_string_lossy(),
-        "access": if own { "write" } else { "read" },
+        "access": match kind.as_str() {
+            "own" => "write",
+            "copy" => "copy",
+            _ => "read",
+        },
         "model": model,
         "thread": thread,
         "system": task["system"],
@@ -358,6 +418,16 @@ async fn run_turn<F: FnMut(AgentEvent)>(
                 }
                 None => turn["status"] = Value::from("done"),
             }
+        }
+    }
+    if copy {
+        // What it changed in its copy (a failed run's too), committed there
+        // and saved as a diff.
+        let wt = PathBuf::from(task["folder"]["worktree"].as_str().unwrap_or_default());
+        match save_changes(&wt, &files_dir, n, &name) {
+            Ok(Some(diff)) => turn["diff"] = diff,
+            Ok(None) => {}
+            Err(e) => warnings.push(format!("couldn't save its changes: {e}")),
         }
     }
     if let Some(before) = &before {
@@ -459,12 +529,159 @@ pub fn remove_tasks(
         .collect();
     if !dry_run {
         for t in &gone {
-            std::fs::remove_dir_all(task_dir(t["id"].as_str().unwrap_or_default())?)?;
+            delete_task(t["id"].as_str().unwrap_or_default())?;
         }
     }
     Ok(json!({
         "removed": gone.iter().map(|t| t["id"].clone()).collect::<Vec<_>>(),
         "freed": gone.iter().map(|t| t["size"].as_u64().unwrap_or(0)).sum::<u64>(),
+        "dry_run": dry_run,
+    }))
+}
+
+/// Delete a task's folder, and its copy's worktree and branch.
+pub(crate) fn delete_task(id: &str) -> Result<(), HostError> {
+    let dir = task_dir(id)?;
+    if let Ok(t) = read_task(id) {
+        if t["folder"]["kind"] == "copy" {
+            let f = &t["folder"];
+            crate::git::remove_worktree(
+                f["repo"].as_str().map(Path::new),
+                Path::new(f["worktree"].as_str().unwrap_or_default()),
+                f["branch"].as_str().unwrap_or_default(),
+            );
+        }
+    }
+    if dir.exists() {
+        std::fs::remove_dir_all(dir)?;
+    }
+    Ok(())
+}
+
+/// After a turn in a copy: commit what the agent changed in its worktree
+/// (`lexi: turn N (agent)`) and save the diff as `files/t<N>.diff` —
+/// `{path, files, insertions, deletions, paths, commit, parent}`, or None
+/// when nothing changed.
+fn save_changes(
+    wt: &Path,
+    files_dir: &Path,
+    n: usize,
+    agent: &str,
+) -> Result<Option<Value>, String> {
+    let Some((commit, parent)) = crate::git::commit_all(wt, &format!("lexi: turn {n} ({agent})"))?
+    else {
+        return Ok(None);
+    };
+    let diff = crate::git::run(wt, &["diff", "--binary", "--no-renames", &parent, &commit])?;
+    let stat = crate::git::run(wt, &["diff", "--numstat", "--no-renames", &parent, &commit])?;
+    let (paths, ins, del) = crate::git::numstat(&stat);
+    std::fs::create_dir_all(files_dir).map_err(|e| e.to_string())?;
+    let file = files_dir.join(format!("t{n}.diff"));
+    std::fs::write(&file, diff).map_err(|e| e.to_string())?;
+    Ok(Some(json!({
+        "path": file.to_string_lossy(),
+        "files": paths.len(),
+        "insertions": ins,
+        "deletions": del,
+        "paths": paths,
+        "commit": commit,
+        "parent": parent,
+    })))
+}
+
+/// Put a copy task's changes into your folder: everything it changed up to
+/// turn `turn` (default its last) that isn't there yet, with `git apply` at
+/// the repository's top, after `git apply --check` (nothing changes when
+/// they don't apply cleanly). Nothing is committed. With `dry_run`, only
+/// checks. `{task, agent, turn, folder, files, insertions, deletions,
+/// paths, applied, dry_run}`; the task's `applied` (`{commit, turn, at}`)
+/// says how far it's been applied, so a later Apply adds only what's new.
+pub fn apply_task(
+    id: Option<&str>,
+    turn: Option<usize>,
+    dry_run: bool,
+) -> Result<Value, HostError> {
+    let id = match id {
+        Some(i) => i.to_string(),
+        None => {
+            latest_task_id()?.ok_or_else(|| HostError::Invalid("there's no task yet".into()))?
+        }
+    };
+    let mut task = read_task(&id)?;
+    if task["folder"]["kind"] != "copy" {
+        return Err(HostError::Invalid(format!(
+            "task {id} didn't work in a copy of a folder of yours (--copy): there's nothing to apply"
+        )));
+    }
+    let agent = task["agent"].as_str().unwrap_or_default().to_string();
+    let turns = task["turns"].as_array().cloned().unwrap_or_default();
+    let upto = turn.unwrap_or(turns.len());
+    if upto == 0 || upto > turns.len() {
+        return Err(HostError::Invalid(format!("task {id} has no turn {upto}")));
+    }
+    let diffs: Vec<(u64, Value)> = turns
+        .iter()
+        .take(upto)
+        .filter(|t| t["diff"]["commit"].is_string())
+        .map(|t| (t["n"].as_u64().unwrap_or(0), t["diff"].clone()))
+        .collect();
+    let Some((last_n, last)) = diffs.last().cloned() else {
+        return Err(HostError::Invalid(format!(
+            "{agent} changed nothing up to turn {upto}"
+        )));
+    };
+    let mine = task["folder"]["path"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let repo = PathBuf::from(task["folder"]["repo"].as_str().unwrap_or_default());
+    let target = last["commit"].as_str().unwrap_or_default().to_string();
+    let ancestor =
+        |a: &str, b: &str| crate::git::run(&repo, &["merge-base", "--is-ancestor", a, b]).is_ok();
+    let from = match task["applied"]["commit"].as_str() {
+        Some(a) if a == target || ancestor(&target, a) => {
+            return Err(HostError::Invalid(format!(
+                "{agent}'s changes up to turn {last_n} are already in your folder (applied through turn {})",
+                task["applied"]["turn"]
+            )))
+        }
+        Some(a) if ancestor(a, &target) => a.to_string(),
+        _ => diffs[0].1["parent"].as_str().unwrap_or_default().to_string(),
+    };
+    let gone = |e: String| {
+        HostError::Invalid(format!(
+            "{agent}'s changes aren't in the repository any more: {e}"
+        ))
+    };
+    let patch = crate::git::run(&repo, &["diff", "--binary", "--no-renames", &from, &target])
+        .map_err(gone)?;
+    let stat = crate::git::run(
+        &repo,
+        &["diff", "--numstat", "--no-renames", &from, &target],
+    )
+    .map_err(gone)?;
+    let (paths, ins, del) = crate::git::numstat(&stat);
+    crate::git::run_with(&repo, &["apply", "--check", "-"], Some(patch.as_bytes())).map_err(|e| {
+        HostError::Invalid(format!(
+            "{agent}'s changes don't apply cleanly to {mine} (those files changed there since), so nothing was changed. git said: {e}"
+        ))
+    })?;
+    if !dry_run {
+        crate::git::run_with(&repo, &["apply", "-"], Some(patch.as_bytes()))
+            .map_err(HostError::Invalid)?;
+        task["applied"] = json!({ "commit": target, "turn": last_n, "at": now_iso() });
+        write_task(&task)?;
+    }
+    Ok(json!({
+        "task": id,
+        "agent": agent,
+        "turn": last_n,
+        "folder": mine,
+        "files": paths.len(),
+        "insertions": ins,
+        "deletions": del,
+        "paths": paths,
+        "applied": !dry_run,
         "dry_run": dry_run,
     }))
 }
@@ -483,9 +700,7 @@ fn apply_retention(except: &str) {
     // The new task isn't saved yet: it takes one of the places.
     for t in all.iter().skip(keep.saturating_sub(1)) {
         if let Some(id) = t["id"].as_str().filter(|i| *i != except) {
-            if let Ok(dir) = task_dir(id) {
-                let _ = std::fs::remove_dir_all(dir);
-            }
+            let _ = delete_task(id);
         }
     }
 }

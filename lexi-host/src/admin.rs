@@ -41,6 +41,10 @@ pub fn settings() -> Result<Map<String, Value>, HostError> {
         Value::from(crate::agents::DEFAULT_AGENTS_PARALLEL),
     );
     merged.insert(
+        "agent_diff_chars".into(),
+        Value::from(crate::agents::DEFAULT_AGENT_DIFF_CHARS),
+    );
+    merged.insert(
         "agent_tasks_keep".into(),
         Value::from(crate::agents::DEFAULT_AGENT_TASKS_KEEP),
     );

@@ -12,7 +12,7 @@ command: [codex, exec]
 args:
   # read: a read-only sandbox (Codex's default); write (its own folder, or
   # a worktree): edits within the folder.
-  - { flag: --sandbox, from: access, map: { read: read-only, write: workspace-write } }
+  - { flag: --sandbox, from: access, map: { read: read-only, write: workspace-write, copy: workspace-write } }
   - { before: [resume], from: thread }
   - { flag: --json }
   - { flag: --skip-git-repo-check }

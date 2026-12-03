@@ -8,7 +8,7 @@ description: "Claude Code over ACP (the claude-agent-acp adapter)"
 kind: acp
 command: [claude-agent-acp]
 # The session mode for the task's access, when the agent offers it.
-modes: { read: plan, write: acceptEdits }
+modes: { read: plan, write: acceptEdits, copy: acceptEdits }
 # As for the exec driver: never Lexi's Anthropic key, unless billed to one.
 env:
   remove: [ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN]
