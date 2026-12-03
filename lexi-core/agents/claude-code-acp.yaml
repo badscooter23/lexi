@@ -1,0 +1,26 @@
+# Claude Code over the Agent Client Protocol (docs/agent-abstraction.md
+# §6.1), through its ACP adapter (`claude-agent-acp`, which you install).
+# Built from the ACP v1 spec; not yet checked against a real run of the
+# adapter.
+name: claude-code-acp
+title: Claude Code (ACP)
+description: "Claude Code over ACP (the claude-agent-acp adapter)"
+kind: acp
+command: [claude-agent-acp]
+# The session mode for the task's access, when the agent offers it.
+modes: { read: plan, write: acceptEdits }
+# As for the exec driver: never Lexi's Anthropic key, unless billed to one.
+env:
+  remove: [ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN]
+keys:
+  anthropic: ANTHROPIC_API_KEY
+detect:
+  version: [claude, --version]
+  signed_in: [claude, auth, status]
+models: [fable, opus, sonnet, haiku]
+setup:
+  signin: claude auth login
+  steps:
+    - "Install Claude Code: curl -fsSL https://claude.ai/install.sh | bash (or see https://code.claude.com/docs/en/setup)."
+    - "Install its ACP adapter: npm install -g @agentclientprotocol/claude-agent-acp (it gives the claude-agent-acp command)."
+    - "Sign in: run `claude auth login` in a terminal."

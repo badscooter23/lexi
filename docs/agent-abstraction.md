@@ -1,6 +1,6 @@
 # Agents: a Layer of Their Own — Design
 
-**Status:** accepted · 2026-12-02 · G1 (agents out of providers and sessions) and G2 (the agents layer, exec drivers) built (§14)
+**Status:** accepted · 2026-12-02 · G1 (agents out of providers and sessions), G2 (the agents layer, exec drivers) and G3 (ACP) built (§14)
 **Replaces:** the direction of [agent-design.md](agent-design.md), which
 made coding agents session participants. What was built for it (A1–A3.5, on
 `main` but unreleased) is reused here, moved under the new layer, or
@@ -451,3 +451,85 @@ saying agents no longer take part.
   - failures, retention and deletion.
 
   There's also a Python test.
+
+### 14.3 G3
+
+- **Drivers** (`kind: acp`): `claude-code-acp` (the `claude-agent-acp`
+  adapter), `codex-acp` (the `codex-acp` adapter), `gemini` (`gemini
+  --acp`) and `agy` (`agy acp`). Each is also an agent of that name, so
+  `claude-code` and `codex` stay the exec drivers (a change from §13 Q1:
+  the adapters are extra installs, so ACP isn't made the default).
+  `agents set claude-code --driver claude-code-acp` switches one.
+  - A driver can have `modes: {read: plan, write: acceptEdits}` (the
+    session mode for each access) and settings with `config: CATEGORY|ID` (a
+    config option to set).
+  - `gemini` and `agy` take no Lexi key (Lexi has no Google provider) and
+    remove nothing from the environment.
+  - None of the four has been run for real: they're built from the ACP v1
+    spec and a fake agent.
+- **Installed** means the agent's command is found (on the PATH, with
+  PATHEXT on Windows) and its version check passes. An ACP command isn't
+  run to check, since it would wait for messages.
+- **The engine** (`lexi_core::acp`), pinned by `conformance/cases/acp/` in
+  Rust and the wheel (`lexi.acp_permission`, `lexi.acp_update`):
+  - `acp_permission` answers a permission request by the task's access:
+    - reading, searching, fetching and thinking are allowed;
+    - edits, deletes and moves are allowed only with write access, and only
+      when every location is inside the task's folder;
+    - running commands and anything else is refused.
+
+    It picks the first `allow_*` or `reject_*` option, else `cancelled`.
+  - `acp_update` turns `session/update` into deltas (with `messageId`),
+    steps (title, else kind and location, the folder taken off), tool
+    statuses, usage (USD cost) and the plan. Thoughts, replays, commands and
+    modes mean nothing to Lexi.
+- **The client** (`lexi_host::agents`, `acp.rs`): JSON-RPC 2.0, a message
+  per line, one run per turn.
+  - **`initialize`:** protocol 1, `fs.readTextFile`, `fs.writeTextFile` only
+    for write access, and `terminal: false`. Another protocol version is an
+    error.
+  - **Opening the session:** `session/new` with the folder as `cwd`, no MCP
+    servers, and `systemPrompt` when the agent offers it (else the system
+    text leads the prompt as `[Instructions]`).
+  - **Going on with the thread:** `session/resume` when offered, else
+    `session/load`, whose replayed history is taken in but not shown, else a
+    new session with a warning.
+  - **Mode, model and settings:** the mode is a config option (category
+    `mode`), else `session/set_mode` when the mode is offered, else a
+    warning. The model and settings are config options; one the agent
+    doesn't offer is a warning.
+  - **The turn:** `session/prompt` with the message as one text block. The
+    agent's requests are answered as they come:
+    - permissions as above; refusals are recorded in the turn's `denied`
+      and shown as a step "Refused: … (why)";
+    - `fs/read_text_file` (with `line` / `limit`);
+    - `fs/write_text_file`, only where an edit would be allowed;
+    - anything else is -32601.
+  - **The answer** is the agent's last message (text after its last tool
+    call); all text streams.
+  - **Stop reasons:** `end_turn` is done; `refusal`, `cancelled` and the
+    rest are the turn's error.
+  - **Signing in:** -32000 becomes "needs signing in: run `…`".
+  - **Cost** is `usage_update`'s USD cost, the session's total, so a turn's
+    cost is the difference.
+  - **Like exec:** the silence limit, environment scrubbing, billed keys and
+    the process group.
+- **CLI:** a step line ends the agent's text, and its next text starts
+  without blank lines.
+- **Tests:** `fixtures/fake_acp.py` is a fake ACP agent (as
+  `claude-code-acp`'s command). The tests cover:
+  - permissions in its own folder (an edit inside, an edit outside, a
+    command);
+  - writes through `fs/write_text_file`;
+  - the mode;
+  - loading its session with the replay hidden;
+  - a folder of yours (plan mode, no write capability, an unasked write
+    refused, a read);
+  - the model as a config option;
+  - resume, or neither (a new session);
+  - sign-in, refusal and a crash.
+
+  The conformance cases pin the permission answers and the updates.
+- **Not yet:** terminals (`terminal: false`); `copy` folders, which might
+  allow commands in a worktree (G4); real-agent checks; MCP servers; images
+  in prompts.

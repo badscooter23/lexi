@@ -255,6 +255,8 @@ agents set claude-code --model opus --set effort=high
 agents set claude-code --billing anthropic#work       # bill a Lexi key instead
 ```
 
+Agents that speak the Agent Client Protocol are there too: `gemini` (Gemini CLI), `agy` (Antigravity CLI), and `claude-code-acp` / `codex-acp` (Claude Code and Codex through their ACP adapters). Lexi answers their permission requests itself: reading is allowed; changing files only in the task's own folder; commands are refused and listed.
+
 With `--folder` the agent reads your folder and doesn't change it. Without it,
 the agent works in an empty folder of its own, and what it makes there is
 returned (`[saved image: …]`). Tasks are kept in `~/.lexi-cli/agents/tasks/`

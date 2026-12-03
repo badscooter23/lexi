@@ -352,7 +352,7 @@ pub fn agent_events(def: &Value, line: &str) -> Vec<Value> {
 }
 
 /// What's wrong with a driver file (none: it's fine): its name and kind
-/// (`exec`), a command, its args, how the prompt is passed, the variables
+/// (`exec`, or `acp`: see `crate::acp`), a command, its args, how the prompt is passed, the variables
 /// it takes keys in, its checks and its events.
 pub fn validate_driver(def: &Value) -> Vec<String> {
     let mut errors = Vec::new();
@@ -363,10 +363,11 @@ pub fn validate_driver(def: &Value) -> Vec<String> {
     {
         errors.push("Missing or empty 'name'.".into());
     }
-    match def.get("kind").and_then(Value::as_str) {
-        Some("exec") => {}
-        Some(k) => errors.push(format!("'kind' is exec, not {k:?}.")),
-        None => errors.push("Missing 'kind' (exec).".into()),
+    let kind = def.get("kind").and_then(Value::as_str);
+    match kind {
+        Some("exec") | Some("acp") => {}
+        Some(k) => errors.push(format!("'kind' is exec or acp, not {k:?}.")),
+        None => errors.push("Missing 'kind' (exec or acp).".into()),
     }
     let strings = |v: Option<&Value>| {
         v.and_then(Value::as_array).is_some_and(|a| {
@@ -415,8 +416,16 @@ pub fn validate_driver(def: &Value) -> Vec<String> {
             }
         }
     }
-    if def.pointer("/events/final").is_none() {
+    if kind == Some("exec") && def.pointer("/events/final").is_none() {
         errors.push("Missing 'events.final' (how the run's end is recognized).".into());
+    }
+    if let Some(m) = def.get("modes") {
+        if !m
+            .as_object()
+            .is_some_and(|m| m.values().all(Value::is_string))
+        {
+            errors.push("'modes' maps an access (read, write) to the agent's mode for it.".into());
+        }
     }
     errors
 }

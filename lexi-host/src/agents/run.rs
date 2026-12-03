@@ -26,7 +26,7 @@ pub enum AgentEvent {
 
 /// Ends a process group when dropped (a run that was stopped, timed out or
 /// finished; ending an exited group does nothing).
-struct GroupGuard(Option<u32>);
+pub(super) struct GroupGuard(pub(super) Option<u32>);
 
 impl Drop for GroupGuard {
     fn drop(&mut self) {
@@ -234,7 +234,7 @@ pub(crate) async fn run_agent<F: FnMut(AgentEvent)>(
 }
 
 /// A step's label for display: at most 120 characters.
-fn short(label: &str) -> String {
+pub(super) fn short(label: &str) -> String {
     if label.chars().count() > 120 {
         let cut: String = label.chars().take(119).collect();
         format!("{cut}…")
@@ -244,7 +244,7 @@ fn short(label: &str) -> String {
 }
 
 /// `90 s` / `5 min`.
-fn secs_text(d: Duration) -> String {
+pub(super) fn secs_text(d: Duration) -> String {
     let s = d.as_secs();
     if s >= 120 && s.is_multiple_of(60) {
         format!("{} min", s / 60)
@@ -273,4 +273,32 @@ pub(crate) async fn probe(argv: &[String], env_remove: &[String]) -> Option<Stri
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Whether `program` can be run: a path that exists, or a name found on
+/// the PATH (on Windows, also with the PATHEXT extensions).
+pub(crate) fn on_path(program: &str) -> bool {
+    if program.is_empty() {
+        return false;
+    }
+    let p = Path::new(program);
+    if p.components().count() > 1 {
+        return p.is_file();
+    }
+    let exts: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".into())
+            .split(';')
+            .map(|e| e.to_ascii_lowercase())
+            .chain(std::iter::once(String::new()))
+            .collect()
+    } else {
+        vec![String::new()]
+    };
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|dir| {
+            exts.iter()
+                .any(|e| dir.join(format!("{program}{e}")).is_file())
+        })
+    })
 }

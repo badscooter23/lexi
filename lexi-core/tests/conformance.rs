@@ -569,3 +569,35 @@ fn agents() {
     }
     finish("agent", failures);
 }
+
+#[test]
+fn acp() {
+    let mut failures = Vec::new();
+    let files = case_files("acp");
+    assert!(!files.is_empty(), "no acp cases found");
+    for path in files {
+        let case = load_json(&path);
+        let nm = name_of(&path);
+        for (i, p) in case["permissions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let got = core::acp_permission(&p["request"]);
+            if got != p["expect"] {
+                failures.push(format!("{nm} permissions[{i}]: got {got}"));
+            }
+        }
+        for (i, u) in case["updates"].as_array().into_iter().flatten().enumerate() {
+            let got = Value::Array(core::acp_update(
+                &u["update"],
+                u["folder"].as_str().unwrap_or(""),
+            ));
+            if got != u["expect"] {
+                failures.push(format!("{nm} updates[{i}]: got {got}"));
+            }
+        }
+    }
+    finish("acp", failures);
+}

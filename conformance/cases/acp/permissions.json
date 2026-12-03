@@ -1,0 +1,383 @@
+{
+  "name": "permissions",
+  "description": "How Lexi answers session/request_permission by the task's access: reading is allowed; changes only with write access and only inside the task's folder; commands and other tools are refused. The first allow_* or reject_* option is chosen; none fitting is 'cancelled'.",
+  "permissions": [
+    {
+      "request": {
+        "access": "read",
+        "folder": "/w/own",
+        "tool_call": {
+          "kind": "read",
+          "title": "Read README.md",
+          "locations": [
+            {
+              "path": "/elsewhere/README.md"
+            }
+          ]
+        },
+        "options": [
+          {
+            "optionId": "allow",
+            "name": "Allow",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "always",
+            "name": "Always",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "reject",
+            "name": "Reject",
+            "kind": "reject_once"
+          }
+        ]
+      },
+      "expect": {
+        "allowed": true,
+        "reason": "it only looks",
+        "response": {
+          "outcome": {
+            "outcome": "selected",
+            "optionId": "allow"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "access": "read",
+        "folder": "/w/own",
+        "tool_call": {
+          "kind": "search",
+          "title": "grep"
+        },
+        "options": [
+          {
+            "optionId": "allow",
+            "name": "Allow",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "always",
+            "name": "Always",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "reject",
+            "name": "Reject",
+            "kind": "reject_once"
+          }
+        ]
+      },
+      "expect": {
+        "allowed": true,
+        "reason": "it only looks",
+        "response": {
+          "outcome": {
+            "outcome": "selected",
+            "optionId": "allow"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "access": "read",
+        "folder": "/w/own",
+        "tool_call": {
+          "kind": "edit",
+          "locations": [
+            {
+              "path": "/w/own/a.txt"
+            }
+          ]
+        },
+        "options": [
+          {
+            "optionId": "allow",
+            "name": "Allow",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "always",
+            "name": "Always",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "reject",
+            "name": "Reject",
+            "kind": "reject_once"
+          }
+        ]
+      },
+      "expect": {
+        "allowed": false,
+        "reason": "the task only reads its folder",
+        "response": {
+          "outcome": {
+            "outcome": "selected",
+            "optionId": "reject"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "access": "write",
+        "folder": "/w/own",
+        "tool_call": {
+          "kind": "edit",
+          "locations": [
+            {
+              "path": "/w/own/a.txt"
+            }
+          ]
+        },
+        "options": [
+          {
+            "optionId": "allow",
+            "name": "Allow",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "always",
+            "name": "Always",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "reject",
+            "name": "Reject",
+            "kind": "reject_once"
+          }
+        ]
+      },
+      "expect": {
+        "allowed": true,
+        "reason": "inside the task's folder",
+        "response": {
+          "outcome": {
+            "outcome": "selected",
+            "optionId": "allow"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "access": "write",
+        "folder": "/w/own",
+        "tool_call": {
+          "kind": "move",
+          "locations": [
+            {
+              "path": "/w/own/a.txt"
+            },
+            {
+              "path": "/w/owner/b.txt"
+            }
+          ]
+        },
+        "options": [
+          {
+            "optionId": "allow",
+            "name": "Allow",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "always",
+            "name": "Always",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "reject",
+            "name": "Reject",
+            "kind": "reject_once"
+          }
+        ]
+      },
+      "expect": {
+        "allowed": false,
+        "reason": "outside the task's folder: /w/owner/b.txt",
+        "response": {
+          "outcome": {
+            "outcome": "selected",
+            "optionId": "reject"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "access": "write",
+        "folder": "/w/own",
+        "tool_call": {
+          "kind": "delete"
+        },
+        "options": [
+          {
+            "optionId": "allow",
+            "name": "Allow",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "always",
+            "name": "Always",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "reject",
+            "name": "Reject",
+            "kind": "reject_once"
+          }
+        ]
+      },
+      "expect": {
+        "allowed": false,
+        "reason": "it doesn't say which files it would change",
+        "response": {
+          "outcome": {
+            "outcome": "selected",
+            "optionId": "reject"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "access": "write",
+        "folder": "/w/own",
+        "tool_call": {
+          "kind": "execute",
+          "title": "python plot.py"
+        },
+        "options": [
+          {
+            "optionId": "allow",
+            "name": "Allow",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "always",
+            "name": "Always",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "reject",
+            "name": "Reject",
+            "kind": "reject_once"
+          }
+        ]
+      },
+      "expect": {
+        "allowed": false,
+        "reason": "tasks don't run commands yet",
+        "response": {
+          "outcome": {
+            "outcome": "selected",
+            "optionId": "reject"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "access": "write",
+        "folder": "/w/own",
+        "tool_call": {
+          "kind": "switch_mode"
+        },
+        "options": [
+          {
+            "optionId": "allow",
+            "name": "Allow",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "always",
+            "name": "Always",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "reject",
+            "name": "Reject",
+            "kind": "reject_once"
+          }
+        ]
+      },
+      "expect": {
+        "allowed": false,
+        "reason": "a switch_mode tool isn't allowed",
+        "response": {
+          "outcome": {
+            "outcome": "selected",
+            "optionId": "reject"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "access": "write",
+        "folder": "/w/own",
+        "tool_call": {
+          "kind": "edit",
+          "locations": [
+            {
+              "path": "/w/own/a.txt"
+            }
+          ]
+        },
+        "options": [
+          {
+            "optionId": "always",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "no",
+            "kind": "reject_always"
+          }
+        ]
+      },
+      "expect": {
+        "allowed": true,
+        "reason": "inside the task's folder",
+        "response": {
+          "outcome": {
+            "outcome": "selected",
+            "optionId": "always"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "access": "read",
+        "folder": "/w/own",
+        "tool_call": {
+          "kind": "edit",
+          "locations": [
+            {
+              "path": "/w/own/a.txt"
+            }
+          ]
+        },
+        "options": [
+          {
+            "optionId": "allow",
+            "kind": "allow_once"
+          }
+        ]
+      },
+      "expect": {
+        "allowed": false,
+        "reason": "the task only reads its folder",
+        "response": {
+          "outcome": {
+            "outcome": "cancelled"
+          }
+        }
+      }
+    }
+  ]
+}

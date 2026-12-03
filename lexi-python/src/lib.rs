@@ -567,9 +567,31 @@ fn validate_driver<'py>(
     )
 }
 
+#[pyfunction]
+fn acp_permission<'py>(
+    py: Python<'py>,
+    request: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    to_py(py, &lexi_core::acp_permission(&from_py(request)?))
+}
+
+#[pyfunction]
+fn acp_update<'py>(
+    py: Python<'py>,
+    update: &Bound<'py, PyAny>,
+    folder: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    to_py(
+        py,
+        &Value::Array(lexi_core::acp_update(&from_py(update)?, folder)),
+    )
+}
+
 #[pymodule]
 fn _lexi(m: &Bound<'_, PyModule>) -> PyResult<()> {
     host::register(m)?;
+    m.add_function(wrap_pyfunction!(acp_permission, m)?)?;
+    m.add_function(wrap_pyfunction!(acp_update, m)?)?;
     m.add_function(wrap_pyfunction!(agent_invocation, m)?)?;
     m.add_function(wrap_pyfunction!(agent_events, m)?)?;
     m.add_function(wrap_pyfunction!(validate_driver, m)?)?;

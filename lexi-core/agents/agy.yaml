@@ -1,0 +1,16 @@
+# Google's Antigravity CLI, which speaks the Agent Client Protocol itself
+# (`agy acp`; docs/agent-abstraction.md §6.1). Built from the ACP v1 spec;
+# not yet checked against a real run. Its own sign-in.
+name: agy
+title: Antigravity CLI
+description: "Google's Antigravity CLI, over ACP (agy acp)"
+kind: acp
+command: [agy, acp]
+detect:
+  version: [agy, --version]
+models: []
+setup:
+  signin: agy
+  steps:
+    - "Install the Antigravity CLI (see https://antigravity.google/docs/cli)."
+    - "Sign in: run `agy` once in a terminal."

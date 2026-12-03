@@ -11,6 +11,7 @@
 //! add agents of its own (`claude-opus: {driver: claude-code, model:
 //! opus}`). Nothing is seeded: a new shipped driver shows up by itself.
 
+mod acp;
 mod run;
 mod tasks;
 
@@ -36,6 +37,19 @@ const SHIPPED: &[(&str, &str)] = &[
         "codex",
         include_str!("../../../lexi-core/agents/codex.yaml"),
     ),
+    (
+        "claude-code-acp",
+        include_str!("../../../lexi-core/agents/claude-code-acp.yaml"),
+    ),
+    (
+        "codex-acp",
+        include_str!("../../../lexi-core/agents/codex-acp.yaml"),
+    ),
+    (
+        "gemini",
+        include_str!("../../../lexi-core/agents/gemini.yaml"),
+    ),
+    ("agy", include_str!("../../../lexi-core/agents/agy.yaml")),
 ];
 
 fn agents_dir() -> PathBuf {
@@ -253,7 +267,14 @@ async fn agent_row(name: &str, entry: &Value, d: &Value) -> Value {
                 .filter_map(|v| v.as_str().map(String::from))
                 .collect()
         };
-        let version = run::probe(&argv("version"), &env_remove).await;
+        // Installed: its command is there (an ACP agent can't just be run:
+        // it waits for messages) and its version check passes.
+        let program = row["command"][0].as_str().unwrap_or_default().to_string();
+        let version = if run::on_path(&program) {
+            run::probe(&argv("version"), &env_remove).await
+        } else {
+            None
+        };
         let signed_in = match (&version, argv("signed_in")) {
             (Some(_), a) if !a.is_empty() => Some(run::probe(&a, &env_remove).await.is_some()),
             _ => None,
