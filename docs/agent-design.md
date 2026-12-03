@@ -1,6 +1,6 @@
 # Agents as Session Participants — Design
 
-**Status:** accepted · 2026-11-29 · §14 answered as proposed · A1 (Claude Code, read-only) and A2 (Codex) implemented
+**Status:** replaced · 2026-12-02 by [agent-abstraction.md](agent-abstraction.md): agents get a layer of their own and leave chat sessions. A1–A3.5 were built on this design; what's reused, moved or removed is in agent-abstraction.md §10.
 **Scope:** coding agents (Claude Code, Codex, later others) as participants in
 a chat session, beside plain models: how Lexi runs them, where they work,
 what they see, what comes back, and how they're judged, in the runtime
