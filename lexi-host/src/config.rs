@@ -1415,6 +1415,47 @@ fn key_file(provider: &str, api: Option<&str>) -> String {
     Slot::new(provider, api).file()
 }
 
+/// The coding agents that were providers before they got a layer of their
+/// own (`docs/agent-abstraction.md` §10): their templates are gone, so an
+/// entry built on one can't load.
+const RETIRED_AGENT_TEMPLATES: [&str; 2] = ["claude-code", "codex"];
+
+/// Take out providers-config.yaml entries built on a retired agent template
+/// (`claude-code`, `codex`), after a backup: what was done, as notices.
+pub(crate) fn drop_agent_providers(home: &Path) -> Vec<String> {
+    let Ok(mut doc) = read_providers_doc(home) else {
+        return Vec::new();
+    };
+    let gone: Vec<String> = providers_mut(&mut doc)
+        .iter()
+        .filter(|(_, e)| {
+            e.get("template")
+                .and_then(Value::as_str)
+                .is_some_and(|t| RETIRED_AGENT_TEMPLATES.contains(&t))
+        })
+        .map(|(k, _)| k.clone())
+        .collect();
+    if gone.is_empty() {
+        return Vec::new();
+    }
+    let backup = match backup_providers_config(home) {
+        Ok(b) => b,
+        Err(_) => return Vec::new(),
+    };
+    for name in &gone {
+        providers_mut(&mut doc).remove(name);
+    }
+    if write_yaml(&providers_config_path(home), &Value::Object(doc)).is_err() {
+        return Vec::new();
+    }
+    vec![format!(
+        "Removed the coding-agent provider{} {} from providers-config.yaml: agents are no longer providers or chat participants (docs/agent-abstraction.md). The old file is {}.",
+        if gone.len() == 1 { "" } else { "s" },
+        gone.join(", "),
+        backup.display()
+    )]
+}
+
 /// One-time upgrades of an older config's `api_key` lists (best effort):
 /// - an entry still in the old single form with a key file
 ///   (`providers/<name>/api-key`, which older versions read first) gets

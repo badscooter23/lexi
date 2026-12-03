@@ -1,6 +1,6 @@
 # Agents as Session Participants — Design
 
-**Status:** proposed · 2026-11-29 · open questions in §14
+**Status:** accepted · 2026-11-29 · §14 answered as proposed · A1 (Claude Code, read-only) and A2 (Codex) implemented
 **Scope:** coding agents (Claude Code, Codex, later others) as participants in
 a chat session, beside plain models: how Lexi runs them, where they work,
 what they see, what comes back, and how they're judged, in the runtime
@@ -429,11 +429,236 @@ on the maintainer's own sign-ins.
 |---|---|
 | **A1** | The process transport (engine + host), the Claude Code definition and template, `read` access in the session's folder, steps and answer, resume, Stop, the time limit, sign-in env handling; CLI and Python; the app's agent pick, folder and steps. Fake-CLI tests |
 | **A2** | Codex (definition and template only, if A1's transport holds), verifying `thread_id` = the resume id |
-| **A3** | `write` access: worktrees, per-turn diffs, Apply, cleanup and retention, the judge reading diffs |
+| **A3** | `write` access: worktrees, per-turn diffs, Apply, cleanup and retention, the judge reading diffs (§13.3) |
+| **A3.5** | Agents in a chat: no workspace needed (a folder of their own), the pictures and files they make attached to their replies (§13.4) |
 | **A4** | Lexi keys for agents (§6), `lexi agents`, setup in the Providers tab, `agents_parallel` |
 
 Then the session plan's step 7 (the scoreboard, now counting agents too) and
 step 8 (attachments, for models and agents).
+
+### 13.1 As built: A1
+
+- **Engine:** `lexi_core::agent` (`agent_invocation`, `agent_events`,
+  `validate_process_definition`); the definition format is in
+  `docs/spec/api-definition-v0.md` §11. `kind:agent` joins the tag vocabulary.
+- **Claude Code:** `lexi-core/apis/claude-code.yaml` and the
+  `lexi-core/providers/claude-code.yaml` template.
+  - The message goes on stdin, not as an argument, so a message that
+    starts with `-` or is very long is safe.
+  - `--include-partial-messages` gives live text.
+  - `--permission-prompts none` denies anything that would need approval.
+  - `read` maps to `--permission-mode plan`.
+  - Settings: `max_budget_usd`, `max_turns`, `effort`.
+  - Naming `claude-code` in a session adds its provider (`{template:
+    claude-code}`) when there's none.
+  - An agent provider is ready without a key (`key_names`: `agent: true`,
+    `uses: {signin: true}`).
+- **Running it:** `lexi_host::agent`.
+  - The run's process group is ended when the turn is stopped or times
+    out (on Windows, the process).
+  - `request_timeout` limits how long it may go without sending anything.
+  - Step labels lose the workspace's path and are cut to 120 characters.
+  - `list_agents` runs each CLI's version and sign-in checks (`lexi
+    agents`, `lexi.agents.list()`, `GET /api/agents`).
+- **Sessions:**
+  - A participant's `kind: agent`; the session's `workspace: {path,
+    access}` is `read` only for now, and `~/` is expanded.
+  - The agent is sent the new message alone, the carried answer first when
+    it was someone else's, or the conversation so far on its first run
+    (summary included).
+  - The reply gets `steps`, `denied`, and `agent: {session_id, workspace,
+    access, turns, cost_usd (this turn), cost_total}`.
+  - The judge reads up to 40 steps.
+  - Agents are left out of `session usage` (`agents: [label]`) and of
+    summaries, and can't judge or synthesize.
+- **Surfaces:**
+  - CLI: `session new|edit --workspace`, steps on stderr while `send`
+    runs, `lexi agents`.
+  - Python: `workspace=`, `lexi.agents`.
+  - App: agents in the pick dialog (🤖, sign-in hint, the CLI's model
+    aliases), a workspace line with **Choose…/Change…**, live steps, "What
+    it did", denials, the ⚙ agent settings.
+- **Tests:**
+  - `lexi-cli-rs/tests/agents.rs` and a Python runtime test with a fake
+    `claude` (`tests/fixtures/fake_claude.py`), checking the command line,
+    the folder, resume, cost per turn, the carried answer, the judge's
+    input, failures (a crash, an error result, a denial, silence) and that
+    Lexi's key doesn't reach it.
+  - Conformance: `conformance/cases/agent/claude-code.json`.
+- **Not yet:** images to agents (a warning says so), and killing a Windows
+  run's child processes (a job object).
+
+### 13.2 As built: A2
+
+- **Codex** is a definition and a template only (`lexi-core/apis/codex.yaml`,
+  `lexi-core/providers/codex.yaml`); the A1 transport held. The command is
+  `codex exec --sandbox read-only [resume <thread_id>] --json
+  --skip-git-repo-check [--model M] [-c model_reasoning_effort=E] -`, with
+  the message on stdin.
+  - `--sandbox` goes before `resume`, and the rest after: `exec resume`
+    has its own `--json`, `--model` and `--skip-git-repo-check`, but no
+    `--sandbox`.
+  - The next turn resumes the `thread_id` from `thread.started`.
+    `codex exec resume` takes "a conversation/session id (UUID)", and
+    thread ids are UUIDs. A real run should confirm it's the same id.
+  - Steps: commands, file changes, MCP tool calls and web searches.
+  - The answer is the last `agent_message`. Codex sends whole messages,
+    which now also go out live.
+  - Usage comes from `turn.completed`. `turn.failed` and `error` are the
+    failure.
+  - `CODEX_API_KEY` and `OPENAI_API_KEY` are removed from its environment,
+    so it uses `codex login`.
+- **Engine additions**, all in `docs/spec/api-definition-v0.md` §11:
+  - an `args` entry with only a `flag` is always passed;
+  - `format` shapes a value (`model_reasoning_effort={}`);
+  - `prompt.arg` adds `-` for a CLI that reads stdin only when told to.
+- **Sign-in hints:** each template's `setup.signin` (`claude auth login`,
+  `codex login`) is the hint in `lexi agents` and the app.
+- **Tests:** a fake `codex` (`tests/fixtures/fake_codex.py`) beside the fake
+  `claude`. It checks the exact command line for a first and a resumed run,
+  that Lexi's OpenAI and Codex keys don't reach it, the whole-message
+  answer and a failed turn. Conformance: `conformance/cases/agent/codex.json`.
+
+### 13.3 As built: A3
+
+- **Write access:** `workspace: {path, access: write}` (CLI `--access
+  write`, Python `access="write"`, the app's **Make changes**). It's
+  refused unless the folder is in a git repository with a commit. `{access}`
+  alone changes the access of the folder already set.
+- **Worktrees** (§4.2; §14.1 as proposed): each agent works in
+  `sessions/<id>/work/<pid>` on branch `lexi/<id>/<pid>`, made before its
+  first write turn, one at a time.
+  - They start from `workspace.base`, the repository's HEAD when the
+    session's first worktree is made, kept with `workspace.repo` (the top
+    level). Uncommitted changes in your folder aren't in them.
+  - A workspace that's a folder inside a repository maps to the same folder
+    inside the worktree.
+  - Lexi runs `git` itself (`lexi_host::git`): with the repository's hooks
+    off (`core.hooksPath` set to a folder that doesn't exist) and without
+    the `GIT_*` variables that point at another repository.
+- **Changes** (§4.3): after each run, failed runs included, Lexi commits
+  everything in the worktree (`lexi: turn N (label)`, by `Lexi
+  <lexi@localhost>`, unsigned, `--no-verify`). It saves the diff
+  (`--binary`, no rename detection) as `files/t<N>-<pid>.diff`, the reply's
+  artifact `{type: diff, path, files, insertions, deletions, paths, commit,
+  parent}`. A run that changed nothing has none.
+- **Apply** (`apply_changes`; `session apply --with P [--turn N]
+  [--dry-run]`, `lexi.sessions.apply`, the reply's **Apply…**):
+  - Its scope is everything the agent changed up to that turn that isn't in
+    your folder yet: from the participant's `applied.commit`, else its
+    first diff's parent, to its last diff's commit at or before the turn.
+    So applying turn 1 and then turn 3 adds only turns 2 and 3.
+  - It runs `git apply` at the repository's top, after `git apply --check`.
+    That check stands in for "refused if the workspace has uncommitted
+    changes in those files": it refuses only when the changes don't apply
+    cleanly. Your edits elsewhere in the same files don't block it, and the
+    earlier Apply's uncommitted changes don't block the next.
+  - Nothing is committed: the changes are left for you to review.
+  - The app runs a dry run first and names the files in its confirmation.
+- **The judge** (§8) reads each diff after the steps, cut to
+  `agent_diff_chars` (config.json, default 20,000). The judge's
+  instructions weigh changes ("a working, minimal change beats a long
+  explanation").
+- **The carried reply** (§5.2): when another agent's reply is carried, the
+  next message says what it changed in its own copy, and that this
+  agent's copy doesn't have those changes (§14.3 as proposed).
+- **Cleanup** (§4.4): deleting a session (by hand or by retention) removes
+  its worktrees and branches (`git worktree remove --force`, `branch -D`,
+  `worktree prune`). Removing an agent removes its own; changing the
+  workspace folder removes them all, since they belong to the old
+  repository. A worktree is part of the session's size on disk.
+  `new --from` takes the folder and the access but not the worktrees.
+- **App:** the folder dialog's Read only / Make changes; the workspace
+  line says "(each changes its own copy)". A reply's 📝 **Changes** lists
+  the files, with the diff, coloured, loaded when opened (`POST
+  /api/sessions/file` returns a diff's text). **Apply…** becomes "✓ In
+  your folder" once applied.
+- **Tests:** the fake `claude` and `codex` write files (`WRITE PATH TEXT`)
+  when given write access. `agents.rs` checks:
+  - the worktrees, the command lines (`acceptEdits`, `workspace-write`)
+    and the diffs;
+  - that your folder is untouched;
+  - the judge's input;
+  - a dry run, Apply, "already applied", a clash refused with nothing
+    changed, a later turn applying only what's new, and the carried
+    agent's changes named;
+  - cleanup on delete, and write refused outside git.
+
+  There's also a Python test.
+- **Not yet:** the "Let agents work in ~/proj?" trust prompt (§12), an
+  **Open folder** button for a worktree, "everyone continue from this"
+  (§14.3), and `agents_parallel` (A4).
+
+### 13.4 As built: A3.5 — agents in a chat
+
+Trying agents on questions that aren't about code ("How tall is the Empire
+State Building? Answer with text and a picture, with comparisons") showed
+three mismatches:
+
+- They couldn't run without a workspace, so a plain question needed a
+  project folder.
+- In a read-only folder they can't make anything: Claude Code runs in plan
+  mode, and Codex in a read-only sandbox, so a picture was impossible.
+- With write access, a picture became a change to **Apply** to your code.
+
+What was built:
+
+- **No workspace, a folder of its own.** In a session without a workspace,
+  each agent works in `sessions/<id>/own/<pid>`, which starts empty and is
+  kept across turns. It may write there: `access` is `write` for its command
+  line (`acceptEdits`, `workspace-write`), without git, worktrees or diffs.
+  The reply's `agent` has `folder` and `workspace: null`.
+- **What it makes comes with its answer.** Before a run, Lexi notes every
+  file in the folder (its length and modification time; hidden files,
+  `node_modules` and `__pycache__` are left out). After it, failed runs
+  included, each new or changed file is copied to
+  `files/t<N>-<pid>-<name>` and attached to the reply:
+  - pictures (PNG, JPEG, GIF, WebP, SVG) as `{type: image, path,
+    media_type, name}`;
+  - anything else as `{type: file, path, name, size}`.
+
+  At most 20 files are attached, each up to 20 MB; a warning names any
+  left out. Turn 1's copy stays as it was when turn 2 changes the file.
+- **It's told.** The first time it runs in its folder, the message starts
+  with a note: it's answering in a chat beside other assistants, its last
+  message is the answer, and a picture or a file saved in its folder is
+  shown with the answer. Resumed runs don't repeat it.
+- **A session belongs to its folder.** An agent resumes its last session
+  only when that ran in the same folder (`request.workdir`). After the
+  session's folder changes (own folder → a workspace, or one workspace →
+  another), it starts afresh and is sent the conversation so far.
+- **Judging and carrying:**
+  - An SVG drawing and a text file go to the judge and the synthesizer as
+    their text ("The picture it drew, as SVG, chart.svg (as data):"), cut
+    at `agent_diff_chars`. So a judge without `in:image` can still compare
+    them.
+  - Raster pictures go as images, as an image model's do.
+  - In the conversation, files are notes (`[image: chart.svg]`, `[file:
+    heights.csv]`); raster pictures also go to models that take images.
+- **Cleanup:** removing an agent removes its folder; deleting the session
+  removes everything.
+- **App:**
+  - The workspace line says "No project: each agent answers in a folder of
+    its own…", with **Choose a project…**. Adding an agent no longer asks
+    for a folder.
+  - In the folder dialog, an empty folder means no project.
+  - Pictures show inline in the reply (`/api/sessions/file` serves SVG as
+    `image/svg+xml`, drawn by an `<img>`, so its scripts don't run). Other
+    files are 📎 rows with **Show** (in Finder).
+- **CLI:** the participants line says "agents work in folders of their own
+  (no project)"; replies list `[saved image: PATH]` / `[saved file: PATH]`.
+  `--workspace none` goes back to no project.
+- **Tests:** `agents.rs` checks the folders, both agents' command lines and
+  the note; the attached SVG and text file and their copies; the judge
+  reading them as data; turn 2 resuming in the same folder and attaching
+  only what changed; and removal.
+- **Not yet:**
+  - A session with a read-only workspace still can't make pictures (plan
+    mode can't write anywhere). That needs a separate output folder there
+    (Claude Code's `--add-dir` can't write in plan mode).
+  - Claude Code with `acceptEdits` can write files but not run commands
+    (they'd ask for approval, which is refused). So its charts are drawn
+    as SVG, while Codex can run a script in its folder.
 
 ## 14. Open questions
 

@@ -1162,6 +1162,29 @@ async fn run_participant<F: FnMut(SessionEvent)>(
     on_event: &Mutex<F>,
 ) -> Value {
     let pid = p["id"].as_str().unwrap_or_default().to_string();
+    if p["kind"] == "agent" {
+        // A session from when coding agents could take part: they have a
+        // layer of their own now (docs/agent-abstraction.md §10).
+        let label = p["label"].as_str().unwrap_or_default().to_string();
+        if let Ok(mut f) = on_event.lock() {
+            f(SessionEvent::Started {
+                participant: pid.clone(),
+                label: label.clone(),
+            });
+        }
+        let now = now_iso();
+        return json!({
+            "participant": pid,
+            "label": label,
+            "provider": p["provider"],
+            "key": p["key"],
+            "status": "error",
+            "error": format!("{label} is a coding agent, and agents no longer take part in chat sessions (docs/agent-abstraction.md): remove it from this session"),
+            "started": now,
+            "finished": now,
+            "stats": { "total_ms": 0 },
+        });
+    }
     let tools = wanted_tools(s, p);
     let (images, takes_thread, _, _) = participant_caps(p);
     let thread = if takes_thread {
