@@ -1,0 +1,37 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Lexi Code",
+  "version": "0.3.0",
+  "identifier": "com.lexi.code",
+  "build": {
+    "frontendDist": "./frontend"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "Lexi Code",
+        "width": 1180,
+        "height": 800
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "../lexi-desktop/icons/32x32.png",
+      "../lexi-desktop/icons/128x128.png",
+      "../lexi-desktop/icons/128x128@2x.png",
+      "../lexi-desktop/icons/icon.icns",
+      "../lexi-desktop/icons/icon.ico"
+    ],
+    "category": "DeveloperTool",
+    "shortDescription": "Give coding agents tasks, and work with what they do.",
+    "longDescription": "Lexi Code — a desktop app for coding agents (Claude Code, Codex, Gemini CLI, Antigravity): tasks with live steps, their answers and changes, over the Rust lexi-host runtime. No Node, no Python, no server.",
+    "copyright": "MIT"
+  }
+}

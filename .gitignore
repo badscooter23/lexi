@@ -34,6 +34,7 @@ providers/*/api-key.old
 
 # Tauri generated
 lexi-desktop/gen/
+lexi-code/gen/
 
 # The Python extension maturin builds in place (`maturin develop`, `pip install -e`)
 lexi-python/python/lexi/_lexi*.so
