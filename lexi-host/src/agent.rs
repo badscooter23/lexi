@@ -184,10 +184,6 @@ pub(crate) async fn run_agent<F: FnMut(AgentEvent)>(
                 }
                 Some("text") => {
                     if let Some(t) = ev["text"].as_str() {
-                        // A CLI that sends whole messages (no deltas): shown
-                        // as they come, the last one the answer.
-                        let sep = if texts.is_empty() { "" } else { "\n\n" };
-                        on_event(AgentEvent::Delta(format!("{sep}{t}")));
                         texts.push(t.to_string());
                     }
                 }

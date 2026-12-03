@@ -12,9 +12,7 @@
 //!   - { flag: --model, from: model }
 //!   - { flag: --permission-mode, from: access, map: { read: plan } }
 //!   - { before: [resume], from: agent_session }   # positional
-//!   - { flag: -c, from: settings.effort, format: "model_reasoning_effort={}" }
-//!   - { flag: --json }                            # always
-//! prompt: { as: stdin }      # or { as: last_arg }; `arg: "-"` also passes `-`
+//! prompt: { as: stdin }      # or { as: last_arg }
 //! env: { remove: [ANTHROPIC_API_KEY] }
 //! events:
 //!   session_id: { match: { type: system }, path: session_id }
@@ -81,10 +79,6 @@ pub fn agent_invocation(def: &Value, req: &Value) -> Result<Value, String> {
         .flatten()
     {
         let Some(from) = spec.get("from").and_then(Value::as_str) else {
-            // No `from`: always there.
-            if let Some(flag) = spec.get("flag").and_then(Value::as_str) {
-                argv.push(flag.to_string());
-            }
             continue;
         };
         let Some(mut value) = arg_text(get_path(req, from)) else {
@@ -105,9 +99,6 @@ pub fn agent_invocation(def: &Value, req: &Value) -> Result<Value, String> {
                     ));
                 }
             }
-        }
-        if let Some(f) = spec.get("format").and_then(Value::as_str) {
-            value = f.replace("{}", &value);
         }
         if let Some(flag) = spec.get("flag").and_then(Value::as_str) {
             argv.push(flag.to_string());
@@ -142,13 +133,7 @@ pub fn agent_invocation(def: &Value, req: &Value) -> Result<Value, String> {
             .as_array_mut()
             .unwrap()
             .push(Value::from(message)),
-        "stdin" => {
-            // Some CLIs read stdin only when told to (`-`).
-            if let Some(a) = def.pointer("/prompt/arg").and_then(Value::as_str) {
-                out["argv"].as_array_mut().unwrap().push(Value::from(a));
-            }
-            out["stdin"] = Value::from(message)
-        }
+        "stdin" => out["stdin"] = Value::from(message),
         other => return Err(format!("{name}: unknown prompt.as {other:?}")),
     }
     Ok(out)
@@ -368,11 +353,9 @@ pub fn validate_process_definition(def: &Value) -> Vec<String> {
             None => errors.push("'args' must be a list.".into()),
             Some(a) => {
                 for (i, spec) in a.iter().enumerate() {
-                    let from = spec.get("from").and_then(Value::as_str).is_some();
-                    let flag = spec.get("flag").and_then(Value::as_str).is_some();
-                    if !from && !flag {
+                    if spec.get("from").and_then(Value::as_str).is_none() {
                         errors.push(format!(
-                            "'args[{i}]' needs 'from' (the request value it passes) or a 'flag' (always passed)."
+                            "'args[{i}]' needs 'from' (the request value it passes)."
                         ));
                     }
                 }

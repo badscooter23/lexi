@@ -9730,7 +9730,7 @@
           hintEl.textContent = a.installed === false
             ? `🤖 ${a.title || prov.name} isn't installed: ${((a.setup && a.setup.steps) || [])[0] || ''}`
             : a.signed_in === false
-              ? `🤖 ${a.title || prov.name} isn't signed in: run ${(a.setup && a.setup.signin) || 'its sign-in'} in a terminal.`
+              ? `🤖 ${a.title || prov.name} isn't signed in: run its sign-in (${prov.name === 'claude-code' ? 'claude auth login' : 'see lexi agents'}) in a terminal.`
               : `🤖 A coding agent: it works in the session's folder (it reads it, and runs read-only commands there), with its own sign-in — no API key. Its runs count against that account.`;
           return;
         }

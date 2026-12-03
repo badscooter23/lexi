@@ -1382,10 +1382,7 @@ pub(crate) async fn agents(io: &mut Io<'_>) -> u8 {
                 },
                 match a["signed_in"].as_bool() {
                     Some(true) => "yes".to_string(),
-                    Some(false) => match a["setup"]["signin"].as_str() {
-                        Some(cmd) => format!("no: run `{cmd}`"),
-                        None => "no: run its sign-in".to_string(),
-                    },
+                    Some(false) => "no: run its sign-in".to_string(),
                     None => "—".to_string(),
                 },
                 a["providers"]
@@ -1423,13 +1420,8 @@ pub(crate) async fn agents(io: &mut Io<'_>) -> u8 {
             }
         }
     }
-    let names: Vec<String> = list
-        .iter()
-        .map(|a| format!("--with {}", scalar(a.get("name"))))
-        .collect();
-    human.push_str(&format!(
-        "\nUse them in a session: lexi session new {} --workspace .  (each uses its own sign-in, not an API key)",
-        names.join(" ")
-    ));
+    human.push_str(
+        "\nUse one in a session: lexi session new --with claude-code --workspace .  (it uses its own sign-in, not an API key)",
+    );
     io.result(human, Value::Array(list))
 }

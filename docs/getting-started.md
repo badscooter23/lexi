@@ -239,19 +239,19 @@ session new --from 20261128-153012-4f2a      # start over from a summary, with t
 
 ### Coding agents in a session
 
-A participant can be a coding agent: **Claude Code** or OpenAI's **Codex**. It doesn't just answer from
+A participant can be a coding agent, **Claude Code**. It doesn't just answer from
 what it's sent: it reads your project, runs read-only commands there (a test, a
 search) and then answers, and the judge compares its answer with the models'.
 
 ```bash
 agents                                                        # is Claude Code installed and signed in?
-session new --with claude-code --with codex --with anthropic --judge openai --workspace ~/projects/my-app
+session new --with claude-code --with anthropic --judge openai --workspace ~/projects/my-app
 session send "Why does the upload retry test fail on Windows?" # the agent's steps print as it works
 ```
 
-Each runs the command you installed (`claude`, `codex`), signed in the way you
-signed in to it (`claude auth login`; `codex login` with ChatGPT or a key) — not
-with Lexi's Anthropic or OpenAI key, which Lexi keeps out of its way. Each turn it resumes its own
+It runs the `claude` command you installed, signed in the way you signed in to it
+(`claude auth login`, your Claude subscription or Console account) — not with
+Lexi's Anthropic key, which Lexi keeps out of its way. Each turn it resumes its own
 conversation; it can only read the workspace, and anything it would need your
 approval for is refused and listed. Its settings (`--set p1:max_budget_usd=2`,
 `max_turns`, `effort`) bound a run. See `docs/agent-design.md`.
