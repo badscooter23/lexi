@@ -340,7 +340,7 @@ the coding app.
 | **G2** | `lexi_host::agents`: `agents.yaml`, drivers in `lexi-core/agents/` (the exec drivers moved), tasks with `own` and `read` folders, billing (§5), `agents_parallel`; CLI `lexi agents …`, Python `lexi.agents` |
 | **G3** | The ACP driver with permission answers by access, and ACP definitions for Claude Code, Codex, `agy` and Gemini CLI. Tests use a fake ACP agent |
 | **G4** | `copy` folders (worktrees, diffs, Apply), the trust prompt, several agents on one task with a judge |
-| **G5** | Design the coding app |
+| **G5** | Design the coding app: [coding-app-design.md](coding-app-design.md) |
 
 ## 13. Open questions
 
