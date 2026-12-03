@@ -1083,7 +1083,9 @@ async fn several_agents_take_the_same_task_and_a_model_judges_them() {
     let j2 = ok(&env, &["agents", "judge"]).await;
     assert_eq!(j2["status"], "done");
     let list = ok(&env, &["agents", "comparisons", "list"]).await;
-    assert_eq!(list[0]["best"], json!(best_agent));
+    // (Labels are shuffled again, so the best may change: it's the latest.)
+    let best_now = j2["agents"][j2["best"].as_str().unwrap()].clone();
+    assert_eq!(list[0]["best"], best_now);
     let id = c["id"].as_str().unwrap();
     let r = ok(&env, &["agents", "comparisons", "rm", id]).await;
     assert_eq!(r["tasks"].as_array().unwrap().len(), 2);
