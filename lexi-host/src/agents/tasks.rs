@@ -300,15 +300,19 @@ async fn run_turn<F: FnMut(AgentEvent)>(
     let key = billing
         .as_ref()
         .map(|(var, value, _)| (var.as_str(), value.as_str()));
-    let result = run::run_agent(&d, &req, key, |ev| {
+    let on_run_event = |ev: AgentEvent| {
         if matches!(ev, AgentEvent::Delta(_)) {
             if let Ok(mut f) = first.lock() {
                 f.get_or_insert_with(Instant::now);
             }
         }
         emit(ev);
-    })
-    .await;
+    };
+    let result = if d["kind"] == "acp" {
+        super::acp::run_acp(&d, &req, key, on_run_event).await
+    } else {
+        run::run_agent(&d, &req, key, on_run_event).await
+    };
     let mut warnings = Vec::new();
     match result {
         Err(e) => {
@@ -341,6 +345,11 @@ async fn run_turn<F: FnMut(AgentEvent)>(
             turn["usage"] = Value::Object(usage);
             if let Some(dn) = meta["denied"].as_array().filter(|d| !d.is_empty()) {
                 turn["denied"] = Value::Array(dn.clone());
+            }
+            for w in out["warnings"].as_array().into_iter().flatten() {
+                if let Some(w) = w.as_str() {
+                    warnings.push(w.to_string());
+                }
             }
             match out["error"].as_str() {
                 Some(e) => {

@@ -56,6 +56,7 @@ UPLOAD = _cases("upload")
 STREAM = _cases("stream")
 MODEL = _cases("model")
 AGENT = _cases("agent")
+ACP = _cases("acp")
 
 
 @pytest.mark.parametrize("path", REQUEST, ids=[_id(p) for p in REQUEST])
@@ -257,3 +258,12 @@ def test_agent(path: Path) -> None:
             lexi.agent_invocation(driver, inv["request"])
     for i, ln in enumerate(case["lines"]):
         assert lexi.agent_events(driver, ln["line"]) == ln["expect"], f"{case['name']} lines[{i}]"
+
+
+@pytest.mark.parametrize("path", ACP, ids=[_id(p) for p in ACP])
+def test_acp(path: Path) -> None:
+    case = _load_json(path)
+    for i, p in enumerate(case.get("permissions", [])):
+        assert lexi.acp_permission(p["request"]) == p["expect"], f"{case['name']} permissions[{i}]"
+    for i, u in enumerate(case.get("updates", [])):
+        assert lexi.acp_update(u["update"], u["folder"]) == u["expect"], f"{case['name']} updates[{i}]"

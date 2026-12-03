@@ -418,9 +418,11 @@ def test_agents_and_tasks(home, monkeypatch):
     (home / "agents" / "agents.yaml").write_text(
         f"agents:\n  claude-code:\n    command: ['{Path(sys.executable).as_posix()}', '{fake}']\n"
     )
-    names = [a["name"] for a in lexi.agents.list()]
-    assert names == ["claude-code", "codex"]
-    assert [d["name"] for d in lexi.agents.drivers()] == ["claude-code", "codex"]
+    shipped = ["claude-code", "codex", "claude-code-acp", "codex-acp", "gemini", "agy"]
+    assert [a["name"] for a in lexi.agents.list()] == shipped
+    drivers = lexi.agents.drivers()
+    assert [d["name"] for d in drivers] == shipped
+    assert [d["kind"] for d in drivers] == ["exec", "exec", "acp", "acp", "acp", "acp"]
     a = lexi.agents.set("claude-code", model="opus", settings={"effort": "high"})
     assert a["model"] == "opus" and a["settings"] == {"effort": "high"}
     with pytest.raises(lexi.LexiError, match="has no setting"):

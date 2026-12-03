@@ -1,0 +1,18 @@
+# Google's Gemini CLI, which speaks the Agent Client Protocol itself
+# (`gemini --acp`; docs/agent-abstraction.md §6.1). Built from the ACP v1
+# spec; not yet checked against a real run. Its own sign-in (a Google
+# account, or the key it's set up with): Lexi has no Google provider, so it
+# takes no key of Lexi's.
+name: gemini
+title: Gemini CLI
+description: "Google's Gemini CLI, over ACP (gemini --acp)"
+kind: acp
+command: [gemini, --acp]
+detect:
+  version: [gemini, --version]
+models: []
+setup:
+  signin: gemini
+  steps:
+    - "Install Gemini CLI: npm install -g @google/gemini-cli (see https://github.com/google-gemini/gemini-cli)."
+    - "Sign in: run `gemini` once in a terminal and choose how to sign in."

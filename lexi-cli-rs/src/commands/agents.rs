@@ -357,17 +357,30 @@ async fn run_turn(io: &mut Io<'_>, turn: Turn) -> u8 {
     let result = {
         let (out, err) = (&mut *io.out, &mut *io.err);
         let mut streamed = false;
+        // After a step's line, the agent's next text starts a line of its
+        // own: its leading blank lines are left out.
+        let mut after_step = false;
         let on_event = |ev: AgentEvent| {
             if json_mode {
                 return;
             }
             match ev {
                 AgentEvent::Delta(t) => {
+                    let t = if after_step {
+                        t.trim_start_matches(['\n', '\r'])
+                    } else {
+                        t.as_str()
+                    };
+                    if t.is_empty() {
+                        return;
+                    }
+                    after_step = false;
                     let _ = write!(out, "{t}");
                     let _ = out.flush();
                     streamed = true;
                 }
                 AgentEvent::Step(l) => {
+                    after_step = true;
                     if streamed {
                         let _ = writeln!(out);
                         streamed = false;

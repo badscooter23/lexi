@@ -1,0 +1,221 @@
+{
+  "name": "updates",
+  "description": "What a session/update means to Lexi: message text as deltas (with its messageId), a tool call as a step labelled by its title (the task's folder taken off) or kind and location, status changes, usage with a USD cost, a plan; thoughts, replayed user text and mode changes mean nothing.",
+  "updates": [
+    {
+      "folder": "/w/own",
+      "update": {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": "Let me look."
+        },
+        "messageId": "m1"
+      },
+      "expect": [
+        {
+          "kind": "delta",
+          "text": "Let me look.",
+          "message": "m1"
+        }
+      ]
+    },
+    {
+      "folder": "/w/own",
+      "update": {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "image",
+          "data": "x",
+          "mimeType": "image/png"
+        }
+      },
+      "expect": []
+    },
+    {
+      "folder": "/w/own",
+      "update": {
+        "sessionUpdate": "agent_thought_chunk",
+        "content": {
+          "type": "text",
+          "text": "hmm"
+        }
+      },
+      "expect": []
+    },
+    {
+      "folder": "/w/own",
+      "update": {
+        "sessionUpdate": "user_message_chunk",
+        "content": {
+          "type": "text",
+          "text": "earlier"
+        }
+      },
+      "expect": []
+    },
+    {
+      "folder": "/w/own",
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "t1",
+        "title": "Write /w/own/chart.svg",
+        "kind": "edit",
+        "status": "pending",
+        "locations": [
+          {
+            "path": "/w/own/chart.svg"
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "step",
+          "id": "t1",
+          "label": "Write chart.svg",
+          "tool_kind": "edit"
+        }
+      ]
+    },
+    {
+      "folder": "/w/own",
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "t2",
+        "title": "",
+        "kind": "read",
+        "status": "in_progress",
+        "locations": [
+          {
+            "path": "/w/own/README.md"
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "step",
+          "id": "t2",
+          "label": "read README.md",
+          "tool_kind": "read"
+        },
+        {
+          "kind": "tool_status",
+          "id": "t2",
+          "status": "in_progress"
+        }
+      ]
+    },
+    {
+      "folder": "/w/own",
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "t3",
+        "title": "Run   ls\n -la"
+      },
+      "expect": [
+        {
+          "kind": "step",
+          "id": "t3",
+          "label": "Run ls -la",
+          "tool_kind": "other"
+        }
+      ]
+    },
+    {
+      "folder": "/w/own",
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "t1",
+        "status": "completed"
+      },
+      "expect": [
+        {
+          "kind": "tool_status",
+          "id": "t1",
+          "status": "completed"
+        }
+      ]
+    },
+    {
+      "folder": "/w/own",
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "t1",
+        "content": []
+      },
+      "expect": []
+    },
+    {
+      "folder": "/w/own",
+      "update": {
+        "sessionUpdate": "usage_update",
+        "used": 53000,
+        "size": 200000,
+        "cost": {
+          "amount": 0.045,
+          "currency": "USD"
+        }
+      },
+      "expect": [
+        {
+          "kind": "usage",
+          "used": 53000,
+          "size": 200000,
+          "cost_usd": 0.045
+        }
+      ]
+    },
+    {
+      "folder": "/w/own",
+      "update": {
+        "sessionUpdate": "usage_update",
+        "used": 10,
+        "size": 20,
+        "cost": {
+          "amount": 3,
+          "currency": "credits"
+        }
+      },
+      "expect": [
+        {
+          "kind": "usage",
+          "used": 10,
+          "size": 20
+        }
+      ]
+    },
+    {
+      "folder": "/w/own",
+      "update": {
+        "sessionUpdate": "plan",
+        "entries": [
+          {
+            "content": "Look",
+            "priority": "high",
+            "status": "pending"
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "plan",
+          "entries": [
+            {
+              "content": "Look",
+              "priority": "high",
+              "status": "pending"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "folder": "/w/own",
+      "update": {
+        "sessionUpdate": "current_mode_update",
+        "currentModeId": "plan"
+      },
+      "expect": []
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+# OpenAI's Codex over the Agent Client Protocol (docs/agent-abstraction.md
+# §6.1), through its ACP adapter (`codex-acp`, which you install). Built
+# from the ACP v1 spec; not yet checked against a real run of the adapter.
+name: codex-acp
+title: Codex (ACP)
+description: "OpenAI Codex over ACP (the codex-acp adapter)"
+kind: acp
+command: [codex-acp]
+env:
+  remove: [CODEX_API_KEY, OPENAI_API_KEY]
+keys:
+  openai: CODEX_API_KEY
+detect:
+  version: [codex, --version]
+  signed_in: [codex, login, status]
+models: []
+setup:
+  signin: codex login
+  steps:
+    - "Install Codex: npm install -g @openai/codex (see https://developers.openai.com/codex/cli/)."
+    - "Install its ACP adapter, which gives the codex-acp command (npm: @zed-industries/codex-acp, or the agentclientprotocol registry)."
+    - "Sign in: run `codex login` in a terminal."

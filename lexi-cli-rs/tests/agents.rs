@@ -38,10 +38,11 @@ struct Env {
 fn setup() -> Env {
     let home = seeded_home();
     let agents = format!(
-        "agents:\n  claude-code:\n    command: ['{py}', '{c}']\n  codex:\n    command: ['{py}', '{x}']\n",
+        "agents:\n  claude-code:\n    command: ['{py}', '{c}']\n  codex:\n    command: ['{py}', '{x}']\n  claude-code-acp:\n    command: ['{py}', '{a}']\n",
         py = python(),
         c = fixture("fake_claude.py"),
         x = fixture("fake_codex.py"),
+        a = fixture("fake_acp.py"),
     );
     std::fs::create_dir_all(home.path().join("agents")).unwrap();
     std::fs::write(home.path().join("agents/agents.yaml"), agents).unwrap();
@@ -52,7 +53,15 @@ fn setup() -> Env {
 }
 
 async fn lexi_run(env: &Env, args: &[&str]) -> std::process::Output {
+    lexi_run_with(env, args, &[]).await
+}
+
+/// [`lexi_run`] with more environment variables (the fake ACP agent's).
+async fn lexi_run_with(env: &Env, args: &[&str], vars: &[(&str, &str)]) -> std::process::Output {
     let mut cmd = lexi(env.home.path());
+    for (k, v) in vars {
+        cmd.env(k, v);
+    }
     cmd.args(args)
         .env("FAKE_AGENT_LOG", &env.log)
         // Lexi's own keys must not reach the agents (they'd bill them, §5).
@@ -110,7 +119,17 @@ async fn agents_are_configured_in_their_own_file() {
         .iter()
         .map(|a| a["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["claude-code", "codex"]);
+    assert_eq!(
+        names,
+        [
+            "claude-code",
+            "codex",
+            "claude-code-acp",
+            "codex-acp",
+            "gemini",
+            "agy"
+        ]
+    );
     assert_eq!(list[0]["billing"], "signin");
     let drivers = ok(&env, &["agents", "drivers"]).await;
     assert_eq!(drivers[0]["kind"], "exec");
@@ -119,6 +138,25 @@ async fn agents_are_configured_in_their_own_file() {
         json!({ "anthropic": "ANTHROPIC_API_KEY" })
     );
     assert_eq!(drivers[1]["keys"], json!({ "openai": "CODEX_API_KEY" }));
+    assert_eq!(
+        (&drivers[2]["name"], &drivers[2]["kind"]),
+        (&json!("claude-code-acp"), &json!("acp"))
+    );
+    // An ACP agent whose command isn't there isn't installed (it isn't run:
+    // it would wait for messages).
+    let agy = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "agy")
+        .unwrap();
+    if std::process::Command::new("agy")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        assert_eq!(agy["installed"], false, "{agy}");
+    }
 
     // Changing a shipped agent writes only what differs.
     let a = ok(
@@ -530,4 +568,231 @@ async fn tasks_are_kept_up_to_a_limit_and_can_be_deleted() {
     assert!(fails(&env, &["agents", "tasks", "show", &ids[0]])
         .await
         .contains("no task"));
+}
+
+// --- ACP (G3): the fake ACP agent as claude-code-acp's command ----------------
+
+/// `--json` output of a run with the fake ACP agent's variables.
+async fn acp_run(env: &Env, args: &[&str], vars: &[(&str, &str)]) -> (bool, Value) {
+    let mut a = vec!["--json"];
+    a.extend_from_slice(args);
+    let o = lexi_run_with(env, &a, vars).await;
+    let v = serde_json::from_str(stdout(&o).trim())
+        .unwrap_or_else(|_| panic!("{args:?}: {}", stderr(&o)));
+    (o.status.success(), v)
+}
+
+fn acp_calls(env: &Env) -> Vec<Value> {
+    calls(env)
+        .into_iter()
+        .filter(|c| c["agent"] == "acp")
+        .collect()
+}
+
+#[tokio::test]
+async fn an_acp_agent_works_in_its_own_folder_and_lexi_answers_its_permissions() {
+    let env = setup();
+    let o = lexi_run(
+        &env,
+        &[
+            "agents",
+            "run",
+            "claude-code-acp",
+            "Draw it\nWRITE chart.svg <svg/>\nOUTSIDE\nRUN python plot.py",
+        ],
+    )
+    .await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    let err = stderr(&o);
+    assert!(err.contains("› Read README.md"), "{err}");
+    assert!(err.contains("› Write chart.svg"), "{err}");
+    assert!(
+        err.contains("Refused: Run python plot.py (tasks don't run commands yet)"),
+        "{err}"
+    );
+    assert!(
+        err.contains("Refused: Write elsewhere.txt (outside the task's folder: "),
+        "{err}"
+    );
+    assert!(
+        stdout(&o).starts_with(
+            "Let me look.
+Answer: RUN python plot.py
+"
+        ),
+        "{}",
+        stdout(&o)
+    );
+
+    let task = ok(&env, &["agents", "tasks", "show"]).await;
+    let t = last_turn(&task);
+    assert_eq!(t["status"], "done", "{t}");
+    assert_eq!(t["text"], "Answer: RUN python plot.py");
+    assert_eq!(t["thread"], "acp-1");
+    assert_eq!(t["cost_usd"], 0.05);
+    assert_eq!(t["files"][0]["name"], "chart.svg", "{t}");
+    let own = PathBuf::from(task["folder"]["path"].as_str().unwrap());
+    assert_eq!(
+        std::fs::read_to_string(own.join("chart.svg"))
+            .unwrap()
+            .replace('\r', ""),
+        "<svg/> (acp)\n"
+    );
+    let denied: Vec<&str> = t["denied"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(denied, ["edit", "execute"], "{t}");
+
+    let c = &acp_calls(&env)[0];
+    assert_eq!(
+        c["methods"],
+        json!([
+            "initialize",
+            "session/new",
+            "session/set_mode",
+            "session/prompt"
+        ]),
+        "{c}"
+    );
+    assert_eq!(c["modes"], json!(["acceptEdits"]));
+    assert_eq!(
+        c["client_caps"]["fs"],
+        json!({ "readTextFile": true, "writeTextFile": true })
+    );
+    assert_eq!(c["client_caps"]["terminal"], false);
+    assert_eq!(
+        c["permissions"],
+        json!([
+            { "kind": "edit", "outcome": "allow" },
+            { "kind": "edit", "outcome": "reject" },
+            { "kind": "execute", "outcome": "reject" },
+        ])
+    );
+    assert_eq!(c["fs"], json!([{ "write": "chart.svg", "ok": true }]));
+    assert!(c["prompt"]
+        .as_str()
+        .unwrap()
+        .starts_with("[Your current folder is empty"));
+    assert_eq!(
+        c["anthropic_key_value"],
+        Value::Null,
+        "Lexi's key never reaches it"
+    );
+
+    // The next turn loads its session: the replayed history isn't shown.
+    let o = lexi_run(&env, &["agents", "tasks", "continue", "Again"]).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(!stdout(&o).contains("earlier answer"), "{}", stdout(&o));
+    let task = ok(&env, &["agents", "tasks", "show"]).await;
+    let t = last_turn(&task);
+    assert_eq!(
+        (&t["text"], &t["cost_usd"]),
+        (&json!("Answer: Again"), &json!(0.07)),
+        "{t}"
+    );
+    let c = &acp_calls(&env)[1];
+    assert_eq!(c["resumed"], "acp-1");
+    assert_eq!(c["methods"][1], "session/load");
+    assert_eq!(c["prompt"], "Again");
+}
+
+#[tokio::test]
+async fn an_acp_agent_only_reads_a_folder_of_yours() {
+    let env = setup();
+    let ws = env.ws.path().to_string_lossy().to_string();
+    let task = ok(
+        &env,
+        &[
+            "agents",
+            "run",
+            "claude-code-acp",
+            "Look\nWRITE x.txt hi\nFSWRITE y.txt hi\nREADFS README.md",
+            "--folder",
+            &ws,
+        ],
+    )
+    .await;
+    let t = last_turn(&task);
+    assert_eq!(t["status"], "done", "{t}");
+    assert_eq!(t["text"], "Answer: READFS README.md (read: # A project)");
+    assert!(!env.ws.path().join("x.txt").exists() && !env.ws.path().join("y.txt").exists());
+    let c = &acp_calls(&env)[0];
+    assert_eq!(c["modes"], json!(["plan"]));
+    assert_eq!(c["client_caps"]["fs"]["writeTextFile"], false);
+    assert_eq!(
+        c["permissions"],
+        json!([{ "kind": "edit", "outcome": "reject" }])
+    );
+    assert_eq!(
+        c["fs"],
+        json!([{ "write": "y.txt", "ok": false }, { "read": "README.md", "ok": true }])
+    );
+    assert_eq!(t["denied"].as_array().unwrap().len(), 2, "{t}");
+}
+
+#[tokio::test]
+async fn acp_models_resuming_and_failures() {
+    let env = setup();
+    // The model is a config option; one it doesn't offer is a warning.
+    let (good, task) = acp_run(
+        &env,
+        &["agents", "run", "claude-code-acp", "Hi", "--model", "opus"],
+        &[],
+    )
+    .await;
+    assert!(good, "{task}");
+    assert_eq!(acp_calls(&env)[0]["options"], json!([{ "model": "opus" }]));
+    let (good, task) = acp_run(
+        &env,
+        &["agents", "run", "claude-code-acp", "Hi", "--model", "nope"],
+        &[],
+    )
+    .await;
+    assert!(good);
+    assert!(
+        last_turn(&task)["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("didn't take the model nope"),
+        "{task}"
+    );
+
+    // An agent that resumes doesn't replay.
+    let caps = [("FAKE_ACP_CAPS", "resume")];
+    acp_run(&env, &["agents", "run", "claude-code-acp", "One"], &caps).await;
+    let (good, _) = acp_run(&env, &["agents", "tasks", "continue", "Two"], &caps).await;
+    assert!(good);
+    let c = acp_calls(&env).pop().unwrap();
+    assert_eq!(c["methods"][1], "session/resume", "{c}");
+    // One that can do neither starts afresh, and says so.
+    let none = [("FAKE_ACP_CAPS", "none")];
+    acp_run(&env, &["agents", "run", "claude-code-acp", "One"], &none).await;
+    let (_, task) = acp_run(&env, &["agents", "tasks", "continue", "Two"], &none).await;
+    assert!(
+        last_turn(&task)["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("can't go on with its conversation"),
+        "{task}"
+    );
+
+    for (vars, prompt, want) in [
+        (
+            vec![("FAKE_ACP_AUTH", "1")],
+            "Hi",
+            "needs signing in: run `claude auth login`",
+        ),
+        (vec![], "REFUSE this", "refused"),
+        (vec![], "CRASH now", "boom: the adapter crashed"),
+    ] {
+        let (good, task) =
+            acp_run(&env, &["agents", "run", "claude-code-acp", prompt], &vars).await;
+        assert!(!good, "{prompt}");
+        let t = last_turn(&task);
+        assert_eq!(t["status"], "error", "{t}");
+        assert!(t["error"].as_str().unwrap().contains(want), "{t}");
+    }
 }
