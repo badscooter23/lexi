@@ -77,7 +77,7 @@ pub async fn run_task<F: FnMut(AgentEvent)>(spec: &Value, on_event: F) -> Result
     let folder = match spec["folder"].as_str().filter(|s| !s.trim().is_empty()) {
         Some(p) => {
             let p = expand_home(p.trim());
-            let real = std::fs::canonicalize(&p)
+            let real = real_path(&p)
                 .map_err(|_| HostError::Invalid(format!("{} isn't a folder", p.display())))?;
             if !real.is_dir() {
                 return Err(HostError::Invalid(format!(
@@ -154,6 +154,23 @@ pub async fn continue_task<F: FnMut(AgentEvent)>(
     Ok(task)
 }
 
+/// A folder's real path, as an agent reports it: symlinks resolved (macOS
+/// `/private/var/…`), and on Windows without the `\\?\` prefix
+/// `canonicalize` adds to a drive path (`C:\…`, which is what CLIs print).
+fn real_path(p: &Path) -> std::io::Result<PathBuf> {
+    let real = std::fs::canonicalize(p)?;
+    #[cfg(windows)]
+    {
+        let s = real.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            if rest.as_bytes().get(1) == Some(&b':') {
+                return Ok(PathBuf::from(rest));
+            }
+        }
+    }
+    Ok(real)
+}
+
 fn expand_home(p: &str) -> PathBuf {
     match p.strip_prefix("~/").or(p.strip_prefix("~\\")) {
         Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
@@ -216,7 +233,7 @@ async fn run_turn<F: FnMut(AgentEvent)>(
     }
     // Its real path (macOS: /private/var/…), which is what the agent reports
     // and what step labels are shortened against.
-    let folder = std::fs::canonicalize(&folder).unwrap_or(folder);
+    let folder = real_path(&folder).unwrap_or(folder);
     let files_dir = task_dir(task["id"].as_str().unwrap_or_default())?.join("files");
     let last = task["turns"].as_array().and_then(|t| t.last()).cloned();
     let thread = last
