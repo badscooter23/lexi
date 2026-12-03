@@ -11,4 +11,6 @@
 - [Architecture](architecture.md) — System design, config resolution, and key internals
 - [API key storage](key-storage-design.md) — Where keys are read from and saved (OS stores, `command:` sources); accepted, steps 1–3 implemented; named keys (several accounts per provider) proposed
 - [Prompts: inputs and options](prompt-design.md) — what a saved prompt can hold (images, documents, audio, video) and how one option name reaches each API (`x-option`); accepted, not implemented
+- [Agents: a layer of their own](agent-abstraction.md) — coding-agent CLIs (Claude Code, Codex, Antigravity, Gemini CLI) driven through one task interface (ACP, or headless command lines) with their own configuration, beside providers rather than inside them; proposed
+- [Agents as session participants](agent-design.md) — the earlier direction (A1–A3.5 built), replaced by the above
 - [Chat sessions, judging and synthesis](session-design.md) — multi-model conversations with a shared thread, a judge and a synthesizer (automatic or on request), per-reply stats and a scoreboard; accepted, not implemented
