@@ -1,0 +1,593 @@
+//! Tasks (`docs/agent-abstraction.md` §7–8): one agent, a prompt and a
+//! folder, run a turn at a time — the first with [`run_task`], more with
+//! [`continue_task`], each resuming the agent's own conversation (its
+//! thread). Kept in `agents/tasks/<id>/`: `task.json`, `files/` (what came
+//! back) and `own/` (the folder of a task that has none of yours).
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Instant;
+
+use serde_json::{json, Map, Value};
+
+use super::{agent, agents_dir, check_settings, run, AgentEvent};
+use crate::sessions::{cutoff, dir_size, new_id, now_iso};
+use crate::{config, HostError};
+
+/// How many tasks are kept (`agent_tasks_keep` in config.json; 0 keeps
+/// them all): starting one removes the least recently used past it.
+pub const DEFAULT_AGENT_TASKS_KEEP: u64 = 50;
+
+/// What an agent is told the first time it runs in a task's own folder.
+const OWN_FOLDER_NOTE: &str = "[Your current folder is empty and yours to work in. Any files you make for your answer (pictures as PNG, JPEG, GIF, WebP or SVG) go there: they're returned with your answer.]";
+
+fn tasks_dir() -> PathBuf {
+    agents_dir().join("tasks")
+}
+
+fn task_dir(id: &str) -> Result<PathBuf, HostError> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(HostError::Invalid(format!("invalid task id {id:?}")));
+    }
+    Ok(tasks_dir().join(id))
+}
+
+fn read_task(id: &str) -> Result<Value, HostError> {
+    let path = task_dir(id)?.join("task.json");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|_| HostError::Invalid(format!("no task {id:?}")))?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+fn write_task(t: &Value) -> Result<(), HostError> {
+    let dir = task_dir(t["id"].as_str().unwrap_or_default())?;
+    std::fs::create_dir_all(&dir)?;
+    let tmp = dir.join("task.json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(t)?)?;
+    std::fs::rename(&tmp, dir.join("task.json"))?;
+    Ok(())
+}
+
+/// One run at a time per slot (`agents_parallel`), across this process.
+fn slots() -> &'static tokio::sync::Semaphore {
+    static SLOTS: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    SLOTS.get_or_init(|| tokio::sync::Semaphore::new(super::agents_parallel()))
+}
+
+/// Start a task and run its first turn. `spec` is `{agent, prompt, folder?
+/// (a folder of yours it reads; none: an empty one of its own), model?,
+/// key? (a provider key to bill instead of the agent's billing:
+/// "anthropic#work"), settings?, system?}`. Returns the task: `{version,
+/// id, agent, driver, title, created, updated, folder: {kind: own|read,
+/// path}, model?, key?, settings, system?, turns: [turn]}` — a turn is
+/// `{n, at, prompt, status: done|error, text, error?, steps, denied?, files,
+/// thread, billing, model, cost_usd?, cost_total?, usage, stats, request:
+/// {argv, workdir}, warnings?}`. A turn that fails is kept, with `error`.
+pub async fn run_task<F: FnMut(AgentEvent)>(spec: &Value, on_event: F) -> Result<Value, HostError> {
+    let name = spec["agent"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| HostError::Invalid("a task needs an agent".into()))?;
+    let prompt = spec["prompt"].as_str().unwrap_or_default();
+    if prompt.trim().is_empty() {
+        return Err(HostError::Invalid("a task needs a prompt".into()));
+    }
+    let (entry, d) = agent(name)?;
+    let id = new_id();
+    let folder = match spec["folder"].as_str().filter(|s| !s.trim().is_empty()) {
+        Some(p) => {
+            let p = expand_home(p.trim());
+            let real = real_path(&p)
+                .map_err(|_| HostError::Invalid(format!("{} isn't a folder", p.display())))?;
+            if !real.is_dir() {
+                return Err(HostError::Invalid(format!(
+                    "{} isn't a folder",
+                    p.display()
+                )));
+            }
+            json!({ "kind": "read", "path": real.to_string_lossy() })
+        }
+        None => json!({
+            "kind": "own",
+            "path": task_dir(&id)?.join("own").to_string_lossy(),
+        }),
+    };
+    if let Some(k) = spec["key"].as_str().filter(|s| !s.is_empty()) {
+        // Checked now, so a mistake doesn't make a task.
+        super::parse_billing(&Value::from(k), &d)?;
+    }
+    let settings = spec
+        .get("settings")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    check_settings(&d, &settings)?;
+    let now = now_iso();
+    let title: String = prompt
+        .trim()
+        .lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take(80)
+        .collect();
+    let mut task = json!({
+        "version": 1,
+        "id": id,
+        "agent": name,
+        "driver": entry["driver"],
+        "title": title,
+        "created": now,
+        "updated": now,
+        "folder": folder,
+        "settings": settings,
+        "turns": [],
+    });
+    for k in ["model", "key", "system"] {
+        if let Some(v) = spec[k].as_str().filter(|s| !s.is_empty()) {
+            task[k] = Value::from(v);
+        }
+    }
+    apply_retention(&id);
+    run_turn(&mut task, prompt, on_event).await?;
+    Ok(task)
+}
+
+/// Run another turn of task `id` (the latest when `None`): the agent
+/// resumes its own conversation. Returns the task.
+pub async fn continue_task<F: FnMut(AgentEvent)>(
+    id: Option<&str>,
+    prompt: &str,
+    on_event: F,
+) -> Result<Value, HostError> {
+    if prompt.trim().is_empty() {
+        return Err(HostError::Invalid("a turn needs a prompt".into()));
+    }
+    let id = match id {
+        Some(i) => i.to_string(),
+        None => {
+            latest_task_id()?.ok_or_else(|| HostError::Invalid("there's no task yet".into()))?
+        }
+    };
+    let mut task = read_task(&id)?;
+    run_turn(&mut task, prompt, on_event).await?;
+    Ok(task)
+}
+
+/// A folder's real path, as an agent reports it: symlinks resolved (macOS
+/// `/private/var/…`), and on Windows without the `\\?\` prefix
+/// `canonicalize` adds to a drive path (`C:\…`, which is what CLIs print).
+fn real_path(p: &Path) -> std::io::Result<PathBuf> {
+    let real = std::fs::canonicalize(p)?;
+    #[cfg(windows)]
+    {
+        let s = real.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            if rest.as_bytes().get(1) == Some(&b':') {
+                return Ok(PathBuf::from(rest));
+            }
+        }
+    }
+    Ok(real)
+}
+
+fn expand_home(p: &str) -> PathBuf {
+    match p.strip_prefix("~/").or(p.strip_prefix("~\\")) {
+        Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
+        None if p == "~" => dirs::home_dir().unwrap_or_default(),
+        None => PathBuf::from(p),
+    }
+}
+
+/// The key a turn bills, as `(variable, value, "provider#key")`, or None
+/// for the agent's own sign-in: the task's `key`, else the agent's
+/// `billing`.
+fn billing_key(
+    task: &Value,
+    entry: &Value,
+    d: &Value,
+) -> Result<Option<(String, String, String)>, HostError> {
+    let b = match task["key"].as_str() {
+        Some(k) => super::parse_billing(&Value::from(k), d)?,
+        None => super::parse_billing(&entry["billing"], d)?,
+    };
+    let Some(text) = b.get("key").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let (provider, key) = config::split_key_arg(text, None)?;
+    let var = d["keys"][&provider]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let providers = config::load_providers()?;
+    let pentry = providers
+        .pointer(&format!("/providers/{provider}"))
+        .cloned()
+        .ok_or_else(|| HostError::UnknownProvider(provider.clone()))?;
+    let value = config::with_key_sync(key, || config::resolve_api_key(&provider, &pentry))?;
+    Ok(Some((var, value, text.to_string())))
+}
+
+/// Run one turn of `task` with `prompt`, then save it.
+async fn run_turn<F: FnMut(AgentEvent)>(
+    task: &mut Value,
+    prompt: &str,
+    on_event: F,
+) -> Result<(), HostError> {
+    let on_event = Mutex::new(on_event);
+    let emit = |ev: AgentEvent| {
+        if let Ok(mut f) = on_event.lock() {
+            f(ev);
+        }
+    };
+    let name = task["agent"].as_str().unwrap_or_default().to_string();
+    let (entry, mut d) = agent(&name)?;
+    if let Some(cmd) = entry.get("command").filter(|c| c.is_array()) {
+        d["command"] = cmd.clone();
+    }
+    let n = task["turns"].as_array().map_or(0, Vec::len) + 1;
+    let own = task["folder"]["kind"] == "own";
+    let folder = PathBuf::from(task["folder"]["path"].as_str().unwrap_or_default());
+    if own {
+        std::fs::create_dir_all(&folder)?;
+    }
+    // Its real path (macOS: /private/var/…), which is what the agent reports
+    // and what step labels are shortened against.
+    let folder = real_path(&folder).unwrap_or(folder);
+    let files_dir = task_dir(task["id"].as_str().unwrap_or_default())?.join("files");
+    let last = task["turns"].as_array().and_then(|t| t.last()).cloned();
+    let thread = last
+        .as_ref()
+        .and_then(|t| t["thread"].as_str())
+        .map(String::from);
+    let message = if own && thread.is_none() {
+        format!("{OWN_FOLDER_NOTE}\n\n{prompt}")
+    } else {
+        prompt.to_string()
+    };
+    let mut settings = entry["settings"].as_object().cloned().unwrap_or_default();
+    for (k, v) in task["settings"].as_object().cloned().unwrap_or_default() {
+        settings.insert(k, v);
+    }
+    let model = task["model"]
+        .as_str()
+        .or(entry["model"].as_str())
+        .map(String::from);
+    let mut turn = json!({
+        "n": n,
+        "at": now_iso(),
+        "prompt": prompt,
+        "model": model,
+    });
+    let billing = match billing_key(task, &entry, &d) {
+        Ok(b) => b,
+        Err(e) => {
+            turn["status"] = Value::from("error");
+            turn["error"] = Value::from(e.to_string());
+            turn["billing"] = Value::from(task["key"].as_str().unwrap_or("signin"));
+            return finish(task, turn);
+        }
+    };
+    turn["billing"] = Value::from(
+        billing
+            .as_ref()
+            .map(|b| b.2.clone())
+            .unwrap_or_else(|| "signin".into()),
+    );
+    // Wait for a free slot (`agents_parallel`); the turn's time starts after.
+    let _permit = match slots().try_acquire() {
+        Ok(p) => Some(p),
+        Err(_) => {
+            emit(AgentEvent::Step(match super::agents_parallel() {
+                1 => "Waiting: one agent runs at a time (agents_parallel)".to_string(),
+                k => format!("Waiting: {k} agents run at a time (agents_parallel)"),
+            }));
+            slots().acquire().await.ok()
+        }
+    };
+    let start = Instant::now();
+    let before = own.then(|| folder_snapshot(&folder));
+    let req = json!({
+        "message": message,
+        "folder": folder.to_string_lossy(),
+        "access": if own { "write" } else { "read" },
+        "model": model,
+        "thread": thread,
+        "system": task["system"],
+        "settings": Value::Object(settings),
+    });
+    let first = Mutex::new(None::<Instant>);
+    let key = billing
+        .as_ref()
+        .map(|(var, value, _)| (var.as_str(), value.as_str()));
+    let result = run::run_agent(&d, &req, key, |ev| {
+        if matches!(ev, AgentEvent::Delta(_)) {
+            if let Ok(mut f) = first.lock() {
+                f.get_or_insert_with(Instant::now);
+            }
+        }
+        emit(ev);
+    })
+    .await;
+    let mut warnings = Vec::new();
+    match result {
+        Err(e) => {
+            turn["status"] = Value::from("error");
+            turn["error"] = Value::from(e.to_string());
+        }
+        Ok(mut out) => {
+            let meta = std::mem::take(&mut out["metadata"]);
+            turn["text"] = out["text"].take();
+            turn["steps"] = out["steps"].take();
+            turn["request"] = out["request"].take();
+            turn["thread"] = out["session_id"].take();
+            let cost_total = meta["cost_usd"].as_f64();
+            let before_cost = last
+                .as_ref()
+                .filter(|t| t["thread"].is_string() && t["thread"] == turn["thread"])
+                .and_then(|t| t["cost_total"].as_f64())
+                .unwrap_or(0.0);
+            if let Some(c) = cost_total {
+                turn["cost_usd"] =
+                    Value::from(((c - before_cost).max(0.0) * 1_000_000.0).round() / 1_000_000.0);
+                turn["cost_total"] = Value::from(c);
+            }
+            let mut usage = Map::new();
+            for k in ["input_tokens", "output_tokens", "turns"] {
+                if let Some(v) = meta.get(k).filter(|v| !v.is_null()) {
+                    usage.insert(k.into(), v.clone());
+                }
+            }
+            turn["usage"] = Value::Object(usage);
+            if let Some(dn) = meta["denied"].as_array().filter(|d| !d.is_empty()) {
+                turn["denied"] = Value::Array(dn.clone());
+            }
+            match out["error"].as_str() {
+                Some(e) => {
+                    turn["status"] = Value::from("error");
+                    turn["error"] = Value::from(e);
+                }
+                None => turn["status"] = Value::from("done"),
+            }
+        }
+    }
+    if let Some(before) = &before {
+        // What it made in its folder (a failed run's too).
+        let (made, w) = collect_own_files(&folder, before, &files_dir, n);
+        turn["files"] = Value::Array(made);
+        warnings.extend(w);
+    }
+    let mut stats = Map::new();
+    stats.insert(
+        "total_ms".into(),
+        Value::from(start.elapsed().as_millis() as u64),
+    );
+    if let Some(f) = first.lock().ok().and_then(|f| *f) {
+        stats.insert(
+            "first_token_ms".into(),
+            Value::from(f.duration_since(start).as_millis() as u64),
+        );
+    }
+    turn["stats"] = Value::Object(stats);
+    if !warnings.is_empty() {
+        turn["warnings"] = json!(warnings);
+    }
+    finish(task, turn)
+}
+
+/// Add `turn` to `task` and save it.
+fn finish(task: &mut Value, turn: Value) -> Result<(), HostError> {
+    task["turns"].as_array_mut().unwrap().push(turn);
+    task["updated"] = Value::from(now_iso());
+    write_task(task)
+}
+
+/// A task, as saved.
+pub fn get_task(id: &str) -> Result<Value, HostError> {
+    read_task(id)
+}
+
+/// Every task, most recently used first: `[{id, agent, title, created,
+/// updated, turns, folder, status, size}]` (`status`: its last turn's).
+pub fn list_tasks() -> Result<Vec<Value>, HostError> {
+    let Ok(rd) = std::fs::read_dir(tasks_dir()) else {
+        return Ok(Vec::new());
+    };
+    let mut out: Vec<Value> = rd
+        .flatten()
+        .filter_map(|e| {
+            let id = e.file_name().to_string_lossy().to_string();
+            let t = read_task(&id).ok()?;
+            let turns = t["turns"].as_array().cloned().unwrap_or_default();
+            Some(json!({
+                "id": id,
+                "agent": t["agent"],
+                "title": t["title"],
+                "created": t["created"],
+                "updated": t["updated"],
+                "turns": turns.len(),
+                "folder": t["folder"],
+                "status": turns.last().map(|x| x["status"].clone()).unwrap_or(Value::Null),
+                "size": dir_size(&e.path()),
+            }))
+        })
+        .collect();
+    out.sort_by(|a, b| b["updated"].as_str().cmp(&a["updated"].as_str()));
+    Ok(out)
+}
+
+/// The most recently used task's id.
+pub fn latest_task_id() -> Result<Option<String>, HostError> {
+    Ok(list_tasks()?
+        .first()
+        .and_then(|t| t["id"].as_str().map(String::from)))
+}
+
+/// Delete tasks: the ones named, and every one last used before
+/// `older_than` (`30d`, or a UTC date). With `dry_run`, only says which.
+/// `{removed: [id…], freed, dry_run}`.
+pub fn remove_tasks(
+    ids: &[String],
+    older_than: Option<&str>,
+    dry_run: bool,
+) -> Result<Value, HostError> {
+    let all = list_tasks()?;
+    for id in ids {
+        task_dir(id)?;
+        if !all.iter().any(|t| t["id"] == id.as_str()) {
+            return Err(HostError::Invalid(format!("no task {id:?}")));
+        }
+    }
+    let before = older_than.map(cutoff).transpose()?;
+    let gone: Vec<&Value> = all
+        .iter()
+        .filter(|t| {
+            ids.iter().any(|x| t["id"] == x.as_str())
+                || before
+                    .as_deref()
+                    .is_some_and(|b| t["updated"].as_str().is_some_and(|u| u < b))
+        })
+        .collect();
+    if !dry_run {
+        for t in &gone {
+            std::fs::remove_dir_all(task_dir(t["id"].as_str().unwrap_or_default())?)?;
+        }
+    }
+    Ok(json!({
+        "removed": gone.iter().map(|t| t["id"].clone()).collect::<Vec<_>>(),
+        "freed": gone.iter().map(|t| t["size"].as_u64().unwrap_or(0)).sum::<u64>(),
+        "dry_run": dry_run,
+    }))
+}
+
+/// Starting a task: keep the last `agent_tasks_keep` (default 50; 0 keeps
+/// them all), removing the least recently used past it (not `except`).
+fn apply_retention(except: &str) {
+    let keep = config::load_config()
+        .ok()
+        .and_then(|c| c.get("agent_tasks_keep").and_then(config::whole_number))
+        .unwrap_or(DEFAULT_AGENT_TASKS_KEEP) as usize;
+    if keep == 0 {
+        return;
+    }
+    let all = list_tasks().unwrap_or_default();
+    // The new task isn't saved yet: it takes one of the places.
+    for t in all.iter().skip(keep.saturating_sub(1)) {
+        if let Some(id) = t["id"].as_str().filter(|i| *i != except) {
+            if let Ok(dir) = task_dir(id) {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+}
+
+/// At most this many files come back with a turn, each at most this big.
+const AGENT_FILES_MAX: usize = 20;
+const AGENT_FILE_BYTES_MAX: u64 = 20 * 1024 * 1024;
+
+/// Every file under `dir` (as a path inside it) with its length and mtime:
+/// what the agent's folder held before a run. Hidden files and folders, and
+/// `node_modules` and `__pycache__`, are left out.
+fn folder_snapshot(dir: &Path) -> std::collections::BTreeMap<String, (u64, u64)> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut stack = vec![(dir.to_path_buf(), String::new(), 0usize)];
+    while let Some((d, rel, depth)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || name == "node_modules" || name == "__pycache__" {
+                continue;
+            }
+            let rel = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
+            let Ok(m) = e.metadata() else {
+                continue;
+            };
+            if m.is_dir() {
+                if depth < 8 {
+                    stack.push((e.path(), rel, depth + 1));
+                }
+            } else if m.is_file() && out.len() < 10_000 {
+                out.insert(rel, (m.len(), crate::sessions::mtime_ns(&m)));
+            }
+        }
+    }
+    out
+}
+
+/// What a file is, by its name: a picture's media type, or None.
+fn picture_type(name: &str) -> Option<&'static str> {
+    let ext = name.rsplit('.').next()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        _ => return None,
+    })
+}
+
+/// After a run in a task's own folder: the files it made or changed
+/// (against `before`), copied to `files/t<N>-<name>` — pictures as
+/// `{type: image, path, media_type, name}`, anything else as `{type: file,
+/// path, name, size}` — and warnings for any left out.
+fn collect_own_files(
+    dir: &Path,
+    before: &std::collections::BTreeMap<String, (u64, u64)>,
+    files_dir: &Path,
+    n: usize,
+) -> (Vec<Value>, Vec<String>) {
+    let after = folder_snapshot(dir);
+    let changed: Vec<(&String, u64)> = after
+        .iter()
+        .filter(|(k, v)| before.get(*k) != Some(*v))
+        .map(|(k, v)| (k, v.0))
+        .collect();
+    let (mut out, mut warnings) = (Vec::new(), Vec::new());
+    if changed.len() > AGENT_FILES_MAX {
+        warnings.push(format!(
+            "it made {} files: only the first {AGENT_FILES_MAX} are attached (the rest are in {})",
+            changed.len(),
+            dir.display()
+        ));
+    }
+    for (rel, size) in changed.into_iter().take(AGENT_FILES_MAX) {
+        if size > AGENT_FILE_BYTES_MAX {
+            warnings.push(format!(
+                "{rel} isn't attached: it's over {} MB (it's in {})",
+                AGENT_FILE_BYTES_MAX / (1024 * 1024),
+                dir.display()
+            ));
+            continue;
+        }
+        let flat: String = rel
+            .chars()
+            .map(|c| match c {
+                '/' => '-',
+                c if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') => c,
+                _ => '_',
+            })
+            .collect();
+        let dest = files_dir.join(format!("t{n}-{flat}"));
+        let copied =
+            std::fs::create_dir_all(files_dir).and_then(|_| std::fs::copy(dir.join(rel), &dest));
+        if let Err(e) = copied {
+            warnings.push(format!("couldn't attach {rel}: {e}"));
+            continue;
+        }
+        let path = dest.to_string_lossy().to_string();
+        out.push(match picture_type(rel) {
+            Some(media) => {
+                json!({ "type": "image", "path": path, "media_type": media, "name": rel })
+            }
+            None => json!({ "type": "file", "path": path, "name": rel, "size": size }),
+        });
+    }
+    (out, warnings)
+}

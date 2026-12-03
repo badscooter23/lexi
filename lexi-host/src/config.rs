@@ -1913,7 +1913,7 @@ fn provider_file(home: &Path, provider: &str, file: &str) -> PathBuf {
 }
 
 /// Write `value` as YAML, creating the parent dir if needed.
-fn write_yaml(path: &Path, value: &Value) -> Result<(), HostError> {
+pub(crate) fn write_yaml(path: &Path, value: &Value) -> Result<(), HostError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -2360,6 +2360,18 @@ fn set_config_in(home: &Path, updates: &Map) -> Result<Value, HostError> {
             Value::from(whole_number(v).ok_or_else(|| {
                 HostError::Invalid(format!(
                     "sessions_keep is how many sessions to keep, a whole number (0 = all), not {v}"
+                ))
+            })?)
+        } else if k == "agents_parallel" {
+            Value::from(whole_number(v).filter(|n| *n > 0).ok_or_else(|| {
+                HostError::Invalid(format!(
+                    "agents_parallel is how many coding agents run at once, a whole number from 1, not {v}"
+                ))
+            })?)
+        } else if k == "agent_tasks_keep" {
+            Value::from(whole_number(v).ok_or_else(|| {
+                HostError::Invalid(format!(
+                    "agent_tasks_keep is how many agent tasks to keep, a whole number (0 = all), not {v}"
                 ))
             })?)
         } else if k == "sessions_max_size" {

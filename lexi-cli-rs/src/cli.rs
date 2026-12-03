@@ -176,6 +176,12 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: SessionCmd,
     },
+    /// Coding agents (Claude Code, Codex): configure them, and give them
+    /// tasks — a prompt and a folder (docs/agent-abstraction.md).
+    Agents {
+        #[command(subcommand)]
+        cmd: AgentsCmd,
+    },
     /// Manage saved prompts.
     Prompts {
         #[command(subcommand)]
@@ -195,6 +201,140 @@ pub enum Cmd {
     Api {
         #[command(subcommand)]
         cmd: ApiCmd,
+    },
+}
+
+/// An agent's settings, for `agents set` / `agents add`.
+#[derive(Debug, clap::Args)]
+pub struct AgentFlags {
+    /// The driver it runs (`lexi agents drivers`).
+    #[arg(long)]
+    pub driver: Option<String>,
+    /// Another command line for its CLI (a path, a wrapper), as one
+    /// string; `none` goes back to the driver's.
+    #[arg(long, value_name = "COMMAND")]
+    pub command: Option<String>,
+    /// Its default model (the CLI's names); `none` leaves it to the CLI.
+    #[arg(long)]
+    pub model: Option<String>,
+    /// How its runs are paid for: `signin` (its own sign-in, the default)
+    /// or a provider key it bills instead (`anthropic#work`).
+    #[arg(long, value_name = "signin|PROVIDER#KEY")]
+    pub billing: Option<String>,
+    /// A setting (`--set effort=high`), as the driver names them.
+    #[arg(long = "set", value_name = "NAME=VALUE")]
+    pub set: Vec<String>,
+    /// Remove a setting.
+    #[arg(long = "unset", value_name = "NAME")]
+    pub unset: Vec<String>,
+}
+
+/// `lexi agents …`.
+#[derive(Debug, Subcommand)]
+pub enum AgentsCmd {
+    /// The agents, whether each is installed and signed in, and how it's
+    /// billed (runs each CLI's own free checks).
+    List,
+    /// One agent.
+    Show {
+        /// The agent.
+        name: String,
+    },
+    /// The drivers: how Lexi talks to each kind of agent CLI.
+    Drivers,
+    /// Change an agent (a shipped one keeps only what you change).
+    Set {
+        /// The agent.
+        name: String,
+        #[command(flatten)]
+        flags: AgentFlags,
+    },
+    /// Add an agent of your own on a driver (`lexi agents add claude-opus
+    /// --driver claude-code --model opus`).
+    Add {
+        /// Its name.
+        name: String,
+        #[command(flatten)]
+        flags: AgentFlags,
+    },
+    /// Remove an agent of yours, or put a shipped one back to its defaults.
+    Rm {
+        /// The agent.
+        name: String,
+    },
+    /// Give an agent a task: a prompt, worked on in a folder of its own (an
+    /// empty one, whose files come back) or in one of yours that it reads
+    /// (--folder). Its steps print as it works; then its answer.
+    Run {
+        /// The agent.
+        agent: String,
+        /// The prompt (`-` reads it from stdin).
+        #[arg(value_name = "PROMPT")]
+        text: Vec<String>,
+        /// A folder of yours it reads (and runs read-only commands in).
+        #[arg(long, value_name = "PATH")]
+        folder: Option<String>,
+        /// The model, instead of the agent's.
+        #[arg(long)]
+        model: Option<String>,
+        /// A provider key to bill instead of the agent's billing
+        /// (`anthropic#work`).
+        #[arg(long, value_name = "PROVIDER#KEY")]
+        key: Option<String>,
+        /// A setting for this task (`--set effort=high`).
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        /// Instructions added to the agent's own.
+        #[arg(long)]
+        system: Option<String>,
+        /// The longest the agent may go without printing anything, in
+        /// seconds (0 = no limit), instead of request_timeout.
+        #[arg(long, value_name = "SECS")]
+        timeout: Option<u64>,
+    },
+    /// The tasks you've given agents.
+    Tasks {
+        #[command(subcommand)]
+        cmd: TasksCmd,
+    },
+}
+
+/// `lexi agents tasks …`.
+#[derive(Debug, Subcommand)]
+pub enum TasksCmd {
+    /// Every task, most recently used first.
+    List,
+    /// A task's turns (default: the latest task).
+    Show {
+        /// The task.
+        id: Option<String>,
+    },
+    /// Another turn of a task (default: the latest): the agent picks up
+    /// its own conversation.
+    Continue {
+        /// The task.
+        #[arg(long)]
+        task: Option<String>,
+        /// The prompt (`-` reads it from stdin).
+        #[arg(value_name = "PROMPT", required = true)]
+        text: Vec<String>,
+        /// The longest the agent may go without printing anything, in
+        /// seconds (0 = no limit).
+        #[arg(long, value_name = "SECS")]
+        timeout: Option<u64>,
+    },
+    /// Delete tasks: the ones named, and/or every one last used before
+    /// --older-than.
+    Rm {
+        /// The tasks.
+        ids: Vec<String>,
+        /// Also every task last used before this: a number of days (30d)
+        /// or a UTC date (2026-11-01).
+        #[arg(long, value_name = "AGE")]
+        older_than: Option<String>,
+        /// Only say what would be deleted.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 

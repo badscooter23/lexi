@@ -531,9 +531,48 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 
 // --- module ---------------------------------------------------------------
 
+// --- agent drivers (kind: exec; docs/agent-abstraction.md §6.2) -------------
+
+#[pyfunction]
+fn agent_invocation<'py>(
+    py: Python<'py>,
+    driver: &Bound<'py, PyAny>,
+    request: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let out = lexi_core::agent_invocation(&from_py(driver)?, &from_py(request)?)
+        .map_err(PyValueError::new_err)?;
+    to_py(py, &out)
+}
+
+#[pyfunction]
+fn agent_events<'py>(
+    py: Python<'py>,
+    driver: &Bound<'py, PyAny>,
+    line: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    to_py(
+        py,
+        &Value::Array(lexi_core::agent_events(&from_py(driver)?, line)),
+    )
+}
+
+#[pyfunction]
+fn validate_driver<'py>(
+    py: Python<'py>,
+    driver: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    to_py(
+        py,
+        &serde_json::json!(lexi_core::validate_driver(&from_py(driver)?)),
+    )
+}
+
 #[pymodule]
 fn _lexi(m: &Bound<'_, PyModule>) -> PyResult<()> {
     host::register(m)?;
+    m.add_function(wrap_pyfunction!(agent_invocation, m)?)?;
+    m.add_function(wrap_pyfunction!(agent_events, m)?)?;
+    m.add_function(wrap_pyfunction!(validate_driver, m)?)?;
     m.add_function(wrap_pyfunction!(compose_request_body, m)?)?;
     m.add_function(wrap_pyfunction!(lower_thread, m)?)?;
     m.add_function(wrap_pyfunction!(option_specs, m)?)?;

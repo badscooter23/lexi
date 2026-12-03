@@ -71,6 +71,13 @@ not enforced). The wheel's engine functions (`lexi.compose_request_body`, …) w
 | Start a new session from a summary of another | `new_session_from_summary` | `session new` (--from ID) | `lexi.sessions.new_from` | Chat |
 | Show or change the session limits (how many, how much space, when the tools show) | `sessions_space`, `set_session_limits` | `session limits`, `session list` | `lexi.sessions.limits` | Chat, Configure |
 | Delete chat sessions (several, or the unpinned ones older than a date) | `remove_session`, `remove_sessions` | `session rm` | `lexi.sessions.remove` | Chat |
+| List the coding agents, whether each is installed and signed in, and how it's billed (`docs/agent-abstraction.md`) | `list_agents`, `show_agent` | `agents list`, `agents show` | `lexi.agents.list`, `lexi.agents.show` | — |
+| List the agent drivers (how Lexi talks to each kind of agent CLI) | `list_drivers` | `agents drivers` | `lexi.agents.drivers` | — |
+| Change an agent, add one of your own, or remove one (driver, command, model, billing, settings) | `set_agent`, `add_agent`, `remove_agent` | `agents set`, `agents add`, `agents rm` | `lexi.agents.set`, `lexi.agents.add`, `lexi.agents.remove` | — |
+| Give an agent a task (a prompt, in a folder of its own or one of yours it reads) | `run_task` | `agents run` | `lexi.agents.run` | — |
+| Another turn of a task (the agent resumes its own conversation) | `continue_task` | `agents tasks continue` | `lexi.agents.continue_task` | — |
+| List / show agent tasks | `list_tasks`, `get_task`, `latest_task_id` | `agents tasks list`, `agents tasks show` | `lexi.agents.tasks`, `lexi.agents.task` | — |
+| Delete agent tasks (named, or older than a date) | `remove_tasks` | `agents tasks rm` | `lexi.agents.remove_tasks` | — |
 | List prompts | `load_prompts`, `prompt_summaries` | `prompts list` | `lexi.prompts.list`, `lexi.prompts.get` | Prompts |
 | Save / remove / activate prompts | `save_prompt`, `delete_prompt`, `set_active_prompt`, `update_prompt` | `prompts set`, `prompts rm`, `prompts activate` | `lexi.prompts.save`, `lexi.prompts.remove`, `lexi.prompts.activate` | Prompts |
 | List / show API definitions | `list_api_defs`, `load_api_raw`, `embedded_api_names`, `api_summaries` | `api list`, `api show` | `lexi.apis.list`, `lexi.apis.show` | API definitions |

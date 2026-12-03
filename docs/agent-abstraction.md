@@ -1,6 +1,6 @@
 # Agents: a Layer of Their Own — Design
 
-**Status:** proposed · 2026-12-02
+**Status:** accepted · 2026-12-02 · G1 (agents out of providers and sessions) and G2 (the agents layer, exec drivers) built (§14)
 **Replaces:** the direction of [agent-design.md](agent-design.md), which
 made coding agents session participants. What was built for it (A1–A3.5, on
 `main` but unreleased) is reused here, moved under the new layer, or
@@ -355,3 +355,99 @@ the coding app.
    sessions under `sessions/`?
 4. **Studio and agents.** Should the Studio show agent status anywhere?
    *Proposed:* no, until the coding app exists. The CLI tab covers it.
+
+## 14. As built
+
+### 14.1 G1
+
+The four agent merges (#116, #118, #119, #121) were reverted (#124). Two
+things were kept: the CLI's 16 MB stack, and `agent-design.md`'s history.
+`ensure_home` takes out the `claude-code` / `codex` provider entries that
+earlier builds added (`config::drop_agent_providers`, after a backup, with a
+notice). A session participant with `kind: agent` gets an error reply
+saying agents no longer take part.
+
+### 14.2 G2
+
+- **Drivers** (`lexi-core/agents/claude-code.yaml`, `codex.yaml`, `kind:
+  exec`):
+  - Each is the A1/A2 definition plus what its provider template had:
+    `title`, `detect`, `models`, `setup`.
+  - New: `keys: {provider: VARIABLE}`, for billing (§5).
+  - Request fields are `folder` and `thread` (were `workspace` and
+    `agent_session`).
+  - `lexi_core::agent_invocation`, `agent_events` and `validate_driver` are
+    the engine. `conformance/cases/agent/` (with `driver:`) pins them in Rust
+    and in the wheel (`lexi.agent_invocation`, `agent_events`,
+    `validate_driver`).
+  - Your own drivers go in `agents/drivers/<name>.yaml`; a shipped name
+    always wins.
+- **Agents** (`lexi_host::agents`):
+  - **Defaults:** every shipped driver is an agent of the same name with the
+    driver's defaults, unless `agents/agents.yaml` changes it. Nothing is
+    seeded (a change from §4), so a new shipped driver shows up by itself.
+    `agents.yaml` can add agents on any driver.
+  - **Changes** (`set_agent`, `add_agent`): an entry is `{driver?, command?,
+    model?, billing?, settings?}`, checked against the driver (settings by
+    type and enum, billing by the driver's `keys`). A shipped agent's entry
+    keeps only what differs.
+  - **Removing** (`remove_agent`) deletes an agent of yours, or puts a
+    shipped one back to its defaults.
+  - **Listings** (`list_agents`, `show_agent`) run each CLI's free version
+    and sign-in checks.
+- **Billing:**
+  - `billing: signin` (the default), or `{key: "anthropic#work"}`
+    (`anthropic` alone is that provider's default key).
+  - Per task, `key` overrides it.
+  - The value is resolved like any provider key and set only as the driver's
+    variable, after its `env.remove`.
+  - Never kept: the turn records which key (`billing: anthropic#work`), not
+    its value.
+- **Tasks** (`run_task`, `continue_task`, `get_task`, `list_tasks`,
+  `latest_task_id`, `remove_tasks`):
+  - **Where they live:** `agents/tasks/<id>/task.json`, with `files/` and
+    `own/`.
+  - **Folders:** `own` by default, its real path (macOS `/private/var/…`,
+    which is what the CLI reports); `read` with a folder of yours. `copy` is
+    G4.
+  - **Turns:** each resumes the last turn's `thread`. A turn is `{n, at,
+    prompt, model, billing, status, text, error?, steps, denied?, files?,
+    thread, cost_usd?, cost_total?, usage, stats, request: {argv, workdir},
+    warnings?}`.
+  - **Failures are kept:** a turn that fails, or can't start, is saved with
+    its `error`.
+  - **Own folder:** the first turn is told the folder is empty and its
+    files come back. New or changed files are copied to
+    `files/t<N>-<name>` (A3.5's rules: at most 20, 20 MB each).
+- **Limits:**
+  - `agents_parallel` (default 2, at least 1) caps runs at once across the
+    process, with a "Waiting: …" step.
+  - `agent_tasks_keep` (default 50, 0 = all) is applied when a task starts.
+    The size limit (`agent_tasks_max_size`) isn't built yet.
+- **CLI:** `lexi agents list|show|drivers|set|add|rm`, `agents run AGENT
+  PROMPT [--folder PATH] [--model] [--key] [--set k=v] [--system]
+  [--timeout]`, and `agents tasks list|show|continue|rm`.
+  - `run` prints steps on stderr (`› Read README.md`), the answer on stdout
+    as it comes, `[saved image: PATH]` for files, and a footer (task, turn,
+    time, steps, cost, billing).
+  - It exits 1 when the turn failed.
+- **Python:**
+  - Configuration: `lexi.agents.list`, `show`, `drivers`, `set`, `add`,
+    `remove`.
+  - Tasks: `run`, `continue_task`, `tasks`, `task`, `remove_tasks`. Task
+    functions are top level (not `lexi.agents.tasks.*`), so the
+    surface-matrix guard sees them.
+  - `run` blocks and returns the task.
+- **Surface guard:** `surface_matrix.rs` reads `lexi-host/src` recursively
+  now, so modules in folders (`agents/`) are checked.
+- **Desktop:** nothing. The CLI tab runs `lexi agents …` like any command;
+  Stop ends the agent's process group.
+- **Tests:** `agents.rs` uses fake CLIs (their log writes are locked, and
+  they log the key variables they see). It covers:
+  - configuration and its checks;
+  - an own-folder task with files, its next turn, and Codex;
+  - a task in a folder of yours;
+  - billing a provider key, and a key that can't be used or isn't there;
+  - failures, retention and deletion.
+
+  There's also a Python test.

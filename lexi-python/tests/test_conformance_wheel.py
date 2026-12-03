@@ -21,6 +21,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 CONFORMANCE = ROOT / "conformance" / "cases"
 APIS_DIR = ROOT / "lexi-core" / "apis"
+DRIVERS_DIR = ROOT / "lexi-core" / "agents"
 
 
 def _cases(category: str) -> list[Path]:
@@ -33,6 +34,10 @@ def _load_json(path: Path) -> dict:
 
 def _load_api(name: str) -> dict:
     return yaml.safe_load((APIS_DIR / f"{name}.yaml").read_text(encoding="utf-8"))
+
+
+def _load_driver(name: str) -> dict:
+    return yaml.safe_load((DRIVERS_DIR / f"{name}.yaml").read_text(encoding="utf-8"))
 
 
 def _id(path: Path) -> str:
@@ -50,6 +55,7 @@ VOCABULARY = yaml.safe_load((ROOT / "lexi-core" / "options.yaml").read_text(enco
 UPLOAD = _cases("upload")
 STREAM = _cases("stream")
 MODEL = _cases("model")
+AGENT = _cases("agent")
 
 
 @pytest.mark.parametrize("path", REQUEST, ids=[_id(p) for p in REQUEST])
@@ -237,3 +243,17 @@ def test_model(path: Path) -> None:
 def test_suite_non_empty() -> None:
     assert REQUEST and RESPONSE and MESSAGE and CAPABILITY and OPERATION and UPLOAD and STREAM
     assert DEFINITION and MODEL and OPTION
+
+
+@pytest.mark.parametrize("path", AGENT, ids=[_id(p) for p in AGENT])
+def test_agent(path: Path) -> None:
+    case = _load_json(path)
+    driver = _load_driver(case["driver"])
+    assert lexi.validate_driver(driver) == [], case["name"]
+    for i, inv in enumerate(case.get("invocations", [])):
+        assert lexi.agent_invocation(driver, inv["request"]) == inv["expect"], f"{case['name']} invocation[{i}]"
+    for i, inv in enumerate(case.get("invocation_errors", [])):
+        with pytest.raises(ValueError, match=inv["contains"]):
+            lexi.agent_invocation(driver, inv["request"])
+    for i, ln in enumerate(case["lines"]):
+        assert lexi.agent_events(driver, ln["line"]) == ln["expect"], f"{case['name']} lines[{i}]"

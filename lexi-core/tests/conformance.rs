@@ -30,6 +30,15 @@ fn load_api(name: &str) -> Value {
     serde_yaml::from_str(&text).unwrap_or_else(|e| panic!("parse {path:?}: {e}"))
 }
 
+/// A shipped agent driver (`lexi-core/agents/<name>.yaml`).
+fn load_driver(name: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("agents")
+        .join(format!("{name}.yaml"));
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
+    serde_yaml::from_str(&text).unwrap_or_else(|e| panic!("parse {path:?}: {e}"))
+}
+
 fn case_files(category: &str) -> Vec<PathBuf> {
     let dir = conformance_dir().join("cases").join(category);
     let mut files: Vec<PathBuf> = fs::read_dir(&dir)
@@ -513,4 +522,50 @@ fn common_options() {
         }
     }
     finish("option", failures);
+}
+
+#[test]
+fn agents() {
+    let mut failures = Vec::new();
+    let files = case_files("agent");
+    assert!(!files.is_empty(), "no agent cases found");
+    for path in files {
+        let case = load_json(&path);
+        let api = load_driver(case["driver"].as_str().unwrap());
+        let nm = name_of(&path);
+        for (i, inv) in case["invocations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            match core::agent_invocation(&api, &inv["request"]) {
+                Ok(got) if got == inv["expect"] => {}
+                Ok(got) => failures.push(format!("{nm} invocation[{i}]: got {got}")),
+                Err(e) => failures.push(format!("{nm} invocation[{i}]: error {e}")),
+            }
+        }
+        for (i, inv) in case["invocation_errors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            match core::agent_invocation(&api, &inv["request"]) {
+                Err(e) if e.contains(inv["contains"].as_str().unwrap()) => {}
+                other => failures.push(format!("{nm} invocation_errors[{i}]: got {other:?}")),
+            }
+        }
+        for (i, l) in case["lines"].as_array().into_iter().flatten().enumerate() {
+            let got = Value::Array(core::agent_events(&api, l["line"].as_str().unwrap()));
+            if got != l["expect"] {
+                failures.push(format!("{nm} lines[{i}]: got {got}"));
+            }
+        }
+        let errors = core::validate_driver(&api);
+        if !errors.is_empty() {
+            failures.push(format!("{nm}: the driver doesn't validate: {errors:?}"));
+        }
+    }
+    finish("agent", failures);
 }
