@@ -404,3 +404,39 @@ def test_timeout_limits_one_request(mock):
     assert not cfg.exists() or "request_timeout" not in cfg.read_text()
     with pytest.raises(ValueError, match="whole number of seconds"):
         lexi.respond("p", "hi", timeout=-1)
+
+
+def test_agents_and_tasks(home, monkeypatch):
+    # The agents layer: a fake `claude` as claude-code's command, a task in
+    # its own folder whose files come back, another turn, and the config.
+    import sys
+    from pathlib import Path
+
+    fake = (Path(__file__).resolve().parents[2] / "lexi-cli-rs" / "tests" / "fixtures" / "fake_claude.py").as_posix()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-lexi")
+    (home / "agents").mkdir()
+    (home / "agents" / "agents.yaml").write_text(
+        f"agents:\n  claude-code:\n    command: ['{Path(sys.executable).as_posix()}', '{fake}']\n"
+    )
+    names = [a["name"] for a in lexi.agents.list()]
+    assert names == ["claude-code", "codex"]
+    assert [d["name"] for d in lexi.agents.drivers()] == ["claude-code", "codex"]
+    a = lexi.agents.set("claude-code", model="opus", settings={"effort": "high"})
+    assert a["model"] == "opus" and a["settings"] == {"effort": "high"}
+    with pytest.raises(lexi.LexiError, match="has no setting"):
+        lexi.agents.set("claude-code", settings={"nope": 1})
+
+    task = lexi.agents.run("claude-code", "Make it\nWRITE notes.txt hi")
+    turn = task["turns"][-1]
+    assert turn["status"] == "done" and turn["text"] == "Answer: WRITE notes.txt hi"
+    assert [f["name"] for f in turn["files"]] == ["notes.txt"]
+    assert Path(turn["files"][0]["path"]).read_text().replace("\r", "") == "hi (claude)\n"
+    task = lexi.agents.continue_task("And again")
+    assert len(task["turns"]) == 2 and task["turns"][1]["thread"] == "sess-1"
+    assert lexi.agents.task()["id"] == task["id"]
+    assert [t["id"] for t in lexi.agents.tasks()] == [task["id"]]
+    assert lexi.agents.remove_tasks([task["id"]])["removed"] == [task["id"]]
+    assert lexi.agents.tasks() == []
+
+    assert lexi.agents.add("claude-opus", "claude-code", model="opus")["driver"] == "claude-code"
+    assert lexi.agents.remove("claude-opus")["removed"] is True

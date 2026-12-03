@@ -65,15 +65,23 @@ fn operation_rows(doc: &str) -> Vec<Row> {
         .collect()
 }
 
-/// Top-level `pub fn` / `pub async fn` names across `lexi-host/src/*.rs`.
+/// Top-level `pub fn` / `pub async fn` names across `lexi-host/src/**.rs`
+/// (modules in folders too, like `agents/`).
 fn host_pub_fns() -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-    let dir = repo_root().join("lexi-host/src");
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-            continue;
+    fn rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                rs_files(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(path);
+            }
         }
+    }
+    let mut names = BTreeSet::new();
+    let mut files = Vec::new();
+    rs_files(&repo_root().join("lexi-host/src"), &mut files);
+    for path in files {
         let src = std::fs::read_to_string(&path).unwrap();
         for line in src.lines() {
             let rest = line

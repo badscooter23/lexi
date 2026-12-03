@@ -494,6 +494,137 @@ lexi session rm [OPTIONS] [IDS]...
 - `--older-than` — Also every unpinned session last used before this: a number of days (30d) or a UTC date (2026-11-01)
 - `--dry-run` — Only say what would be deleted
 
+## `agents`
+
+Coding agents (Claude Code, Codex): configure them, and give them tasks — a prompt and a folder (docs/agent-abstraction.md)
+
+#### `agents list`
+
+The agents, whether each is installed and signed in, and how it's billed (runs each CLI's own free checks)
+
+```
+lexi agents list
+```
+
+#### `agents show`
+
+One agent
+
+```
+lexi agents show <NAME>
+```
+
+- `<NAME>` — The agent
+
+#### `agents drivers`
+
+The drivers: how Lexi talks to each kind of agent CLI
+
+```
+lexi agents drivers
+```
+
+#### `agents set`
+
+Change an agent (a shipped one keeps only what you change)
+
+```
+lexi agents set [OPTIONS] <NAME>
+```
+
+- `<NAME>` — The agent
+- `--driver` — The driver it runs (`lexi agents drivers`)
+- `--command` — Another command line for its CLI (a path, a wrapper), as one string; `none` goes back to the driver's
+- `--model` — Its default model (the CLI's names); `none` leaves it to the CLI
+- `--billing` — How its runs are paid for: `signin` (its own sign-in, the default) or a provider key it bills instead (`anthropic#work`)
+- `--set` — A setting (`--set effort=high`), as the driver names them
+- `--unset` — Remove a setting
+
+#### `agents add`
+
+Add an agent of your own on a driver (`lexi agents add claude-opus --driver claude-code --model opus`)
+
+```
+lexi agents add [OPTIONS] <NAME>
+```
+
+- `<NAME>` — Its name
+- `--driver` — The driver it runs (`lexi agents drivers`)
+- `--command` — Another command line for its CLI (a path, a wrapper), as one string; `none` goes back to the driver's
+- `--model` — Its default model (the CLI's names); `none` leaves it to the CLI
+- `--billing` — How its runs are paid for: `signin` (its own sign-in, the default) or a provider key it bills instead (`anthropic#work`)
+- `--set` — A setting (`--set effort=high`), as the driver names them
+- `--unset` — Remove a setting
+
+#### `agents rm`
+
+Remove an agent of yours, or put a shipped one back to its defaults
+
+```
+lexi agents rm <NAME>
+```
+
+- `<NAME>` — The agent
+
+#### `agents run`
+
+Give an agent a task: a prompt, worked on in a folder of its own (an empty one, whose files come back) or in one of yours that it reads (--folder). Its steps print as it works; then its answer
+
+```
+lexi agents run [OPTIONS] <AGENT> [PROMPT]...
+```
+
+- `<AGENT>` — The agent
+- `<TEXT>` — The prompt (`-` reads it from stdin)
+- `--folder` — A folder of yours it reads (and runs read-only commands in)
+- `--model` — The model, instead of the agent's
+- `--key` — A provider key to bill instead of the agent's billing (`anthropic#work`)
+- `--set` — A setting for this task (`--set effort=high`)
+- `--system` — Instructions added to the agent's own
+- `--timeout` — The longest the agent may go without printing anything, in seconds (0 = no limit), instead of request_timeout
+
+#### `agents tasks list`
+
+Every task, most recently used first
+
+```
+lexi agents tasks list
+```
+
+#### `agents tasks show`
+
+A task's turns (default: the latest task)
+
+```
+lexi agents tasks show [ID]
+```
+
+- `<ID>` — The task
+
+#### `agents tasks continue`
+
+Another turn of a task (default: the latest): the agent picks up its own conversation
+
+```
+lexi agents tasks continue [OPTIONS] <PROMPT>...
+```
+
+- `--task` — The task
+- `<TEXT>` — The prompt (`-` reads it from stdin)
+- `--timeout` — The longest the agent may go without printing anything, in seconds (0 = no limit)
+
+#### `agents tasks rm`
+
+Delete tasks: the ones named, and/or every one last used before --older-than
+
+```
+lexi agents tasks rm [OPTIONS] [IDS]...
+```
+
+- `<IDS>` — The tasks
+- `--older-than` — Also every task last used before this: a number of days (30d) or a UTC date (2026-11-01)
+- `--dry-run` — Only say what would be deleted
+
 ## `prompts`
 
 Manage saved prompts

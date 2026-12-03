@@ -239,6 +239,27 @@ session new --from 20261128-153012-4f2a      # start over from a summary, with t
 
 Participants are `PROVIDER[#KEY][:MODEL]`; their ids are `p1`, `p2`, … in order. An image model's reply is its images, saved in the session's folder; when the conversation carries one, models that take images see it in the next turn, and the rest see a note. When a conversation nears a model's context window (80%), `session send` warns and suggests `compress`, `prune` or `new --from`; a model whose window Lexi doesn't know can be given one in `configured-models.yaml` (`limits: {context_window: 200000}`). A participant's settings use its API's own field names (`api show <api>` lists them). Sessions are kept in `~/.lexi-cli/sessions/`; API keys aren't stored in them, only a key's name.
 
+## Coding Agents
+
+Lexi can also hand a prompt to a coding agent you've installed (Claude Code,
+Codex). An agent works on it with its own tools, reading files and running
+commands, and answers. Agents use their own sign-in (your subscription), not
+Lexi's keys.
+
+```bash
+agents list                                           # installed? signed in?
+agents run claude-code "Why does the build fail?" --folder ~/projects/my-app
+agents tasks continue "How would you fix it?"         # same conversation
+agents run codex "Plot the heights of the 5 tallest buildings as an SVG"  # files come back
+agents set claude-code --model opus --set effort=high
+agents set claude-code --billing anthropic#work       # bill a Lexi key instead
+```
+
+With `--folder` the agent reads your folder and doesn't change it. Without it,
+the agent works in an empty folder of its own, and what it makes there is
+returned (`[saved image: …]`). Tasks are kept in `~/.lexi-cli/agents/tasks/`
+(the last 50: `agent_tasks_keep`). See `docs/agent-abstraction.md`.
+
 ## Sending Prompts to Providers
 
 The `respond` command sends a prompt to a provider — the words you give, else a saved prompt (`--prompt NAME`), else the active one — and prints the reply. Images in the reply are saved to disk.

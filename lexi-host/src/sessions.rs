@@ -77,7 +77,7 @@ pub(crate) fn utc_iso(secs: u64) -> String {
 /// Now as `YYYY-MM-DDTHH:MM:SS.mmmZ`: to the millisecond, so sessions used
 /// in the same second still sort by when (older files have whole seconds,
 /// which sort the same way except within that second).
-fn now_iso() -> String {
+pub(crate) fn now_iso() -> String {
     let t = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
@@ -87,7 +87,7 @@ fn now_iso() -> String {
 
 /// A new session id: the UTC time, and a short suffix so two made in the
 /// same second differ (`20261128-153012-4f2a`).
-fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     let t = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
@@ -333,7 +333,7 @@ fn summary(s: &Value, size: u64) -> Value {
 }
 
 /// The bytes of every file under `dir`.
-fn dir_size(dir: &Path) -> u64 {
+pub(crate) fn dir_size(dir: &Path) -> u64 {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return 0;
     };
@@ -347,7 +347,7 @@ fn dir_size(dir: &Path) -> u64 {
 }
 
 /// A file's modification time in nanoseconds (0 when unknown).
-fn mtime_ns(m: &std::fs::Metadata) -> u64 {
+pub(crate) fn mtime_ns(m: &std::fs::Metadata) -> u64 {
     m.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -615,7 +615,7 @@ fn apply_limits(except: &str) -> Vec<String> {
 
 /// `older_than` as the `updated` time sessions must be before: `30d` (days
 /// ago), or a UTC date or time (`2026-11-01`, `2026-11-01T12:00:00Z`).
-fn cutoff(older_than: &str) -> Result<String, HostError> {
+pub(crate) fn cutoff(older_than: &str) -> Result<String, HostError> {
     let t = older_than.trim();
     if let Some(days) = t.strip_suffix('d').and_then(|n| n.parse::<u64>().ok()) {
         return Ok(utc_iso(now_secs().saturating_sub(days * 86_400)));

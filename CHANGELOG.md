@@ -8,6 +8,12 @@ go under **Unreleased**; at release time that heading becomes the version
 
 ## Unreleased
 
+
+### Coding agents
+- **Give coding agents tasks: Claude Code and Codex.** `lexi agents run claude-code "Why does the build fail?" --folder .` hands the prompt to the coding agent you've installed. It works in your folder, reading it and running read-only commands, and its steps print as it goes, then its answer. Without `--folder` it works in an empty folder of its own, and the files it makes there (a chart, a script) come back with the answer. `lexi agents tasks continue "…"` picks up the same conversation, and `lexi agents tasks list|show|rm` manage your tasks.
+- **Agents are configured on their own,** not as providers: `lexi agents list` shows whether each is installed and signed in. `lexi agents set claude-code --model opus --set effort=high` changes one, and `lexi agents add NAME --driver claude-code` adds another, all kept in `agents/agents.yaml`.
+- **Billing:** each agent uses its own sign-in (your Claude subscription, ChatGPT) and never Lexi's keys, unless you tell it to bill one of them: `--billing anthropic#work` for the agent, or `--key` for one task. At most two agents run at once (`agents_parallel`).
+- Python: `lexi.agents.run("claude-code", "…", folder=".")`, `lexi.agents.continue_task(…)`, `lexi.agents.list()`. See `docs/agent-abstraction.md`.
 ### Conversations
 - **Send a conversation, not just one prompt.** `lexi respond anthropic "Name a colour." --thread thread.yaml` sends the earlier turns in the file (a system prompt and user and assistant messages, JSON or YAML) with your new message, each provider getting it in its API's own shape. Python: `lexi.respond("openai", "And now?", messages=[…], system="Be brief.")`. This is the groundwork for chat sessions, coming to the desktop's Chat tab.
 - **Chat sessions, from the command line and Python.** `lexi session new --with anthropic --with openai` starts a conversation with several models; `lexi session send "…"` sends each message to all of them at once, printing each reply as it finishes with its time to the first token, total time, tokens and tokens per second. Everyone sees the same conversation; `lexi session continue --turn 1 --with p2` chooses which reply carries on. `session list`, `show`, `edit` and `rm` manage them; Python: `lexi.sessions`. Sessions are kept in your Lexi home, without your keys.

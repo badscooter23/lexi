@@ -996,6 +996,66 @@ fn _admin<'py>(py: Python<'py>, op: &str, args: &Bound<'py, PyAny>) -> PyResult<
         "sessions.usage" => {
             lexi_host::sessions::session_usage(&session_id(&a)?, a.opt_str("message")).map_err(e)?
         }
+        "agents.list" => json!(block_on(py, async move {
+            lexi_host::agents::list_agents().await
+        })?),
+        "agents.show" => {
+            let name = a.string("name")?;
+            block_on(
+                py,
+                async move { lexi_host::agents::show_agent(&name).await },
+            )?
+        }
+        "agents.drivers" => json!(lexi_host::agents::list_drivers().map_err(e)?),
+        "agents.set" => {
+            lexi_host::agents::set_agent(a.str("name")?, &Value::Object(a.map("patch")))
+                .map_err(e)?
+        }
+        "agents.add" => lexi_host::agents::add_agent(
+            a.str("name")?,
+            a.str("driver")?,
+            &Value::Object(a.map("patch")),
+        )
+        .map_err(e)?,
+        "agents.remove" => lexi_host::agents::remove_agent(a.str("name")?).map_err(e)?,
+        "agents.run" => {
+            let spec = Value::Object(a.map("spec"));
+            let timeout = a.0.get("timeout").and_then(Value::as_u64);
+            block_on(py, async move {
+                timed(timeout, lexi_host::agents::run_task(&spec, |_| {})).await
+            })?
+        }
+        "agents.tasks.continue" => {
+            let id = a.opt_str("id").map(String::from);
+            let prompt = a.string("prompt")?;
+            let timeout = a.0.get("timeout").and_then(Value::as_u64);
+            block_on(py, async move {
+                timed(
+                    timeout,
+                    lexi_host::agents::continue_task(id.as_deref(), &prompt, |_| {}),
+                )
+                .await
+            })?
+        }
+        "agents.tasks.list" => json!(lexi_host::agents::list_tasks().map_err(e)?),
+        "agents.tasks.get" => {
+            let id = match a.opt_str("id") {
+                Some(i) => i.to_string(),
+                None => lexi_host::agents::latest_task_id()
+                    .map_err(e)?
+                    .ok_or_else(|| lexi_err("there's no task yet"))?,
+            };
+            lexi_host::agents::get_task(&id).map_err(e)?
+        }
+        "agents.tasks.remove" => {
+            let ids: Vec<String> =
+                a.0.get("ids")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+            lexi_host::agents::remove_tasks(&ids, a.opt_str("older_than"), a.flag("dry_run"))
+                .map_err(e)?
+        }
         "sessions.prune" => {
             let turns = a.0.get("turns").and_then(Value::as_u64).unwrap_or(0) as usize;
             lexi_host::sessions::prune_session(&session_id(&a)?, turns).map_err(e)?

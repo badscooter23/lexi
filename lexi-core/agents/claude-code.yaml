@@ -1,0 +1,86 @@
+# Claude Code, driven headless (docs/agent-abstraction.md §6.2): one run of
+# `claude -p` per turn, JSON Lines out, the prompt on standard input, in the
+# task's folder. Checked against `claude --help` 2.1.332 and the headless,
+# permission-mode and authentication docs.
+name: claude-code
+title: Claude Code
+description: "Claude Code, headless (claude -p): a coding agent"
+kind: exec
+command:
+  - claude
+  - -p
+  - --output-format
+  - stream-json
+  - --verbose
+  - --include-partial-messages
+  # Nothing waits for a person: what would ask for approval is denied (and
+  # listed in the result's permission_denials).
+  - --permission-prompts
+  - none
+args:
+  - { flag: --model, from: model }
+  - { flag: --resume, from: thread }
+  # read: look and run read-only tools; write (its own folder, or a
+  # worktree): edits and simple file commands.
+  - { flag: --permission-mode, from: access, map: { read: plan, write: acceptEdits } }
+  - { flag: --append-system-prompt, from: system }
+  - { flag: --max-budget-usd, from: settings.max_budget_usd }
+  - { flag: --max-turns, from: settings.max_turns }
+  - { flag: --effort, from: settings.effort }
+prompt: { as: stdin }
+# In -p mode Claude Code always uses ANTHROPIC_API_KEY when it's set, ahead of
+# your sign-in: the run gets Lexi's environment without these. Billed to one
+# of the anthropic provider's keys instead (billing: {key: anthropic#work}),
+# that key is passed as ANTHROPIC_API_KEY (§5).
+env:
+  remove: [ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN]
+keys:
+  anthropic: ANTHROPIC_API_KEY
+# How Lexi tells it's installed and signed in (no paid call).
+detect:
+  version: [claude, --version]
+  signed_in: [claude, auth, status]
+# Models to offer (the CLI's own aliases for the latest of each; any model
+# name it takes works too). None: the CLI's default.
+models: [fable, opus, sonnet, haiku]
+setup:
+  signin: claude auth login
+  steps:
+    - "Install Claude Code: curl -fsSL https://claude.ai/install.sh | bash (or see https://code.claude.com/docs/en/setup)."
+    - "Sign in: run `claude auth login` in a terminal, with your Claude subscription or Console account."
+    - "Then give it a task: lexi agents run claude-code \"Why does the build fail?\" --folder ."
+
+events:
+  session_id:
+    match: { type: system, subtype: init }
+    path: session_id
+  delta:
+    match: { type: stream_event, event.delta.type: text_delta }
+    path: event.delta.text
+  steps:
+    - match: { type: assistant }
+      items_path: message.content
+      item_filter: { type: tool_use }
+      label: "{name} {input.file_path|input.notebook_path|input.path|input.command|input.pattern|input.url|input.query|input.description}"
+  final:
+    match: { type: result }
+    text: result
+    error:
+      when: { is_error: true }
+      path: errors
+      label: "the run stopped: {subtype}"
+    metadata:
+      duration_ms: duration_ms
+      turns: num_turns
+      cost_usd: total_cost_usd
+      input_tokens: usage.input_tokens
+      output_tokens: usage.output_tokens
+      cache_read_tokens: usage.cache_read_input_tokens
+      stop_reason: stop_reason
+      denied: permission_denials
+      subtype: subtype
+# Settings an agent or a task can have (`lexi agents set NAME --set k=v`).
+settings:
+  max_budget_usd: { type: number, description: "Stop the run past this many dollars (the CLI's estimate)" }
+  max_turns: { type: integer, description: "Stop the run after this many agent turns" }
+  effort: { type: string, enum: [low, medium, high, xhigh, max], description: "Reasoning effort" }
