@@ -27,8 +27,6 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
             auto_synthesize,
             keep,
             tools,
-            workspace,
-            access,
             ..
         } => {
             let mut review = match review_patch(
@@ -43,12 +41,6 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
             };
             if !tools.is_empty() {
                 review.insert("tools".into(), json!(tool_names(&tools)));
-            }
-            if let Some(w) = workspace {
-                review.insert(
-                    "workspace".into(),
-                    json!({ "path": w, "access": access.as_deref().unwrap_or("read") }),
-                );
             }
             new(io, &with, title, system, &set, review)
         }
@@ -84,8 +76,6 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
             keep,
             tools,
             participant_tools,
-            workspace,
-            access,
         } => {
             let mut review = match review_patch(
                 judge.as_deref(),
@@ -103,23 +93,6 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
             if !participant_tools.is_empty() {
                 // Resolved against the session's participants in `edit`.
                 review.insert("participant_tools".into(), json!(participant_tools));
-            }
-            match (workspace.as_deref(), access) {
-                (Some("none"), _) => {
-                    review.insert("workspace".into(), Value::Null);
-                }
-                (Some(w), access) => {
-                    let mut ws = json!({ "path": w });
-                    if let Some(a) = access {
-                        ws["access"] = Value::from(a);
-                    }
-                    review.insert("workspace".into(), ws);
-                }
-                // The access alone: the folder stays.
-                (None, Some(a)) => {
-                    review.insert("workspace".into(), json!({ "access": a }));
-                }
-                (None, None) => {}
             }
             edit(io, id, title, system, &add, &remove, &set, &unset, review)
         }
@@ -141,69 +114,7 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
             older_than,
             dry_run,
         } => rm(io, &ids, older_than.as_deref(), dry_run),
-        SessionCmd::Apply {
-            session,
-            turn,
-            with,
-            dry_run,
-        } => apply(io, session, turn, &with, dry_run),
     }
-}
-
-/// `session apply`: an agent's changes into the workspace.
-fn apply(
-    io: &mut Io<'_>,
-    session: Option<String>,
-    turn: Option<usize>,
-    with: &str,
-    dry_run: bool,
-) -> u8 {
-    let id = match which(session) {
-        Ok(id) => id,
-        Err(e) => return io.fail(e),
-    };
-    match sessions::apply_changes(&id, turn, with, dry_run) {
-        Ok(r) => {
-            let what = format!(
-                "{}'s changes through turn {} ({})",
-                scalar(r.get("label")),
-                scalar(r.get("turn")),
-                diffstat(&r)
-            );
-            let files: Vec<String> = r["paths"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|p| format!("  {}", p.as_str().unwrap_or("")))
-                .collect();
-            let msg = if dry_run {
-                format!(
-                    "{what} would apply cleanly to {}:\n{}",
-                    scalar(r.get("workspace")),
-                    files.join("\n")
-                )
-            } else {
-                format!(
-                    "Applied {what} to {} (not committed: review them with git diff):\n{}",
-                    scalar(r.get("workspace")),
-                    files.join("\n")
-                )
-            };
-            io.result(msg, r)
-        }
-        Err(e) => io.fail(e),
-    }
-}
-
-/// "3 files, +41 −7", from `{files, insertions, deletions}`.
-fn diffstat(a: &Value) -> String {
-    let n = a["files"].as_u64().unwrap_or(0);
-    format!(
-        "{n} file{}, +{} −{}",
-        if n == 1 { "" } else { "s" },
-        a["insertions"].as_u64().unwrap_or(0),
-        a["deletions"].as_u64().unwrap_or(0)
-    )
 }
 
 /// `12.3k` / `850`.
@@ -574,21 +485,6 @@ fn participants_text(s: &Value) -> String {
     if !tools.is_empty() {
         out.push_str(&format!("; tools: {}", tools.join(", ")));
     }
-    if let Some(path) = s["workspace"]["path"].as_str() {
-        out.push_str(&format!(
-            "; agents work in {path} ({})",
-            if s["workspace"]["access"] == "write" {
-                "write: each in its own git worktree"
-            } else {
-                "read-only"
-            }
-        ));
-    } else if s["participants"]
-        .as_array()
-        .is_some_and(|ps| ps.iter().any(|p| p["kind"] == "agent"))
-    {
-        out.push_str("; agents work in folders of their own (no project)");
-    }
     out
 }
 
@@ -729,38 +625,11 @@ fn reply_head(r: &Value) -> String {
         Some(m) => format!("{} · {m}", scalar(r.get("label"))),
         None => scalar(r.get("label")),
     };
-    let mut stats = stats;
-    if r["kind"] == "agent" {
-        // A coding agent: how much it did, and its CLI's cost estimate.
-        let n = r["steps"].as_array().map_or(0, Vec::len);
-        stats.push_str(&format!(" · {n} step{}", if n == 1 { "" } else { "s" }));
-        if let Some(c) = r["agent"]["cost_usd"].as_f64() {
-            stats.push_str(&format!(" · ~${c:.2}"));
-        }
-    }
     if r["status"] == "done" {
         format!("── {who}  {stats}")
     } else {
         format!("── {who}  failed after {stats}")
     }
-}
-
-/// What an agent would have needed approval for (headless: denied).
-fn denied_note(r: &Value) -> Option<String> {
-    let d = r["denied"].as_array().filter(|d| !d.is_empty())?;
-    let what: Vec<String> = d
-        .iter()
-        .map(|x| {
-            x["tool_name"]
-                .as_str()
-                .map(String::from)
-                .unwrap_or_else(|| scalar(Some(x)))
-        })
-        .collect();
-    Some(format!(
-        "[denied, since nobody could approve it: {}]",
-        what.join(", ")
-    ))
 }
 
 fn reply_body(r: &Value) -> String {
@@ -776,10 +645,6 @@ fn reply_body(r: &Value) -> String {
         if !sources.is_empty() {
             out.push_str(&format!("\nSources:\n  {}", sources.join("\n  ")));
         }
-        if let Some(note) = denied_note(r) {
-            out.push('\n');
-            out.push_str(&note);
-        }
         if let Some(m) = r["tools_missing"].as_array().filter(|m| !m.is_empty()) {
             let names: Vec<&str> = m.iter().filter_map(Value::as_str).collect();
             out.push_str(&format!(
@@ -787,12 +652,7 @@ fn reply_body(r: &Value) -> String {
                 names.join(", ")
             ));
         }
-        for a in r["artifacts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|a| a["type"] != "diff")
-        {
+        for a in r["artifacts"].as_array().into_iter().flatten() {
             out.push_str(&format!(
                 "\n[saved {}: {}]",
                 scalar(a.get("type")),
@@ -802,25 +662,7 @@ fn reply_body(r: &Value) -> String {
     } else {
         out.push_str(&format!("error: {}", scalar(r.get("error"))));
     }
-    if let Some(note) = changes_note(r) {
-        out.push('\n');
-        out.push_str(&note);
-    }
     out
-}
-
-/// What an agent that writes changed this turn, in its own worktree.
-fn changes_note(r: &Value) -> Option<String> {
-    let a = r["artifacts"]
-        .as_array()?
-        .iter()
-        .find(|a| a["type"] == "diff")?;
-    Some(format!(
-        "[changed {} in its own copy (the diff: {}); lexi session apply --with {} puts them in your folder]",
-        diffstat(a),
-        scalar(a.get("path")),
-        scalar(r.get("participant"))
-    ))
 }
 
 async fn send(
@@ -856,19 +698,11 @@ async fn send(
     {
         io.warn(t);
     }
-    let (single, labels, agents) = sessions::get_session(&id)
+    let (single, labels) = sessions::get_session(&id)
         .map(|s| {
-            let agents: Vec<String> = s["participants"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|p| p["kind"] == "agent")
-                .filter_map(|p| p["id"].as_str().map(String::from))
-                .collect();
             (
                 s["participants"].as_array().map_or(0, Vec::len) == 1,
                 labels_of(&s),
-                agents,
             )
         })
         .unwrap_or_default();
@@ -896,19 +730,6 @@ async fn send(
                 SessionEvent::Started { label, .. } if single => {
                     let _ = writeln!(err, "{}", crate::output::dim(&format!("── {label}"), color));
                 }
-                // A coding agent's steps, as it works (on stderr).
-                SessionEvent::Activity { participant, label } if agents.contains(&participant) => {
-                    let who = if single {
-                        String::new()
-                    } else {
-                        format!("{participant} ")
-                    };
-                    let _ = writeln!(
-                        err,
-                        "{}",
-                        crate::output::dim(&format!("  {who}› {label}"), color)
-                    );
-                }
                 SessionEvent::Delta { text, .. } if single => {
                     let _ = write!(out, "{text}");
                     let _ = out.flush();
@@ -924,8 +745,6 @@ async fn send(
                         );
                         if reply["status"] != "done" {
                             let _ = writeln!(out, "{}", reply_body(&reply));
-                        } else if let Some(note) = denied_note(&reply) {
-                            let _ = writeln!(out, "{note}");
                         }
                     } else {
                         let _ = writeln!(out, "{}", crate::output::dim(&reply_head(&reply), color));
@@ -1475,74 +1294,4 @@ fn rm(io: &mut Io<'_>, ids: &[String], older_than: Option<&str>, dry_run: bool) 
         ));
     }
     io.result(human, r)
-}
-
-/// `lexi agents`: the coding agents Lexi can run, installed or not.
-pub(crate) async fn agents(io: &mut Io<'_>) -> u8 {
-    let list = match lexi_host::agent::list_agents().await {
-        Ok(l) => l,
-        Err(e) => return io.fail(e),
-    };
-    let rows = list
-        .iter()
-        .map(|a| {
-            vec![
-                scalar(a.get("name")),
-                if a["installed"] == true {
-                    scalar(a.get("version"))
-                } else {
-                    "not installed".to_string()
-                },
-                match a["signed_in"].as_bool() {
-                    Some(true) => "yes".to_string(),
-                    Some(false) => match a["setup"]["signin"].as_str() {
-                        Some(cmd) => format!("no: run `{cmd}`"),
-                        None => "no: run its sign-in".to_string(),
-                    },
-                    None => "—".to_string(),
-                },
-                a["providers"]
-                    .as_array()
-                    .map(|p| {
-                        p.iter()
-                            .map(|x| scalar(Some(x)))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    })
-                    .filter(|t| !t.is_empty())
-                    .unwrap_or_else(|| "(added when a session uses it)".to_string()),
-            ]
-        })
-        .collect();
-    let mut human = table(
-        "Agents",
-        &["Agent", "Installed", "Signed in", "Provider"],
-        rows,
-    );
-    for a in &list {
-        if a["installed"] != true || a["signed_in"] == false {
-            let steps: Vec<String> = a["setup"]["steps"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|s| format!("  - {}", scalar(Some(s))))
-                .collect();
-            if !steps.is_empty() {
-                human.push_str(&format!(
-                    "\n{}:\n{}",
-                    scalar(a.get("title")),
-                    steps.join("\n")
-                ));
-            }
-        }
-    }
-    let names: Vec<String> = list
-        .iter()
-        .map(|a| format!("--with {}", scalar(a.get("name"))))
-        .collect();
-    human.push_str(&format!(
-        "\nUse them in a session: lexi session new {} --workspace .  (each uses its own sign-in, not an API key)",
-        names.join(" ")
-    ));
-    io.result(human, Value::Array(list))
 }

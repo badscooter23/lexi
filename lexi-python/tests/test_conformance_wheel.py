@@ -50,7 +50,6 @@ VOCABULARY = yaml.safe_load((ROOT / "lexi-core" / "options.yaml").read_text(enco
 UPLOAD = _cases("upload")
 STREAM = _cases("stream")
 MODEL = _cases("model")
-AGENT = _cases("agent")
 
 
 @pytest.mark.parametrize("path", REQUEST, ids=[_id(p) for p in REQUEST])
@@ -177,19 +176,6 @@ def test_stream(path: Path) -> None:
     for i, ev in enumerate(case["events"]):
         got = lexi.classify_event(ev["event"], ev["data"], cfg)
         assert got == case["expect"][i], f"{case['name']}[{i}]"
-
-
-@pytest.mark.parametrize("path", AGENT, ids=[_id(p) for p in AGENT])
-def test_agent(path: Path) -> None:
-    case = _load_json(path)
-    api = _load_api(case["api"])
-    for i, inv in enumerate(case.get("invocations", [])):
-        assert lexi.agent_invocation(api, inv["request"]) == inv["expect"], f"{case['name']} invocation[{i}]"
-    for i, inv in enumerate(case.get("invocation_errors", [])):
-        with pytest.raises(ValueError, match=inv["contains"]):
-            lexi.agent_invocation(api, inv["request"])
-    for i, ln in enumerate(case["lines"]):
-        assert lexi.agent_events(api, ln["line"]) == ln["expect"], f"{case['name']} lines[{i}]"
 
 
 @pytest.mark.parametrize("path", DEFINITION, ids=[_id(p) for p in DEFINITION])

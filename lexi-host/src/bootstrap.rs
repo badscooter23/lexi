@@ -91,8 +91,9 @@ pub fn ensure_home_in(home: &Path) -> Result<Vec<PathBuf>, HostError> {
         write_new(&aliases, DEFAULT_ALIASES)?;
         created.push(aliases);
     }
+    let mut moved = crate::config::drop_agent_providers(home);
     crate::config::upgrade_key_sources(home);
-    let mut moved = crate::config::move_saved_keys(home);
+    moved.extend(crate::config::move_saved_keys(home));
     moved.extend(crate::config::adopt_own_keys(home));
     if !moved.is_empty() {
         if let Ok(mut n) = notices().lock() {

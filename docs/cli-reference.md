@@ -319,8 +319,6 @@ lexi session new [OPTIONS]
 - `--auto-synthesize` — Synthesize every turn once its replies are in (after judging)
 - `--keep` — Keep every reply (all), or only the carried one once a turn is judged or synthesized (carried); dropped replies keep their stats
 - `--tool` — A tool every participant uses where its API has it, e.g. web_search (repeatable; `api show API` lists an API's tools)
-- `--workspace` — The folder coding agents (--with claude-code) work in: they read it, and run read-only commands there, to answer
-- `--access` — What agents may do in the workspace: read (the default), or write — each changes its own git worktree of it, and `session apply` puts one's changes into your folder
 
 #### `session judge`
 
@@ -434,21 +432,6 @@ lexi session edit [OPTIONS] [ID]
 - `--keep` — Keep all replies, or only the carried one: all or carried
 - `--tool` — The session's tools, replacing them: NAME (repeatable), or `none`
 - `--participant-tools` — One participant's tools, overriding the session's: P:NAME[,NAME…], P:none, or P:session (follow the session's)
-- `--workspace` — The folder coding agents work in, or `none`
-- `--access` — What agents may do in the workspace: read, or write (each in its own git worktree)
-
-#### `session apply`
-
-Put an agent's changes into the session's workspace (with write access, each agent changes its own git worktree): everything it changed up to the turn that isn't in yet, left uncommitted for you to review. Refused, changing nothing, when they don't apply cleanly
-
-```
-lexi session apply [OPTIONS] --with <P>
-```
-
-- `-s, --session` — The session (default: the latest)
-- `--turn` — The turn (default: the last)
-- `--with` — The agent: its id (p2) or label
-- `--dry-run` — Only check that they'd apply
 
 #### `session continue`
 
@@ -510,16 +493,6 @@ lexi session rm [OPTIONS] [IDS]...
 - `<IDS>`
 - `--older-than` — Also every unpinned session last used before this: a number of days (30d) or a UTC date (2026-11-01)
 - `--dry-run` — Only say what would be deleted
-
-## `agents`
-
-#### `agents`
-
-The coding agents Lexi can run as session participants (Claude Code): whether each is installed and signed in, and its setup
-
-```
-lexi agents
-```
 
 ## `prompts`
 

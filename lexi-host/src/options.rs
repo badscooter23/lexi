@@ -42,13 +42,7 @@ pub fn list_options(api: Option<&str>) -> Result<Value, HostError> {
     };
     let mut defs = Vec::new();
     for n in &names {
-        let def = config::load_api_def(n)?;
-        // An agent (a command, not an HTTP API) has its own settings, not
-        // the common options.
-        if api.is_none() && lexi_core::is_process_api(&def) {
-            continue;
-        }
-        defs.push((n.clone(), def));
+        defs.push((n.clone(), config::load_api_def(n)?));
     }
     let empty = json!({});
     let mut out = Vec::new();

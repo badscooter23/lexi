@@ -156,7 +156,6 @@ pub(crate) async fn dispatch(cmd: Cmd, io: &mut Io<'_>, opts: RunOptions) -> u8 
         Cmd::Exit => crate::output::EXIT_OK,
         Cmd::Config { cmd } => config::run(io, cmd),
         Cmd::Session { cmd } => Box::pin(session::run(io, cmd)).await,
-        Cmd::Agents => Box::pin(session::agents(io)).await,
         Cmd::Prompts { cmd } => prompts::run(io, cmd),
         Cmd::Providers { cmd } => Box::pin(providers::run(io, cmd)).await,
         Cmd::Models { cmd } => Box::pin(models::run(io, cmd)).await,
