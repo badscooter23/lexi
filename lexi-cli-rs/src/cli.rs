@@ -274,6 +274,15 @@ pub enum AgentsCmd {
         /// A folder of yours it reads (and runs read-only commands in).
         #[arg(long, value_name = "PATH")]
         folder: Option<String>,
+        /// Work in a copy of --folder (a git worktree of its repository):
+        /// it may change files and run commands there; `agents tasks apply`
+        /// puts its changes in your folder.
+        #[arg(long, requires = "folder")]
+        copy: bool,
+        /// Let agents work in --folder without asking (once; it's
+        /// remembered: lexi agents trusted).
+        #[arg(long, short = 'y')]
+        yes: bool,
         /// The model, instead of the agent's.
         #[arg(long)]
         model: Option<String>,
@@ -296,6 +305,75 @@ pub enum AgentsCmd {
     Tasks {
         #[command(subcommand)]
         cmd: TasksCmd,
+    },
+    /// Give the same task to several agents at once (each in its own
+    /// folder, or its own copy of yours), and have a model judge them.
+    Compare {
+        /// The agents, separated by commas: claude-code,codex.
+        agents: String,
+        /// The prompt (`-` reads it from stdin).
+        #[arg(value_name = "PROMPT")]
+        text: Vec<String>,
+        /// A folder of yours they read.
+        #[arg(long, value_name = "PATH")]
+        folder: Option<String>,
+        /// Each works in its own copy of --folder (a git worktree).
+        #[arg(long, requires = "folder")]
+        copy: bool,
+        /// A model to judge them: PROVIDER[#KEY][:MODEL].
+        #[arg(long, value_name = "MODEL")]
+        judge: Option<String>,
+        /// Let agents work in --folder without asking.
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// The longest an agent may go without printing anything, in
+        /// seconds (0 = no limit).
+        #[arg(long, value_name = "SECS")]
+        timeout: Option<u64>,
+    },
+    /// Judge a comparison (default: the latest), or judge it again.
+    Judge {
+        /// The comparison.
+        id: Option<String>,
+        /// The model: PROVIDER[#KEY][:MODEL] (default: the one it had).
+        #[arg(long, value_name = "MODEL")]
+        judge: Option<String>,
+    },
+    /// Your comparisons.
+    Comparisons {
+        #[command(subcommand)]
+        cmd: ComparisonsCmd,
+    },
+    /// Let agents work in a folder of yours (and the folders in it).
+    Trust {
+        /// The folder.
+        path: String,
+    },
+    /// Stop letting agents work in a folder.
+    Untrust {
+        /// The folder, as it was trusted.
+        path: String,
+    },
+    /// The folders agents may work in.
+    Trusted,
+}
+
+/// `lexi agents comparisons …`.
+#[derive(Debug, Subcommand)]
+pub enum ComparisonsCmd {
+    /// Every comparison, newest first.
+    List,
+    /// A comparison: each agent's result, and the judgement (default: the
+    /// latest).
+    Show {
+        /// The comparison.
+        id: Option<String>,
+    },
+    /// Delete comparisons, and their tasks.
+    Rm {
+        /// The comparisons.
+        #[arg(required = true)]
+        ids: Vec<String>,
     },
 }
 
@@ -322,6 +400,19 @@ pub enum TasksCmd {
         /// seconds (0 = no limit).
         #[arg(long, value_name = "SECS")]
         timeout: Option<u64>,
+    },
+    /// Put a copy task's changes into your folder (left uncommitted):
+    /// everything it changed up to --turn (default: its last) that isn't
+    /// there yet.
+    Apply {
+        /// The task (default: the latest).
+        id: Option<String>,
+        /// Up to this turn.
+        #[arg(long)]
+        turn: Option<usize>,
+        /// Only check that they'd apply cleanly.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Delete tasks: the ones named, and/or every one last used before
     /// --older-than.

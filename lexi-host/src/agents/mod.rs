@@ -12,6 +12,7 @@
 //! opus}`). Nothing is seeded: a new shipped driver shows up by itself.
 
 mod acp;
+mod compare;
 mod run;
 mod tasks;
 
@@ -21,9 +22,13 @@ use serde_json::{json, Map, Value};
 
 use crate::{config, HostError};
 
+pub use compare::{
+    compare_agents, get_comparison, judge_comparison, latest_comparison_id, list_comparisons,
+    remove_comparisons, DEFAULT_AGENT_DIFF_CHARS,
+};
 pub use run::AgentEvent;
 pub use tasks::{
-    continue_task, get_task, latest_task_id, list_tasks, remove_tasks, run_task,
+    apply_task, continue_task, get_task, latest_task_id, list_tasks, remove_tasks, run_task,
     DEFAULT_AGENT_TASKS_KEEP,
 };
 
@@ -570,4 +575,75 @@ pub(crate) fn agents_parallel() -> usize {
         .and_then(|c| c.get("agents_parallel").and_then(config::whole_number))
         .filter(|n| *n > 0)
         .unwrap_or(DEFAULT_AGENTS_PARALLEL) as usize
+}
+
+/// The folders of yours agents may work in (`trusted_folders` in
+/// config.json), as real paths; a folder inside one is trusted too.
+pub fn trusted_folders() -> Result<Vec<String>, HostError> {
+    Ok(config::load_config()?
+        .get("trusted_folders")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect())
+}
+
+/// Whether agents may work in the folder at `path` (as typed: `~/proj`,
+/// relative): it, or a folder it's in, is trusted.
+pub fn is_trusted(path: &str) -> Result<bool, HostError> {
+    Ok(path_trusted(&real_folder(path)?))
+}
+
+/// [`is_trusted`] for a real path.
+pub(crate) fn path_trusted(folder: &std::path::Path) -> bool {
+    trusted_folders()
+        .unwrap_or_default()
+        .iter()
+        .any(|t| folder.starts_with(t))
+}
+
+fn real_folder(path: &str) -> Result<PathBuf, HostError> {
+    let p = tasks::expand_home(path.trim());
+    let real = tasks::real_path(&p)
+        .map_err(|_| HostError::Invalid(format!("{} isn't a folder", p.display())))?;
+    if !real.is_dir() {
+        return Err(HostError::Invalid(format!(
+            "{} isn't a folder",
+            p.display()
+        )));
+    }
+    Ok(real)
+}
+
+fn save_trusted(list: Vec<String>) -> Result<Vec<String>, HostError> {
+    let mut m = Map::new();
+    m.insert("trusted_folders".into(), json!(list));
+    config::set_config(&m)?;
+    Ok(list)
+}
+
+/// Let agents work in `path` (and the folders in it): asked once per
+/// folder, before a task first reads it or works in a copy of it. Returns
+/// the trusted folders.
+pub fn trust_folder(path: &str) -> Result<Vec<String>, HostError> {
+    let real = real_folder(path)?.to_string_lossy().to_string();
+    let mut list = trusted_folders()?;
+    if !list.contains(&real) {
+        list.push(real);
+    }
+    save_trusted(list)
+}
+
+/// Stop trusting `path` (as it was trusted). Returns the trusted folders.
+pub fn untrust_folder(path: &str) -> Result<Vec<String>, HostError> {
+    let real = real_folder(path)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| path.trim().to_string());
+    let mut list = trusted_folders()?;
+    if !list.contains(&real) {
+        return Err(HostError::Invalid(format!("{real} isn't a trusted folder")));
+    }
+    list.retain(|t| *t != real);
+    save_trusted(list)
 }

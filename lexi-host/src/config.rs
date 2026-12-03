@@ -2368,6 +2368,12 @@ fn set_config_in(home: &Path, updates: &Map) -> Result<Value, HostError> {
                     "agents_parallel is how many coding agents run at once, a whole number from 1, not {v}"
                 ))
             })?)
+        } else if k == "agent_diff_chars" {
+            Value::from(whole_number(v).ok_or_else(|| {
+                HostError::Invalid(format!(
+                    "agent_diff_chars is how much of an agent's changes a judge reads, a whole number of characters (0 = none), not {v}"
+                ))
+            })?)
         } else if k == "agent_tasks_keep" {
             Value::from(whole_number(v).ok_or_else(|| {
                 HostError::Invalid(format!(

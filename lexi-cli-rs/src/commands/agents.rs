@@ -4,7 +4,7 @@
 
 use serde_json::{json, Map, Value};
 
-use crate::cli::{AgentFlags, AgentsCmd, TasksCmd};
+use crate::cli::{AgentFlags, AgentsCmd, ComparisonsCmd, TasksCmd};
 use crate::output::{dim, scalar, table, Io, EXIT_FAILURE, EXIT_OK};
 
 use lexi_host::agents::{self, AgentEvent};
@@ -65,6 +65,8 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: AgentsCmd) -> u8 {
             agent,
             text,
             folder,
+            copy,
+            yes,
             model,
             key,
             set,
@@ -84,10 +86,16 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: AgentsCmd) -> u8 {
                     Err(e) => return io.fail(e),
                 }
             }
+            let trust = match ensure_trust(io, folder.as_deref(), yes, copy) {
+                Ok(t) => t,
+                Err(code) => return code,
+            };
             let spec = json!({
                 "agent": agent,
                 "prompt": prompt,
                 "folder": folder,
+                "access": if copy { "copy" } else { "read" },
+                "trust": trust,
                 "model": model,
                 "key": key,
                 "settings": settings,
@@ -109,13 +117,339 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: AgentsCmd) -> u8 {
                 };
                 timed(timeout, run_turn(io, Turn::Continue(task, prompt))).await
             }
+            TasksCmd::Apply { id, turn, dry_run } => {
+                match agents::apply_task(id.as_deref(), turn, dry_run) {
+                    Ok(r) => {
+                        let what = format!(
+                            "{}'s changes through turn {} ({}: {})",
+                            scalar(r.get("agent")),
+                            scalar(r.get("turn")),
+                            diffstat(&r),
+                            r["paths"]
+                                .as_array()
+                                .map(|p| p
+                                    .iter()
+                                    .map(|x| scalar(Some(x)))
+                                    .collect::<Vec<_>>()
+                                    .join(", "))
+                                .unwrap_or_default()
+                        );
+                        let human = if dry_run {
+                            format!("{what} would apply cleanly to {}.", scalar(r.get("folder")))
+                        } else {
+                            format!(
+                                "Applied {what} to {}: not committed.",
+                                scalar(r.get("folder"))
+                            )
+                        };
+                        io.result(human, r)
+                    }
+                    Err(e) => io.fail(e),
+                }
+            }
             TasksCmd::Rm {
                 ids,
                 older_than,
                 dry_run,
             } => tasks_rm(io, &ids, older_than.as_deref(), dry_run),
         },
+        AgentsCmd::Compare {
+            agents: names,
+            text,
+            folder,
+            copy,
+            judge,
+            yes,
+            timeout,
+        } => {
+            let prompt = match prompt_of(io, &text) {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            let trust = match ensure_trust(io, folder.as_deref(), yes, copy) {
+                Ok(t) => t,
+                Err(code) => return code,
+            };
+            let list: Vec<String> = names
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let spec = json!({
+                "agents": list,
+                "prompt": prompt,
+                "folder": folder,
+                "access": if copy { "copy" } else { "read" },
+                "trust": trust,
+                "judge": judge,
+            });
+            timed(timeout, compare(io, spec)).await
+        }
+        AgentsCmd::Judge { id, judge } => {
+            match agents::judge_comparison(id.as_deref(), judge.as_deref()).await {
+                Ok(j) => {
+                    let ok = j["status"] == "done";
+                    let code = io.result(judgement_text(&j), j);
+                    if ok {
+                        code
+                    } else {
+                        EXIT_FAILURE
+                    }
+                }
+                Err(e) => io.fail(e),
+            }
+        }
+        AgentsCmd::Comparisons { cmd } => match cmd {
+            ComparisonsCmd::List => match agents::list_comparisons() {
+                Ok(list) => {
+                    let rows = list
+                        .iter()
+                        .map(|c| {
+                            vec![
+                                scalar(c.get("id")),
+                                c["agents"]
+                                    .as_array()
+                                    .map(|a| {
+                                        a.iter()
+                                            .map(|x| scalar(Some(x)))
+                                            .collect::<Vec<_>>()
+                                            .join(", ")
+                                    })
+                                    .unwrap_or_default(),
+                                scalar(c.get("prompt")).chars().take(50).collect(),
+                                c["best"].as_str().unwrap_or("—").to_string(),
+                            ]
+                        })
+                        .collect();
+                    io.result(
+                        table(
+                            "Comparisons",
+                            &["Comparison", "Agents", "Prompt", "Best"],
+                            rows,
+                        ),
+                        Value::Array(list),
+                    )
+                }
+                Err(e) => io.fail(e),
+            },
+            ComparisonsCmd::Show { id } => {
+                let id = match id {
+                    Some(i) => i,
+                    None => match agents::latest_comparison_id() {
+                        Ok(Some(i)) => i,
+                        Ok(None) => return io.fail("there's no comparison yet"),
+                        Err(e) => return io.fail(e),
+                    },
+                };
+                match agents::get_comparison(&id) {
+                    Ok(c) => io.result(comparison_text(&c), c),
+                    Err(e) => io.fail(e),
+                }
+            }
+            ComparisonsCmd::Rm { ids } => match agents::remove_comparisons(&ids) {
+                Ok(r) => {
+                    let n = ids.len();
+                    io.result(
+                        format!(
+                            "Deleted {n} comparison{} and {} task(s).",
+                            if n == 1 { "" } else { "s" },
+                            r["tasks"].as_array().map_or(0, Vec::len)
+                        ),
+                        r,
+                    )
+                }
+                Err(e) => io.fail(e),
+            },
+        },
+        AgentsCmd::Trust { path } => match agents::trust_folder(&path) {
+            Ok(list) => io.result(
+                format!(
+                    "Agents may work in {}.",
+                    list.last().cloned().unwrap_or(path)
+                ),
+                json!(list),
+            ),
+            Err(e) => io.fail(e),
+        },
+        AgentsCmd::Untrust { path } => match agents::untrust_folder(&path) {
+            Ok(list) => io.result(format!("Agents may no longer work in {path}."), json!(list)),
+            Err(e) => io.fail(e),
+        },
+        AgentsCmd::Trusted => match agents::trusted_folders() {
+            Ok(list) => io.result(
+                if list.is_empty() {
+                    "No folders yet: agents are asked about each one first.".to_string()
+                } else {
+                    list.join("\n")
+                },
+                json!(list),
+            ),
+            Err(e) => io.fail(e),
+        },
     }
+}
+
+/// Before a task in a folder of yours: whether to trust it now (asking,
+/// once per folder). `Ok(true)`: trust it with this task.
+fn ensure_trust(io: &mut Io<'_>, folder: Option<&str>, yes: bool, copy: bool) -> Result<bool, u8> {
+    let Some(folder) = folder else {
+        return Ok(false);
+    };
+    match agents::is_trusted(folder) {
+        Ok(true) => return Ok(false),
+        Ok(false) => {}
+        Err(e) => return Err(io.fail(e)),
+    }
+    if yes {
+        return Ok(true);
+    }
+    let question = format!(
+        "Let agents work in {folder}? They {} — and send what they read to their own accounts. [y/N] ",
+        if copy {
+            "change a copy of it (a git worktree) and run commands there"
+        } else {
+            "read it and run read-only commands there"
+        }
+    );
+    use std::io::IsTerminal;
+    let answer = if io.input.is_some() {
+        io.read_text(&question).ok()
+    } else if std::io::stdin().is_terminal() {
+        let _ = write!(io.err, "{question}");
+        let _ = io.err.flush();
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).ok().map(|_| line)
+    } else {
+        None
+    };
+    match answer.as_deref().map(|a| a.trim().to_ascii_lowercase()) {
+        Some(a) if a == "y" || a == "yes" => Ok(true),
+        Some(_) => Err(io.fail(format!("Not allowed: agents won't work in {folder}."))),
+        None => Err(io.fail(format!(
+            "agents haven't been allowed to work in {folder} yet: pass --yes, or run lexi agents trust {folder}"
+        ))),
+    }
+}
+
+/// `2 files, +41 −7`.
+fn diffstat(d: &Value) -> String {
+    let n = d["files"].as_u64().unwrap_or(0);
+    format!(
+        "{n} file{}, +{} −{}",
+        if n == 1 { "" } else { "s" },
+        d["insertions"].as_u64().unwrap_or(0),
+        d["deletions"].as_u64().unwrap_or(0)
+    )
+}
+
+/// Run a comparison: each agent's steps on stderr as they come (with its
+/// name), then each one's answer, and the judgement.
+async fn compare(io: &mut Io<'_>, spec: Value) -> u8 {
+    let json_mode = io.json;
+    let color = io.color;
+    let result = {
+        let err = &mut *io.err;
+        let on_event = |name: &str, ev: AgentEvent| {
+            if json_mode {
+                return;
+            }
+            if let AgentEvent::Step(l) = ev {
+                let _ = writeln!(err, "{}", dim(&format!("› [{name}] {l}"), color));
+            }
+        };
+        agents::compare_agents(&spec, on_event).await
+    };
+    match result {
+        Ok(c) => {
+            let ok = c["tasks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|t| t["status"] == "done");
+            let code = io.result(comparison_text(&c), c);
+            if ok {
+                code
+            } else {
+                EXIT_FAILURE
+            }
+        }
+        Err(e) => io.fail(e),
+    }
+}
+
+/// A comparison: each agent's answer and changes, then the judgement.
+fn comparison_text(c: &Value) -> String {
+    let mut out = Vec::new();
+    for e in c["tasks"].as_array().into_iter().flatten() {
+        let agent = scalar(e.get("agent"));
+        let Some(tid) = e["task"].as_str() else {
+            out.push(format!("── {agent}: {}", scalar(e.get("error"))));
+            continue;
+        };
+        let Ok(task) = agents::get_task(tid) else {
+            out.push(format!("── {agent} (task {tid}, deleted)"));
+            continue;
+        };
+        let last = task["turns"]
+            .as_array()
+            .and_then(|t| t.last())
+            .cloned()
+            .unwrap_or(Value::Null);
+        out.push(format!("── {agent} · {}", turn_footer(&task, &last)));
+        match last["error"].as_str() {
+            Some(e) => out.push(format!("error: {e}")),
+            None => out.push(scalar(last.get("text"))),
+        }
+        if last["diff"].is_object() {
+            out.push(format!(
+                "[changed {} in its copy (the diff: {}); lexi agents tasks apply {tid} puts them in your folder]",
+                diffstat(&last["diff"]),
+                scalar(last["diff"].get("path"))
+            ));
+        }
+        for f in last["files"].as_array().into_iter().flatten() {
+            out.push(format!(
+                "[saved {}: {}]",
+                scalar(f.get("type")),
+                scalar(f.get("path"))
+            ));
+        }
+        out.push(String::new());
+    }
+    if c["judgement"].is_object() {
+        out.push(judgement_text(&c["judgement"]));
+    }
+    out.push(format!("comparison {}", scalar(c.get("id"))));
+    out.join("\n")
+}
+
+/// The judge's verdict, agents by name.
+fn judgement_text(j: &Value) -> String {
+    if j["status"] != "done" {
+        return format!("The judge couldn't judge: {}", scalar(j.get("error")));
+    }
+    let name = |t: &Value| {
+        j["agents"][t.as_str().unwrap_or("")]
+            .as_str()
+            .unwrap_or("?")
+            .to_string()
+    };
+    let mut lines = vec![format!(
+        "Judged by {}: best {}",
+        scalar(j.get("judge")),
+        name(&j["best"])
+    )];
+    for (i, t) in j["ranking"].as_array().into_iter().flatten().enumerate() {
+        let tid = t.as_str().unwrap_or("");
+        lines.push(format!(
+            "  {}. {} {}/10 — {}",
+            i + 1,
+            name(t),
+            scalar(j["scores"].get(tid)),
+            scalar(j["reasons"].get(tid))
+        ));
+    }
+    lines.join("\n")
 }
 
 async fn timed<F: std::future::Future<Output = u8>>(timeout: Option<u64>, fut: F) -> u8 {
@@ -418,6 +752,14 @@ async fn run_turn(io: &mut Io<'_>, turn: Turn) -> u8 {
                 "[saved {}: {}]",
                 scalar(f.get("type")),
                 scalar(f.get("path"))
+            );
+        }
+        if last["diff"].is_object() {
+            let _ = writeln!(
+                io.out,
+                "[changed {} in its copy (the diff: {}); lexi agents tasks apply puts them in your folder]",
+                diffstat(&last["diff"]),
+                scalar(last["diff"].get("path"))
             );
         }
         for w in last["warnings"].as_array().into_iter().flatten() {

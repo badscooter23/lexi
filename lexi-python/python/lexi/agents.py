@@ -100,6 +100,8 @@ def run(
     prompt: str,
     *,
     folder: Optional[str] = None,
+    copy: bool = False,
+    trust: bool = False,
     model: Optional[str] = None,
     key: Optional[str] = None,
     settings: Optional[Mapping[str, Any]] = None,
@@ -113,8 +115,12 @@ def run(
     billing; ``timeout`` is the longest it may go without printing anything
     (seconds). Returns the task, ``{id, agent, folder, turns: [{n, prompt,
     status, text, error?, steps, files, thread, billing, cost_usd?, usage,
-    stats}]}``; a turn that failed is kept with its ``error``."""
-    spec: Dict[str, Any] = {"agent": agent, "prompt": prompt}
+    stats}]}``; a turn that failed is kept with its ``error``. With
+    ``copy=True`` it works in a copy of ``folder`` (a git worktree) where it
+    may change files and run commands; :func:`apply` puts its changes in your
+    folder. Agents work in a folder of yours only once it's trusted
+    (:func:`trust`, or ``trust=True``)."""
+    spec: Dict[str, Any] = {"agent": agent, "prompt": prompt, "access": "copy" if copy else "read", "trust": trust}
     for k, v in (("folder", folder), ("model", model), ("key", key), ("system", system)):
         if v is not None:
             spec[k] = v
@@ -146,3 +152,82 @@ def remove_tasks(
     """Delete tasks: the ones named, and every one last used before
     ``older_than`` (``"30d"`` or a UTC date). ``{removed, freed, dry_run}``."""
     return call("agents.tasks.remove", ids=[str(i) for i in ids], older_than=older_than, dry_run=dry_run)
+
+
+def apply(task: Optional[str] = None, turn: Optional[int] = None, *, dry_run: bool = False) -> Dict[str, Any]:
+    """Put a copy task's changes into your folder, uncommitted: everything it
+    changed up to ``turn`` (default its last) that isn't there yet. Refused,
+    changing nothing, when they don't apply cleanly. ``{task, agent, turn,
+    folder, files, insertions, deletions, paths, applied, dry_run}``."""
+    return call("agents.tasks.apply", id=task, turn=turn, dry_run=dry_run)
+
+
+def compare(
+    agents: Iterable[str],
+    prompt: str,
+    *,
+    folder: Optional[str] = None,
+    copy: bool = False,
+    judge: Optional[str] = None,
+    trust: bool = False,
+    timeout: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Give the same task to several agents at once (each in its own folder,
+    or its own copy of ``folder``) and, with ``judge`` (a model,
+    ``"anthropic:claude-…"``), have it rank them. Returns the comparison
+    ``{id, prompt, agents, tasks: [{agent, task, status, error?}],
+    judgement?}``."""
+    spec: Dict[str, Any] = {
+        "agents": [str(a) for a in agents],
+        "prompt": prompt,
+        "access": "copy" if copy else "read",
+        "trust": trust,
+    }
+    if folder is not None:
+        spec["folder"] = folder
+    if judge is not None:
+        spec["judge"] = judge
+    return call("agents.compare", spec=spec, timeout=timeout)
+
+
+def judge(comparison: Optional[str] = None, judge: Optional[str] = None) -> Dict[str, Any]:
+    """Judge a comparison (default the latest) with ``judge`` (default the
+    model it had): ``{status, ranking: [task…], best, reasons, scores,
+    agents: {task: agent}}``."""
+    return call("agents.judge", id=comparison, judge=judge)
+
+
+def comparisons() -> List[Dict[str, Any]]:
+    """Every comparison, newest first: ``[{id, created, prompt, agents,
+    best}]``."""
+    return call("agents.comparisons.list")
+
+
+def comparison(id: Optional[str] = None) -> Dict[str, Any]:
+    """A comparison (default the latest)."""
+    return call("agents.comparisons.get", id=id)
+
+
+def remove_comparisons(ids: Iterable[str]) -> Dict[str, Any]:
+    """Delete comparisons and their tasks."""
+    return call("agents.comparisons.remove", ids=[str(i) for i in ids])
+
+
+def trusted() -> List[str]:
+    """The folders of yours agents may work in (and the folders in them)."""
+    return call("agents.trusted")
+
+
+def trust(path: str) -> List[str]:
+    """Let agents work in ``path``. Returns the trusted folders."""
+    return call("agents.trust", path=path)
+
+
+def untrust(path: str) -> List[str]:
+    """Stop letting agents work in ``path``. Returns the trusted folders."""
+    return call("agents.untrust", path=path)
+
+
+def is_trusted(path: str) -> bool:
+    """Whether agents may work in ``path``."""
+    return call("agents.is_trusted", path=path)

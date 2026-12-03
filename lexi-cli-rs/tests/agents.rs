@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use common::{lexi, run, seeded_home, stderr, stdout};
 use serde_json::{json, Value};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn python() -> &'static str {
     if cfg!(windows) {
@@ -372,12 +374,45 @@ async fn a_task_in_its_own_folder_returns_its_files_and_continues() {
 async fn a_task_reads_a_folder_of_yours() {
     let env = setup();
     let ws = env.ws.path().to_string_lossy().to_string();
-    let task = ok(
+    // A folder of yours: only once agents may work there.
+    let e = fails(
         &env,
         &["agents", "run", "claude-code", "Why?", "--folder", &ws],
     )
     .await;
+    assert!(e.contains("pass --yes, or run lexi agents trust"), "{e}");
+    assert!(calls(&env).is_empty());
+    let task = ok(
+        &env,
+        &[
+            "agents",
+            "run",
+            "claude-code",
+            "Why?",
+            "--folder",
+            &ws,
+            "--yes",
+        ],
+    )
+    .await;
     assert_eq!(task["folder"]["kind"], "read");
+    // Remembered, for the folders in it too.
+    let trusted = ok(&env, &["agents", "trusted"]).await;
+    assert_eq!(trusted.as_array().unwrap().len(), 1, "{trusted}");
+    std::fs::create_dir(env.ws.path().join("sub")).unwrap();
+    let sub = env.ws.path().join("sub").to_string_lossy().to_string();
+    ok(
+        &env,
+        &["agents", "run", "claude-code", "Why?", "--folder", &sub],
+    )
+    .await;
+    ok(&env, &["agents", "untrust", &ws]).await;
+    fails(
+        &env,
+        &["agents", "run", "claude-code", "Why?", "--folder", &sub],
+    )
+    .await;
+    ok(&env, &["agents", "trust", &ws]).await;
     let t = last_turn(&task);
     assert_eq!(t["status"], "done");
     assert!(t.get("files").is_none(), "{t}");
@@ -607,7 +642,7 @@ async fn an_acp_agent_works_in_its_own_folder_and_lexi_answers_its_permissions()
     assert!(err.contains("› Read README.md"), "{err}");
     assert!(err.contains("› Write chart.svg"), "{err}");
     assert!(
-        err.contains("Refused: Run python plot.py (tasks don't run commands yet)"),
+        err.contains("Refused: Run python plot.py (only a task in a copy runs commands (--copy))"),
         "{err}"
     );
     assert!(
@@ -712,6 +747,7 @@ async fn an_acp_agent_only_reads_a_folder_of_yours() {
             "Look\nWRITE x.txt hi\nFSWRITE y.txt hi\nREADFS README.md",
             "--folder",
             &ws,
+            "--yes",
         ],
     )
     .await;
@@ -795,4 +831,270 @@ async fn acp_models_resuming_and_failures() {
         assert_eq!(t["status"], "error", "{t}");
         assert!(t["error"].as_str().unwrap().contains(want), "{t}");
     }
+}
+
+// --- Copies (G4): a git worktree of your folder, diffs, Apply ----------------
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let o = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .output()
+        .expect("git");
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).to_string()
+}
+
+/// Your folder as a git repository with one commit (its README).
+fn git_repo(ws: &Path) {
+    git(ws, &["init", "-q"]);
+    git(ws, &["config", "core.autocrlf", "false"]);
+    git(ws, &["add", "-A"]);
+    git(ws, &["commit", "-q", "-m", "start"]);
+}
+
+fn read(p: &Path) -> String {
+    std::fs::read_to_string(p).unwrap().replace('\r', "")
+}
+
+#[tokio::test]
+async fn a_task_in_a_copy_changes_the_copy_and_apply_brings_it_over() {
+    let env = setup();
+    let ws_dir = env.ws.path().to_path_buf();
+    let ws = ws_dir.to_string_lossy().to_string();
+    // A copy needs a repository.
+    let e = fails(
+        &env,
+        &[
+            "agents",
+            "run",
+            "claude-code",
+            "Fix",
+            "--folder",
+            &ws,
+            "--copy",
+            "--yes",
+        ],
+    )
+    .await;
+    assert!(e.contains("isn't in a git repository"), "{e}");
+    git_repo(&ws_dir);
+
+    let o = lexi_run(
+        &env,
+        &[
+            "agents",
+            "run",
+            "claude-code",
+            "Fix it\nWRITE notes.txt hello",
+            "--folder",
+            &ws,
+            "--copy",
+            "--yes",
+        ],
+    )
+    .await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stdout(&o).contains("[changed 1 file, +1 −0 in its copy"),
+        "{}",
+        stdout(&o)
+    );
+    let task = ok(&env, &["agents", "tasks", "show"]).await;
+    let id = task["id"].as_str().unwrap().to_string();
+    assert_eq!(task["folder"]["kind"], "copy");
+    let t = last_turn(&task);
+    assert_eq!(t["diff"]["paths"], json!(["notes.txt"]), "{t}");
+    assert!(read(Path::new(t["diff"]["path"].as_str().unwrap())).contains("+hello (claude)"));
+    assert!(
+        !ws_dir.join("notes.txt").exists(),
+        "your folder is untouched"
+    );
+    let c = &calls(&env)[0];
+    assert!(c["argv"].to_string().contains("acceptEdits"), "{c}");
+    let wt = PathBuf::from(task["folder"]["worktree"].as_str().unwrap());
+    assert!(same_dir(c["cwd"].as_str().unwrap(), &wt), "{c}");
+
+    // Apply: a dry run changes nothing; then it's in your folder, uncommitted.
+    let r = ok(&env, &["agents", "tasks", "apply", "--dry-run"]).await;
+    assert_eq!(r["applied"], false);
+    assert!(!ws_dir.join("notes.txt").exists());
+    let r = ok(&env, &["agents", "tasks", "apply"]).await;
+    assert_eq!(
+        (&r["applied"], &r["turn"]),
+        (&json!(true), &json!(1)),
+        "{r}"
+    );
+    assert_eq!(read(&ws_dir.join("notes.txt")), "hello (claude)\n");
+    assert!(git(&ws_dir, &["status", "--porcelain"]).contains("notes.txt"));
+    assert!(fails(&env, &["agents", "tasks", "apply"])
+        .await
+        .contains("already in your folder"));
+    // A later turn applies only what's new.
+    ok(
+        &env,
+        &["agents", "tasks", "continue", "More\nWRITE more.txt again"],
+    )
+    .await;
+    let r = ok(&env, &["agents", "tasks", "apply", &id]).await;
+    assert_eq!(r["paths"], json!(["more.txt"]), "{r}");
+
+    // Deleting the task removes its worktree and branch.
+    ok(&env, &["agents", "tasks", "rm", &id]).await;
+    assert!(!wt.exists());
+    assert!(git(&ws_dir, &["branch", "--list", "lexi/*"])
+        .trim()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn an_acp_agent_may_run_commands_in_a_copy() {
+    let env = setup();
+    git_repo(env.ws.path());
+    let ws = env.ws.path().to_string_lossy().to_string();
+    let task = ok(
+        &env,
+        &[
+            "agents",
+            "run",
+            "claude-code-acp",
+            "Fix\nRUN cargo test\nWRITE a.txt x",
+            "--folder",
+            &ws,
+            "--copy",
+            "--yes",
+        ],
+    )
+    .await;
+    let t = last_turn(&task);
+    assert_eq!(t["status"], "done", "{t}");
+    assert!(t.get("denied").is_none(), "{t}");
+    assert_eq!(t["diff"]["paths"], json!(["a.txt"]), "{t}");
+    let c = &acp_calls(&env)[0];
+    assert_eq!(
+        c["permissions"],
+        json!([{ "kind": "execute", "outcome": "allow" }, { "kind": "edit", "outcome": "allow" }])
+    );
+    assert_eq!(c["modes"], json!(["acceptEdits"]));
+}
+
+/// An Anthropic-style stream that writes `text`.
+fn messages_sse(text: &str) -> ResponseTemplate {
+    let ev = |name: &str, data: Value| format!("event: {name}\ndata: {data}\n\n");
+    let body = [
+        ev("message_start", json!({ "type": "message_start", "message": { "model": "j-model", "usage": { "input_tokens": 5 } } })),
+        ev("content_block_delta", json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": text } })),
+        ev("message_delta", json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 2 } })),
+        ev("message_stop", json!({ "type": "message_stop" })),
+    ]
+    .concat();
+    ResponseTemplate::new(200)
+        .insert_header("content-type", "text/event-stream")
+        .set_body_string(body)
+}
+
+#[tokio::test]
+async fn several_agents_take_the_same_task_and_a_model_judges_them() {
+    let env = setup();
+    git_repo(env.ws.path());
+    let ws = env.ws.path().to_string_lossy().to_string();
+    let server = MockServer::start().await;
+    let verdict = r#"{"ranking": ["A", "B"], "best": "A", "reasons": {"A": "right", "B": "thin"}, "scores": {"A": 9, "B": 5}}"#;
+    Mock::given(method("POST"))
+        .and(path("/j/messages"))
+        .respond_with(messages_sse(verdict))
+        .mount(&server)
+        .await;
+    std::fs::write(
+        env.home.path().join("providers/providers-config.yaml"),
+        format!(
+            "providers:\n  j:\n    url: {}/j\n    api: messages\n    api_key: k\n    default_model: j-model\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+
+    let o = lexi_run(
+        &env,
+        &[
+            "agents",
+            "compare",
+            "claude-code,codex",
+            "Fix it\nWRITE notes.txt hello",
+            "--folder",
+            &ws,
+            "--copy",
+            "--yes",
+            "--judge",
+            "j",
+        ],
+    )
+    .await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("› [claude-code] Write notes.txt"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(stderr(&o).contains("› [codex] Ran"), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(
+        out.contains("── claude-code ·") && out.contains("── codex ·"),
+        "{out}"
+    );
+    assert!(out.contains("Judged by j"), "{out}");
+
+    let c = ok(&env, &["agents", "comparisons", "show"]).await;
+    let tasks = c["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert!(tasks.iter().all(|t| t["status"] == "done"), "{c}");
+    let j = &c["judgement"];
+    assert_eq!(j["status"], "done", "{j}");
+    let best_agent = j["agents"][j["best"].as_str().unwrap()].as_str().unwrap();
+    assert!(["claude-code", "codex"].contains(&best_agent), "{j}");
+    assert_eq!(j["ranking"].as_array().unwrap().len(), 2);
+    // Each in its own copy; the judge read both diffs, blind.
+    let bodies: Vec<Value> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect();
+    let input = bodies[0]["messages"][0]["content"].to_string();
+    assert!(
+        input.contains("<task>")
+            && input.contains("+hello (claude)")
+            && input.contains("+hello (codex)"),
+        "{input}"
+    );
+    assert!(
+        !input.contains("claude-code") && !input.contains("\"codex\""),
+        "the judge doesn't see names: {input}"
+    );
+
+    // Judged again, and listed; deleting it deletes its tasks.
+    let j2 = ok(&env, &["agents", "judge"]).await;
+    assert_eq!(j2["status"], "done");
+    let list = ok(&env, &["agents", "comparisons", "list"]).await;
+    // (Labels are shuffled again, so the best may change: it's the latest.)
+    let best_now = j2["agents"][j2["best"].as_str().unwrap()].clone();
+    assert_eq!(list[0]["best"], best_now);
+    let id = c["id"].as_str().unwrap();
+    let r = ok(&env, &["agents", "comparisons", "rm", id]).await;
+    assert_eq!(r["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(ok(&env, &["agents", "tasks", "list"]).await, json!([]));
+    assert!(git(env.ws.path(), &["branch", "--list", "lexi/*"])
+        .trim()
+        .is_empty());
+
+    assert!(fails(&env, &["agents", "compare", "claude-code", "Hi"])
+        .await
+        .contains("two agents or more"));
 }
