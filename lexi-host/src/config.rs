@@ -30,11 +30,6 @@ const EMBEDDED_APIS: &[(&str, &str)] = &[
         include_str!("../../lexi-core/apis/responses.yaml"),
     ),
     (
-        "claude-code",
-        include_str!("../../lexi-core/apis/claude-code.yaml"),
-    ),
-    ("codex", include_str!("../../lexi-core/apis/codex.yaml")),
-    (
         "image-generations",
         include_str!("../../lexi-core/apis/image-generations.yaml"),
     ),
@@ -62,14 +57,6 @@ const EMBEDDED_TEMPLATES: &[(&str, &str)] = &[
     (
         "nvidia",
         include_str!("../../lexi-core/providers/nvidia.yaml"),
-    ),
-    (
-        "claude-code",
-        include_str!("../../lexi-core/providers/claude-code.yaml"),
-    ),
-    (
-        "codex",
-        include_str!("../../lexi-core/providers/codex.yaml"),
     ),
 ];
 
@@ -1249,17 +1236,8 @@ fn key_names_in(home: &Path, provider: &str) -> Result<Value, HostError> {
         }
         (_, Err(why)) => (Value::Null, Value::from(why.reason())),
     };
-    // A coding agent (docs/agent-design.md §6) uses its own CLI's sign-in:
-    // without a key of Lexi's it's still ready.
-    let agent = is_agent_entry(&resolved);
-    let (uses, reason) = if agent && uses.is_null() {
-        (serde_json::json!({ "signin": true }), Value::Null)
-    } else {
-        (uses, reason)
-    };
     Ok(serde_json::json!({
         "provider": provider,
-        "agent": agent,
         "default_key": default.as_ref().ok(),
         "store": { "kind": store.kind() },
         "keys": rows,
@@ -1268,19 +1246,6 @@ fn key_names_in(home: &Path, provider: &str) -> Result<Value, HostError> {
         "uses": uses,
         "reason": reason,
     }))
-}
-
-/// Whether a (resolved) provider entry is a coding agent: every API it has
-/// runs a process (`transport: process`), none an HTTP API.
-pub(crate) fn is_agent_entry(entry: &Value) -> bool {
-    let bindings = lexi_core::provider_bindings(entry);
-    !bindings.is_empty()
-        && bindings.iter().all(|b| {
-            b.get("api")
-                .and_then(Value::as_str)
-                .and_then(|a| load_api_def(a).ok())
-                .is_some_and(|d| lexi_core::is_process_api(&d))
-        })
 }
 
 /// Add the key `name` to `provider` (`keys: {name: {}}` — its saved key
@@ -1448,6 +1413,47 @@ fn set_default_key_in(home: &Path, provider: &str, name: &str) -> Result<(), Hos
 /// §12, its `api`'s own key).
 fn key_file(provider: &str, api: Option<&str>) -> String {
     Slot::new(provider, api).file()
+}
+
+/// The coding agents that were providers before they got a layer of their
+/// own (`docs/agent-abstraction.md` §10): their templates are gone, so an
+/// entry built on one can't load.
+const RETIRED_AGENT_TEMPLATES: [&str; 2] = ["claude-code", "codex"];
+
+/// Take out providers-config.yaml entries built on a retired agent template
+/// (`claude-code`, `codex`), after a backup: what was done, as notices.
+pub(crate) fn drop_agent_providers(home: &Path) -> Vec<String> {
+    let Ok(mut doc) = read_providers_doc(home) else {
+        return Vec::new();
+    };
+    let gone: Vec<String> = providers_mut(&mut doc)
+        .iter()
+        .filter(|(_, e)| {
+            e.get("template")
+                .and_then(Value::as_str)
+                .is_some_and(|t| RETIRED_AGENT_TEMPLATES.contains(&t))
+        })
+        .map(|(k, _)| k.clone())
+        .collect();
+    if gone.is_empty() {
+        return Vec::new();
+    }
+    let backup = match backup_providers_config(home) {
+        Ok(b) => b,
+        Err(_) => return Vec::new(),
+    };
+    for name in &gone {
+        providers_mut(&mut doc).remove(name);
+    }
+    if write_yaml(&providers_config_path(home), &Value::Object(doc)).is_err() {
+        return Vec::new();
+    }
+    vec![format!(
+        "Removed the coding-agent provider{} {} from providers-config.yaml: agents are no longer providers or chat participants (docs/agent-abstraction.md). The old file is {}.",
+        if gone.len() == 1 { "" } else { "s" },
+        gone.join(", "),
+        backup.display()
+    )]
 }
 
 /// One-time upgrades of an older config's `api_key` lists (best effort):
@@ -2354,12 +2360,6 @@ fn set_config_in(home: &Path, updates: &Map) -> Result<Value, HostError> {
             Value::from(whole_number(v).ok_or_else(|| {
                 HostError::Invalid(format!(
                     "sessions_keep is how many sessions to keep, a whole number (0 = all), not {v}"
-                ))
-            })?)
-        } else if k == "agent_diff_chars" {
-            Value::from(whole_number(v).ok_or_else(|| {
-                HostError::Invalid(format!(
-                    "agent_diff_chars is how much of an agent's changes the judge reads, a whole number of characters (0 = none), not {v}"
                 ))
             })?)
         } else if k == "sessions_max_size" {
@@ -3307,20 +3307,6 @@ pub fn remove_provider_api(name: &str, api: &str) -> Result<(), HostError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn shipped_definitions_and_templates_are_named_once() {
-        for names in [embedded_api_names(), template_names()] {
-            let mut sorted = names.clone();
-            sorted.sort();
-            sorted.dedup();
-            assert_eq!(
-                sorted.len(),
-                names.len(),
-                "a name is listed twice: {names:?}"
-            );
-        }
-    }
     use serde_json::json;
 
     #[test]

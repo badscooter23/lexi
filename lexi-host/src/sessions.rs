@@ -12,13 +12,7 @@
 //! tool); a carried image goes on to the models that take images (§3.3).
 //! Near a model's context window, a session can be compressed (a summary
 //! sent instead of its oldest turns), pruned, or continued in a new session
-//! from a summary (§3.6). A participant can be a coding **agent** (Claude
-//! Code; `docs/agent-design.md`): it works in the session's workspace
-//! folder, gets only each new message (it keeps its own conversation, which
-//! the next turn resumes) and reports its steps. With `write` access each
-//! agent works in a git worktree of its own under the session's folder; its
-//! changes are committed there each turn and saved as a diff, and
-//! [`apply_changes`] puts them into your workspace.
+//! from a summary (§3.6).
 //!
 //! Stored as `sessions/<id>/session.json` in the Lexi home; files a reply
 //! produces (images) go beside it. API keys are never stored, only a key's
@@ -142,20 +136,12 @@ fn complete_participant(mut p: Value, taken: &[String]) -> Result<Value, HostErr
         .filter(|s| !s.is_empty())
         .ok_or_else(|| HostError::Invalid("a participant needs a provider".into()))?
         .to_string();
-    // A shipped agent (`claude-code`) named for the first time gets its
-    // provider entry.
-    crate::agent::ensure_agent_provider(&provider)?;
     let providers = config::load_providers()?;
     if providers
         .pointer(&format!("/providers/{provider}"))
         .is_none()
     {
         return Err(HostError::UnknownProvider(provider));
-    }
-    if crate::agent::agent_api(&provider).is_some() {
-        p["kind"] = Value::from("agent");
-    } else if let Some(o) = p.as_object_mut() {
-        o.remove("kind");
     }
     if p.get("id").and_then(Value::as_str).is_none() {
         let id = (1..)
@@ -259,13 +245,7 @@ fn apply_review_settings(s: &mut Value, patch: &Value) -> Result<(), HostError> 
                 let mut p = p.clone();
                 p["id"] = Value::from(id);
                 p["settings"] = p.get("settings").cloned().unwrap_or_else(|| json!({}));
-                let p = complete_participant(p, &[])?;
-                if is_agent(&p) {
-                    return Err(HostError::Invalid(format!(
-                        "an agent can't be the {k} yet: pick a model"
-                    )));
-                }
-                s[k] = p;
+                s[k] = complete_participant(p, &[])?;
             }
         }
     }
@@ -280,29 +260,6 @@ fn apply_review_settings(s: &mut Value, patch: &Value) -> Result<(), HostError> 
     if let Some(v) = patch.get("tools") {
         s["tools"] = Value::Array(tool_list(v)?);
     }
-    if let Some(v) = patch.get("workspace") {
-        // `{access}` alone changes the access of the folder already set.
-        let mut v = v.clone();
-        if v.is_object() && v.get("path").is_none() {
-            match s["workspace"]["path"].as_str() {
-                Some(cur) => v["path"] = Value::from(cur),
-                None => {
-                    return Err(HostError::Invalid(
-                        "this session has no workspace folder yet: give one".into(),
-                    ))
-                }
-            }
-        }
-        let mut new = workspace_of(&v)?;
-        let old = s["workspace"].clone();
-        if old.is_object() && old["path"] != new["path"] {
-            // The agents' worktrees are of the old folder's repository.
-            remove_worktrees(s, None);
-        } else if let (Some(b), true) = (old.get("base"), new.is_object()) {
-            new["base"] = b.clone();
-        }
-        s["workspace"] = new;
-    }
     if let Some(v) = patch.get("keep") {
         match v.as_str() {
             Some("all") | Some("carried") => s["keep"] = v.clone(),
@@ -314,69 +271,6 @@ fn apply_review_settings(s: &mut Value, patch: &Value) -> Result<(), HostError> 
         }
     }
     Ok(())
-}
-
-/// Whether a participant is a coding agent (`docs/agent-design.md`).
-pub(crate) fn is_agent(p: &Value) -> bool {
-    p["kind"] == "agent"
-}
-
-/// The workspace agents work in (`docs/agent-design.md` §4), from a path or
-/// `{path, access?}`: `{path, access}`, the path absolute and a folder;
-/// `access` is `read` (they look, and run read-only commands, in the folder
-/// itself) or `write` (each changes a git worktree of its own; the folder
-/// must be in a git repository with a commit). Null removes it.
-fn workspace_of(v: &Value) -> Result<Value, HostError> {
-    let (path, access) = match v {
-        Value::Null => return Ok(Value::Null),
-        Value::String(p) => (p.clone(), "read".to_string()),
-        Value::Object(o) => (
-            o.get("path")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            o.get("access")
-                .and_then(Value::as_str)
-                .unwrap_or("read")
-                .to_string(),
-        ),
-        _ => {
-            return Err(HostError::Invalid(
-                "a workspace is a folder's path (or {path, access})".into(),
-            ))
-        }
-    };
-    if path.trim().is_empty() {
-        return Err(HostError::Invalid("a workspace needs a folder".into()));
-    }
-    let path = path.trim();
-    let expanded = match path.strip_prefix("~/").or(path.strip_prefix("~\\")) {
-        Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
-        None if path == "~" => dirs::home_dir().unwrap_or_default(),
-        None => std::path::PathBuf::from(path),
-    };
-    let dir = std::fs::canonicalize(&expanded)
-        .map_err(|e| HostError::Invalid(format!("no folder {path:?}: {e}")))?;
-    if !dir.is_dir() {
-        return Err(HostError::Invalid(format!("{path:?} isn't a folder")));
-    }
-    match access.as_str() {
-        "read" => {}
-        "write" => {
-            crate::git::repo_of(&dir).map_err(HostError::Invalid)?;
-        }
-        other => {
-            return Err(HostError::Invalid(format!(
-                "access is read (agents look) or write (each changes its own copy), not {other:?}"
-            )))
-        }
-    }
-    let mut text = dir.to_string_lossy().to_string();
-    // Windows' canonical form starts `\\?\`; agents want the plain path.
-    if let Some(rest) = text.strip_prefix(r"\\?\") {
-        text = rest.to_string();
-    }
-    Ok(json!({ "path": text, "access": access }))
 }
 
 /// A list of tool preset names (`["web_search"]`; null or `[]` none).
@@ -536,10 +430,6 @@ pub fn list_sessions() -> Result<Vec<Value>, HostError> {
 
 /// `sessions_keep` when config.json doesn't set it.
 pub const DEFAULT_SESSIONS_KEEP: u64 = 100;
-
-/// How much of an agent's changes (its diff) the judge and synthesizer read
-/// (`agent_diff_chars` in config.json; 0 = none).
-pub const DEFAULT_AGENT_DIFF_CHARS: u64 = 20_000;
 /// `sessions_max_size` when config.json doesn't set it: 1 GB.
 pub const DEFAULT_SESSIONS_MAX_SIZE: &str = "1 GB";
 /// `sessions_keep_threshold` / `sessions_size_threshold` when not set: the
@@ -853,7 +743,6 @@ pub fn update_session(id: &str, patch: &Value) -> Result<Value, HostError> {
             .iter()
             .position(|p| p["id"] == who || p["label"] == who)
     };
-    let mut gone: Vec<String> = Vec::new();
     for who in patch
         .get("remove")
         .and_then(Value::as_array)
@@ -863,8 +752,7 @@ pub fn update_session(id: &str, patch: &Value) -> Result<Value, HostError> {
     {
         let i = find(&s, who)
             .ok_or_else(|| HostError::Invalid(format!("no participant {who:?} in this session")))?;
-        let p = s["participants"].as_array_mut().unwrap().remove(i);
-        gone.extend(p["id"].as_str().map(String::from));
+        s["participants"].as_array_mut().unwrap().remove(i);
     }
     for p in patch
         .get("add")
@@ -920,414 +808,17 @@ pub fn update_session(id: &str, patch: &Value) -> Result<Value, HostError> {
         s["updated"] = Value::from(now_iso());
     }
     write_session(&s)?;
-    // A removed agent's worktree goes with it (its replies' diffs stay).
-    for pid in &gone {
-        remove_worktrees(&s, Some(pid));
-        if let Some(sid) = s["id"].as_str() {
-            let _ = std::fs::remove_dir_all(own_folder(sid, pid));
-        }
-    }
     Ok(s)
 }
 
-/// Delete a session and its files, and its agents' worktrees and branches.
+/// Delete a session and its files.
 pub fn remove_session(id: &str) -> Result<(), HostError> {
     let dir = session_dir(id)?;
     if !dir.join("session.json").exists() {
         return Err(HostError::Invalid(format!("no session {id:?}")));
     }
-    if dir.join("work").is_dir() {
-        let s = read_session(id).unwrap_or_else(|_| json!({ "id": id }));
-        remove_worktrees(&s, None);
-    }
     std::fs::remove_dir_all(&dir)?;
     Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// Agents that write (agent-design §4): a worktree each, a commit and a diff
-// per turn, Apply.
-// ---------------------------------------------------------------------------
-
-/// Where agent `pid` of session `sid` works when it writes.
-fn worktree_path(sid: &str, pid: &str) -> PathBuf {
-    sessions_dir().join(sid).join("work").join(pid)
-}
-
-/// The branch of that worktree, in the workspace's repository.
-fn worktree_branch(sid: &str, pid: &str) -> String {
-    format!("lexi/{sid}/{pid}")
-}
-
-/// Remove the session's worktrees (only `pid`'s, when given) and their
-/// branches. The repository is the workspace's (`workspace.repo`, saved
-/// when the first was made).
-fn remove_worktrees(s: &Value, only: Option<&str>) {
-    let sid = s["id"].as_str().unwrap_or_default();
-    let Ok(dir) = session_dir(sid) else {
-        return;
-    };
-    let Ok(rd) = std::fs::read_dir(dir.join("work")) else {
-        return;
-    };
-    let repo = s["workspace"]["repo"].as_str().map(PathBuf::from);
-    for e in rd.flatten() {
-        let pid = e.file_name().to_string_lossy().to_string();
-        if only.is_some_and(|o| o != pid) || !e.path().is_dir() {
-            continue;
-        }
-        crate::git::remove_worktree(repo.as_deref(), &e.path(), &worktree_branch(sid, &pid));
-    }
-}
-
-/// Before a turn in a `write` session: the folder each agent works in — a
-/// worktree of the workspace's repository, made at its first turn from
-/// `workspace.base` (the repository's HEAD when the first one was made,
-/// saved on `s` with `workspace.repo`) — or why it can't.
-fn prepare_worktrees(s: &mut Value) -> std::collections::HashMap<String, Result<PathBuf, String>> {
-    let mut out = std::collections::HashMap::new();
-    if s["workspace"]["access"] != "write" {
-        return out;
-    }
-    let agents: Vec<String> = s["participants"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|p| is_agent(p))
-        .filter_map(|p| p["id"].as_str().map(String::from))
-        .collect();
-    if agents.is_empty() {
-        return out;
-    }
-    let path = PathBuf::from(s["workspace"]["path"].as_str().unwrap_or_default());
-    let (repo, prefix, head) = match crate::git::repo_of(&path) {
-        Ok(x) => x,
-        Err(e) => {
-            for a in agents {
-                out.insert(a, Err(e.clone()));
-            }
-            return out;
-        }
-    };
-    let base = s["workspace"]["base"]
-        .as_str()
-        .map(String::from)
-        .unwrap_or(head);
-    s["workspace"]["base"] = Value::from(base.clone());
-    s["workspace"]["repo"] = Value::from(repo.to_string_lossy().to_string());
-    let sid = s["id"].as_str().unwrap_or_default().to_string();
-    for pid in agents {
-        let wt = worktree_path(&sid, &pid);
-        let made = if wt.join(".git").exists() {
-            Ok(())
-        } else {
-            crate::git::add_worktree(&repo, &wt, &worktree_branch(&sid, &pid), &base)
-                .map_err(|e| format!("couldn't make the agent's worktree: {e}"))
-        };
-        // The workspace's own folder inside the worktree (joining "" would
-        // add a trailing separator).
-        let dir = if prefix.is_empty() {
-            wt
-        } else {
-            wt.join(prefix.trim_end_matches('/'))
-        };
-        out.insert(pid, made.map(|_| dir));
-    }
-    out
-}
-
-/// After a `write` run: commit what the agent changed in its worktree
-/// (`lexi: turn N`) and save the diff as `files/t<N>-<pid>.diff` — the
-/// artifact `{type: diff, path, files, insertions, deletions, paths,
-/// commit, parent}`, or None when nothing changed.
-fn save_changes(
-    workdir: &Path,
-    files_dir: &Path,
-    n: usize,
-    pid: &str,
-    label: &str,
-) -> Result<Option<Value>, String> {
-    let Some((commit, parent)) =
-        crate::git::commit_all(workdir, &format!("lexi: turn {n} ({label})"))?
-    else {
-        return Ok(None);
-    };
-    let range = [parent.as_str(), commit.as_str()];
-    let diff = crate::git::run(
-        workdir,
-        &["diff", "--binary", "--no-renames", range[0], range[1]],
-    )?;
-    let stat = crate::git::run(
-        workdir,
-        &["diff", "--numstat", "--no-renames", range[0], range[1]],
-    )?;
-    let (paths, ins, del) = crate::git::numstat(&stat);
-    std::fs::create_dir_all(files_dir).map_err(|e| e.to_string())?;
-    let file = files_dir.join(format!("t{n}-{pid}.diff"));
-    std::fs::write(&file, diff).map_err(|e| e.to_string())?;
-    Ok(Some(json!({
-        "type": "diff",
-        "path": file.to_string_lossy(),
-        "files": paths.len(),
-        "insertions": ins,
-        "deletions": del,
-        "paths": paths,
-        "commit": commit,
-        "parent": parent,
-    })))
-}
-
-/// A reply's diff (the changes an agent made that turn), if it has one.
-fn reply_diff(r: &Value) -> Option<&Value> {
-    r["artifacts"]
-        .as_array()?
-        .iter()
-        .find(|a| a["type"] == "diff")
-}
-
-// ---------------------------------------------------------------------------
-// Agents in a session without a workspace (agent-design §13.4): a folder of
-// their own, and the files they make in it attached to their replies.
-// ---------------------------------------------------------------------------
-
-/// The folder agent `pid` of session `sid` works in when the session has no
-/// workspace: its own, kept across turns.
-fn own_folder(sid: &str, pid: &str) -> PathBuf {
-    sessions_dir().join(sid).join("own").join(pid)
-}
-
-/// At most this many files are attached to a reply, each at most this big.
-const AGENT_FILES_MAX: usize = 20;
-const AGENT_FILE_BYTES_MAX: u64 = 20 * 1024 * 1024;
-
-/// Every file under `dir` (as a path inside it) with its length and mtime:
-/// what the agent's folder held before a run. Hidden files and folders, and
-/// `node_modules` and `__pycache__`, are left out.
-fn folder_snapshot(dir: &Path) -> std::collections::BTreeMap<String, (u64, u64)> {
-    let mut out = std::collections::BTreeMap::new();
-    let mut stack = vec![(dir.to_path_buf(), String::new(), 0usize)];
-    while let Some((d, rel, depth)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else {
-            continue;
-        };
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') || name == "node_modules" || name == "__pycache__" {
-                continue;
-            }
-            let rel = if rel.is_empty() {
-                name
-            } else {
-                format!("{rel}/{name}")
-            };
-            let Ok(m) = e.metadata() else {
-                continue;
-            };
-            if m.is_dir() {
-                if depth < 8 {
-                    stack.push((e.path(), rel, depth + 1));
-                }
-            } else if m.is_file() && out.len() < 10_000 {
-                out.insert(rel, (m.len(), mtime_ns(&m)));
-            }
-        }
-    }
-    out
-}
-
-/// What a file is, by its name: a picture's media type, or None.
-fn picture_type(name: &str) -> Option<&'static str> {
-    let ext = name.rsplit('.').next()?.to_ascii_lowercase();
-    Some(match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "svg" => "image/svg+xml",
-        _ => return None,
-    })
-}
-
-/// After a run in an agent's own folder: the files it made or changed
-/// (against `before`), copied to `files/t<N>-<pid>-<name>` — pictures as
-/// `{type: image, path, media_type, name}`, anything else as `{type: file,
-/// path, name, size}` — and warnings for any left out.
-fn collect_own_files(
-    dir: &Path,
-    before: &std::collections::BTreeMap<String, (u64, u64)>,
-    files_dir: &Path,
-    n: usize,
-    pid: &str,
-) -> (Vec<Value>, Vec<String>) {
-    let after = folder_snapshot(dir);
-    let changed: Vec<(&String, u64)> = after
-        .iter()
-        .filter(|(k, v)| before.get(*k) != Some(*v))
-        .map(|(k, v)| (k, v.0))
-        .collect();
-    let (mut out, mut warnings) = (Vec::new(), Vec::new());
-    if changed.len() > AGENT_FILES_MAX {
-        warnings.push(format!(
-            "it made {} files: only the first {AGENT_FILES_MAX} are attached (the rest are in {})",
-            changed.len(),
-            dir.display()
-        ));
-    }
-    for (rel, size) in changed.into_iter().take(AGENT_FILES_MAX) {
-        if size > AGENT_FILE_BYTES_MAX {
-            warnings.push(format!(
-                "{rel} isn't attached: it's over {} MB (it's in {})",
-                AGENT_FILE_BYTES_MAX / (1024 * 1024),
-                dir.display()
-            ));
-            continue;
-        }
-        let flat: String = rel
-            .chars()
-            .map(|c| match c {
-                '/' => '-',
-                c if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') => c,
-                _ => '_',
-            })
-            .collect();
-        let dest = files_dir.join(format!("t{n}-{pid}-{flat}"));
-        let copied =
-            std::fs::create_dir_all(files_dir).and_then(|_| std::fs::copy(dir.join(rel), &dest));
-        if let Err(e) = copied {
-            warnings.push(format!("couldn't attach {rel}: {e}"));
-            continue;
-        }
-        let path = dest.to_string_lossy().to_string();
-        out.push(match picture_type(rel) {
-            Some(media) => {
-                json!({ "type": "image", "path": path, "media_type": media, "name": rel })
-            }
-            None => json!({ "type": "file", "path": path, "name": rel, "size": size }),
-        });
-    }
-    (out, warnings)
-}
-
-/// What an agent is told the first time it runs in a folder of its own: it's
-/// answering in a chat, and how to attach a picture or a file.
-const OWN_FOLDER_NOTE: &str = "[You're answering in a chat, beside other assistants: there's no project to work on. Your last message is your answer, for the person who asked. Your current folder is yours: to give a picture, a chart or a file with your answer, save it there (pictures as PNG, JPEG, GIF, WebP or SVG) and it's shown with your answer.]";
-
-/// "3 files, +41 −7".
-fn diffstat_text(a: &Value) -> String {
-    let n = a["files"].as_u64().unwrap_or(0);
-    format!(
-        "{n} file{}, +{} −{}",
-        if n == 1 { "" } else { "s" },
-        a["insertions"].as_u64().unwrap_or(0),
-        a["deletions"].as_u64().unwrap_or(0)
-    )
-}
-
-/// Put an agent's changes into the session's workspace (agent-design §4.3):
-/// everything participant `who` (id or label) changed up to turn `turn`
-/// (default the last) that hasn't been applied yet, with `git apply` at the
-/// repository's top. Refused, changing nothing, when it doesn't apply
-/// cleanly (the files changed there since). Nothing is committed: the
-/// changes are left for you to look at and commit. With `dry_run`, only
-/// checks. Returns `{participant, label, turn, workspace, files, insertions,
-/// deletions, paths, applied, dry_run}`; the participant's `applied` (`{commit,
-/// turn, at}`) says how far it's been applied, so applying a later turn adds
-/// only what came after.
-pub fn apply_changes(
-    id: &str,
-    turn: Option<usize>,
-    who: &str,
-    dry_run: bool,
-) -> Result<Value, HostError> {
-    let mut s = read_session(id)?;
-    let i = turn_index(&s, turn)?;
-    let pi = s["participants"]
-        .as_array()
-        .and_then(|ps| ps.iter().position(|p| p["id"] == who || p["label"] == who))
-        .ok_or_else(|| HostError::Invalid(format!("no participant {who:?} in this session")))?;
-    let p = s["participants"][pi].clone();
-    let pid = p["id"].as_str().unwrap_or_default().to_string();
-    let label = p["label"].as_str().unwrap_or(&pid).to_string();
-    let diffs: Vec<(u64, Value)> = s["turns"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(i + 1)
-        .filter_map(|t| {
-            let r = t["replies"]
-                .as_array()?
-                .iter()
-                .find(|r| r["participant"] == pid.as_str())?;
-            let a = reply_diff(r).filter(|a| a["commit"].is_string())?;
-            Some((t["n"].as_u64().unwrap_or(0), a.clone()))
-        })
-        .collect();
-    let Some((last_n, last)) = diffs.last().cloned() else {
-        return Err(HostError::Invalid(format!(
-            "{label} made no changes up to turn {}",
-            i + 1
-        )));
-    };
-    let ws = s["workspace"]["path"]
-        .as_str()
-        .ok_or_else(|| HostError::Invalid("this session has no workspace folder".into()))?
-        .to_string();
-    let (repo, _, _) = crate::git::repo_of(Path::new(&ws)).map_err(HostError::Invalid)?;
-    let target = last["commit"].as_str().unwrap_or_default().to_string();
-    let ancestor =
-        |a: &str, b: &str| crate::git::run(&repo, &["merge-base", "--is-ancestor", a, b]).is_ok();
-    let from = match p["applied"]["commit"].as_str() {
-        Some(a) if a == target || ancestor(&target, a) => {
-            return Err(HostError::Invalid(format!(
-                "{label}'s changes up to turn {last_n} are already in your workspace (applied through turn {})",
-                p["applied"]["turn"]
-            )))
-        }
-        Some(a) if ancestor(a, &target) => a.to_string(),
-        _ => diffs[0].1["parent"].as_str().unwrap_or_default().to_string(),
-    };
-    let gone = |e: String| {
-        HostError::Invalid(format!(
-            "{label}'s changes aren't in the repository any more (its worktree was removed?): {e}"
-        ))
-    };
-    let patch = crate::git::run(&repo, &["diff", "--binary", "--no-renames", &from, &target])
-        .map_err(gone)?;
-    let stat = crate::git::run(
-        &repo,
-        &["diff", "--numstat", "--no-renames", &from, &target],
-    )
-    .map_err(gone)?;
-    let (paths, ins, del) = crate::git::numstat(&stat);
-    crate::git::run_with(&repo, &["apply", "--check", "-"], Some(patch.as_bytes())).map_err(
-        |e| {
-            HostError::Invalid(format!(
-                "{label}'s changes don't apply cleanly to {ws} (those files changed there since), so nothing was changed. git said: {e}"
-            ))
-        },
-    )?;
-    if !dry_run {
-        crate::git::run_with(&repo, &["apply", "-"], Some(patch.as_bytes()))
-            .map_err(HostError::Invalid)?;
-        s["participants"][pi]["applied"] = json!({
-            "commit": target,
-            "turn": last_n,
-            "at": now_iso(),
-        });
-        write_session(&s)?;
-    }
-    Ok(json!({
-        "participant": pid,
-        "label": label,
-        "turn": last_n,
-        "workspace": ws,
-        "files": paths.len(),
-        "insertions": ins,
-        "deletions": del,
-        "paths": paths,
-        "applied": !dry_run,
-        "dry_run": dry_run,
-    }))
 }
 
 /// Choose turn `turn`'s carried reply (1-based): a participant's id or
@@ -1440,44 +931,23 @@ fn reply_text(r: &Value, attached: bool) -> String {
     for a in reply_images(r) {
         let what = a["revised_prompt"]
             .as_str()
-            .or(a["name"].as_str())
             .filter(|x| !x.trim().is_empty())
             .unwrap_or("an image");
         if !out.is_empty() {
             out.push_str("\n\n");
         }
         out.push_str(&format!("[image: {what}]"));
-        if attached && a["media_type"] != "image/svg+xml" {
+        if attached {
             out.push_str(" (attached to the next message)");
-        }
-    }
-    for a in r["artifacts"].as_array().into_iter().flatten() {
-        if a["type"] == "file" {
-            if !out.is_empty() {
-                out.push_str("\n\n");
-            }
-            out.push_str(&format!(
-                "[file: {}]",
-                a["name"].as_str().unwrap_or("a file")
-            ));
         }
     }
     out
 }
 
-/// A reply's images that can be sent to a model (an SVG drawing can't: it's
-/// sent as its text).
-fn reply_raster_images(r: &Value) -> Vec<&Value> {
-    reply_images(r)
-        .into_iter()
-        .filter(|a| a["media_type"] != "image/svg+xml")
-        .collect()
-}
-
 /// A reply's images as message parts (`{type: image, data, media_type}`).
 fn image_parts(r: &Value) -> Vec<Value> {
     use base64::prelude::*;
-    reply_raster_images(r)
+    reply_images(r)
         .into_iter()
         .filter_map(|a| {
             let bytes = std::fs::read(a["path"].as_str()?).ok()?;
@@ -1639,10 +1109,6 @@ fn participant_output(p: &Value) -> Option<String> {
 /// context_window, model)` — `takes_thread` is false for an API that takes no
 /// conversation (an image API: it gets the message alone).
 fn participant_caps(p: &Value) -> (bool, bool, Option<u64>, Option<String>) {
-    // An agent keeps its own conversation and context (agent-design §5.4).
-    if is_agent(p) {
-        return (false, false, None, p["model"].as_str().map(String::from));
-    }
     let provider = p["provider"].as_str().unwrap_or_default();
     let key = p["key"].as_str().map(String::from);
     let model = p["model"].as_str();
@@ -1693,14 +1159,32 @@ async fn run_participant<F: FnMut(SessionEvent)>(
     p: &Value,
     message: &Value,
     files: &Path,
-    workdirs: &std::collections::HashMap<String, Result<PathBuf, String>>,
     on_event: &Mutex<F>,
 ) -> Value {
-    if is_agent(p) {
-        let dir = p["id"].as_str().and_then(|id| workdirs.get(id));
-        return run_agent_participant(s, p, message, files, dir, on_event).await;
-    }
     let pid = p["id"].as_str().unwrap_or_default().to_string();
+    if p["kind"] == "agent" {
+        // A session from when coding agents could take part: they have a
+        // layer of their own now (docs/agent-abstraction.md §10).
+        let label = p["label"].as_str().unwrap_or_default().to_string();
+        if let Ok(mut f) = on_event.lock() {
+            f(SessionEvent::Started {
+                participant: pid.clone(),
+                label: label.clone(),
+            });
+        }
+        let now = now_iso();
+        return json!({
+            "participant": pid,
+            "label": label,
+            "provider": p["provider"],
+            "key": p["key"],
+            "status": "error",
+            "error": format!("{label} is a coding agent, and agents no longer take part in chat sessions (docs/agent-abstraction.md): remove it from this session"),
+            "started": now,
+            "finished": now,
+            "stats": { "total_ms": 0 },
+        });
+    }
     let tools = wanted_tools(s, p);
     let (images, takes_thread, _, _) = participant_caps(p);
     let thread = if takes_thread {
@@ -1714,284 +1198,6 @@ async fn run_participant<F: FnMut(SessionEvent)>(
         t
     };
     run_request(p, thread, &tools, files, on_event).await
-}
-
-/// What agent `pid` is sent for a new message (agent-design §5): the
-/// message alone when it carried on from its own answer; with the answer the
-/// conversation continued from when that was someone else's; with the whole
-/// conversation so far when it hasn't run in this session yet.
-fn agent_message(s: &Value, pid: &str, message: &Value, resumes: bool, own: bool) -> String {
-    let text = message_text(message);
-    let turns = s["turns"].as_array().cloned().unwrap_or_default();
-    if !resumes {
-        // Its first run here (or in this folder): what it needs to know.
-        let note = if own {
-            format!("{OWN_FOLDER_NOTE}\n\n")
-        } else {
-            String::new()
-        };
-        if turns.is_empty() && context_start(s).0.is_none() {
-            return format!("{note}{text}");
-        }
-        let convo = conversation_text(s, turns.len());
-        return format!(
-            "{note}[The conversation so far]\n{}\n[The message]\n{text}",
-            convo.trim_end()
-        );
-    }
-    let Some(last) = turns.last() else {
-        return text;
-    };
-    match carried_of(last, pid) {
-        Some(r) if r["participant"] != pid => {
-            let who = r["label"]
-                .as_str()
-                .filter(|l| !l.is_empty())
-                .or(r["participant"].as_str())
-                .unwrap_or("another participant");
-            let changes = reply_diff(r)
-                .map(|a| {
-                    format!(
-                        "\n\n[{who} also changed {} in its own copy of the project; yours doesn't have those changes.]",
-                        diffstat_text(a)
-                    )
-                })
-                .unwrap_or_default();
-            format!(
-                "[The conversation continued from another answer to your last turn — {who}'s:]\n{}{changes}\n\n[The message]\n{text}",
-                reply_text(r, false).trim()
-            )
-        }
-        _ => text,
-    }
-}
-
-/// The agent session `pid` resumes, and what it had cost so far: from its
-/// last reply that has one — when that ran in `workdir` (an agent's
-/// sessions belong to the folder they ran in, so after the session's folder
-/// changes it starts afresh).
-fn agent_resume(s: &Value, pid: &str, workdir: &str) -> (Option<String>, Option<f64>) {
-    let last = s["turns"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .rev()
-        .flat_map(|t| t["replies"].as_array().into_iter().flatten())
-        .find(|r| r["participant"] == pid && r["agent"]["session_id"].is_string())
-        .filter(|r| {
-            r["request"]["workdir"]
-                .as_str()
-                .is_none_or(|w| w == workdir)
-        });
-    match last {
-        Some(r) => (
-            r["agent"]["session_id"].as_str().map(String::from),
-            r["agent"]["cost_total"].as_f64(),
-        ),
-        None => (None, None),
-    }
-}
-
-/// One turn for a coding agent (agent-design §3, §7): a run of its CLI in
-/// the session's workspace, resuming its own session; its steps go out as
-/// `Activity`, its live text as `Delta`. The reply-shaped result, failures
-/// included: `{…, kind: agent, text, steps, agent: {session_id, workspace,
-/// access, turns, cost_usd, cost_total}, denied?, stats, request: {argv,
-/// workdir}}`.
-async fn run_agent_participant<F: FnMut(SessionEvent)>(
-    s: &Value,
-    p: &Value,
-    message: &Value,
-    files: &Path,
-    workdir: Option<&Result<PathBuf, String>>,
-    on_event: &Mutex<F>,
-) -> Value {
-    let emit = |ev: SessionEvent| {
-        if let Ok(mut f) = on_event.lock() {
-            f(ev);
-        }
-    };
-    let pid = p["id"].as_str().unwrap_or_default().to_string();
-    let label = p["label"].as_str().unwrap_or_default().to_string();
-    let provider = p["provider"].as_str().unwrap_or_default().to_string();
-    let start = Instant::now();
-    emit(SessionEvent::Started {
-        participant: pid.clone(),
-        label: label.clone(),
-    });
-    let mut reply = json!({
-        "participant": pid,
-        "label": label,
-        "provider": provider,
-        "key": null,
-        "kind": "agent",
-        "model": p["model"],
-        "settings": p["settings"],
-        "started": now_iso(),
-    });
-    let fail = |mut reply: Value, e: String| {
-        reply["status"] = Value::from("error");
-        reply["error"] = Value::from(e);
-        reply["stats"] = json!({ "total_ms": start.elapsed().as_millis() as u64 });
-        reply["finished"] = Value::from(now_iso());
-        reply
-    };
-    let Some((api, def)) = crate::agent::agent_api(&provider) else {
-        return fail(reply, format!("{provider} isn't an agent provider"));
-    };
-    reply["api"] = Value::from(api);
-    // No workspace: a folder of its own, which it may write in (§13.4).
-    let empty = Map::new();
-    let ws = s["workspace"].as_object().unwrap_or(&empty);
-    let own = if ws.is_empty() {
-        let d = own_folder(s["id"].as_str().unwrap_or_default(), &pid);
-        if let Err(e) = std::fs::create_dir_all(&d) {
-            return fail(reply, format!("couldn't make the agent's folder: {e}"));
-        }
-        Some(d)
-    } else {
-        None
-    };
-    // With write access, its own worktree; else the folder itself.
-    let writes = ws.get("access").and_then(Value::as_str) == Some("write");
-    let dir = if writes {
-        match workdir {
-            Some(Ok(d)) => Some(d.clone()),
-            Some(Err(e)) => return fail(reply, e.clone()),
-            None => return fail(reply, "the agent has no worktree to work in".into()),
-        }
-    } else {
-        None
-    };
-    let folder = match (&own, &dir) {
-        (Some(d), _) | (None, Some(d)) => d.to_string_lossy().to_string(),
-        _ => ws
-            .get("path")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-    };
-    let mut warnings = Vec::new();
-    if message["content"]
-        .as_array()
-        .is_some_and(|a| a.iter().any(|x| x["type"] != "text"))
-    {
-        warnings.push("agents get the message's text only so far (not its images)".to_string());
-    }
-    let (resume, cost_before) = agent_resume(s, &pid, &folder);
-    let before = own.as_deref().map(folder_snapshot);
-    let req = json!({
-        "message": agent_message(s, &pid, message, resume.is_some(), own.is_some()),
-        "workspace": folder,
-        "access": if own.is_some() {
-            Value::from("write")
-        } else {
-            ws.get("access").cloned().unwrap_or(Value::from("read"))
-        },
-        "model": p["model"],
-        "agent_session": resume,
-        "system": s["system"],
-        "settings": p["settings"],
-    });
-    let first = Mutex::new(None::<Instant>);
-    let result = crate::agent::run_agent(&def, &req, |ev| match ev {
-        crate::agent::AgentEvent::Delta(t) => {
-            if let Ok(mut f) = first.lock() {
-                f.get_or_insert_with(Instant::now);
-            }
-            emit(SessionEvent::Delta {
-                participant: pid.clone(),
-                text: t,
-            });
-        }
-        crate::agent::AgentEvent::Step(l) => emit(SessionEvent::Activity {
-            participant: pid.clone(),
-            label: l,
-        }),
-    })
-    .await;
-    let total = start.elapsed();
-    let mut out = match result {
-        Ok(o) => o,
-        Err(e) => {
-            if !warnings.is_empty() {
-                reply["warnings"] = json!(warnings);
-            }
-            return fail(reply, e.to_string());
-        }
-    };
-    let meta = std::mem::take(&mut out["metadata"]);
-    reply["request"] = out["request"].take();
-    reply["text"] = out["text"].take();
-    reply["steps"] = out["steps"].take();
-    let cost_total = meta["cost_usd"].as_f64();
-    let same_session = resume.is_some() && out["session_id"].as_str() == resume.as_deref();
-    let cost = cost_total.map(|c| {
-        let before = if same_session {
-            cost_before.unwrap_or(0.0)
-        } else {
-            0.0
-        };
-        ((c - before).max(0.0) * 1_000_000.0).round() / 1_000_000.0
-    });
-    reply["agent"] = json!({
-        "session_id": out["session_id"],
-        "workspace": ws.get("path"),
-        "access": ws.get("access"),
-        "turns": meta["turns"],
-        "cost_usd": cost,
-        "cost_total": cost_total,
-    });
-    if let (Some(d), Some(before)) = (&own, &before) {
-        // The pictures and files it made in its folder (a failed run's too).
-        reply["agent"]["folder"] = Value::from(d.to_string_lossy().to_string());
-        let n = s["turns"].as_array().map_or(0, Vec::len) + 1;
-        let (made, w) = collect_own_files(d, before, files, n, &pid);
-        if !made.is_empty() {
-            reply["artifacts"] = Value::Array(made);
-        }
-        warnings.extend(w);
-    }
-    if let Some(d) = &dir {
-        // What it changed this turn, committed in its worktree (a failed
-        // run's changes too: they're what the next turn builds on).
-        reply["agent"]["worktree"] = Value::from(d.to_string_lossy().to_string());
-        let n = s["turns"].as_array().map_or(0, Vec::len) + 1;
-        match save_changes(d, files, n, &pid, &label) {
-            Ok(Some(a)) => reply["artifacts"] = json!([a]),
-            Ok(None) => {}
-            Err(e) => warnings.push(format!("couldn't save its changes: {e}")),
-        }
-    }
-    if let Some(d) = meta["denied"].as_array().filter(|d| !d.is_empty()) {
-        reply["denied"] = Value::Array(d.clone());
-    }
-    let mut stats = Map::new();
-    stats.insert("total_ms".into(), Value::from(total.as_millis() as u64));
-    if let Some(f) = first.lock().ok().and_then(|f| *f) {
-        stats.insert(
-            "first_token_ms".into(),
-            Value::from(f.duration_since(start).as_millis() as u64),
-        );
-    }
-    for k in ["input_tokens", "output_tokens"] {
-        if let Some(n) = meta[k].as_u64() {
-            stats.insert(k.into(), Value::from(n));
-        }
-    }
-    reply["stats"] = Value::Object(stats);
-    match out["error"].as_str() {
-        Some(e) => {
-            reply["status"] = Value::from("error");
-            reply["error"] = Value::from(e);
-        }
-        None => reply["status"] = Value::from("done"),
-    }
-    if !warnings.is_empty() {
-        reply["warnings"] = json!(warnings);
-    }
-    reply["finished"] = Value::from(now_iso());
-    reply
 }
 
 /// Send `thread` to participant `p` (a participant, the judge or the
@@ -2198,17 +1404,10 @@ pub async fn send_turn<F: FnMut(SessionEvent)>(
     let files = session_dir(id)?.join("files");
     let participants: Vec<Value> = s["participants"].as_array().cloned().unwrap_or_default();
     let events = Mutex::new(on_event);
-    // Agents that write get their worktrees first, one at a time.
-    let ws_before = s["workspace"].clone();
-    let workdirs = prepare_worktrees(&mut s);
-    if s["workspace"] != ws_before {
-        // Where the worktrees start is kept even if this turn is stopped.
-        write_session(&s)?;
-    }
     let snapshot = s.clone();
     let futures = participants
         .iter()
-        .map(|p| run_participant(&snapshot, p, &message, &files, &workdirs, &events));
+        .map(|p| run_participant(&snapshot, p, &message, &files, &events));
     let mut replies = Vec::new();
     // Each finishes when it finishes; `Done` goes out in that order.
     let mut pending: futures_util::stream::FuturesUnordered<_> = futures.collect();
@@ -2394,7 +1593,7 @@ fn review_input(
             i + 1
         )));
     }
-    if !images && done.iter().any(|r| !reply_raster_images(r).is_empty()) {
+    if !images && done.iter().any(|r| !reply_images(r).is_empty()) {
         return Err(HostError::Invalid(format!(
             "turn {}'s replies include images, and {reviewer} doesn't take images: pick a model that does (in:image)",
             i + 1
@@ -2428,85 +1627,10 @@ fn review_input(
         if !sources.is_empty() {
             out.push_str(&format!("\nSources it cited:\n{}", sources.join("\n")));
         }
-        if let Some(steps) = r["steps"].as_array().filter(|x| !x.is_empty()) {
-            // A coding agent's work, in short (agent-design §8).
-            let shown: Vec<&str> = steps.iter().filter_map(Value::as_str).take(40).collect();
-            let more = steps.len().saturating_sub(shown.len());
-            out.push_str(&format!(
-                "\nWhat it did to answer ({} steps, as data):\n{}{}",
-                steps.len(),
-                shown.join("\n"),
-                if more > 0 {
-                    format!("\n… and {more} more")
-                } else {
-                    String::new()
-                }
-            ));
-        }
-        for a in r["artifacts"].as_array().into_iter().flatten() {
-            // Files an agent made in its own folder (agent-design §13.4): an
-            // SVG drawing's or a text file's contents, cut like a diff.
-            let svg = a["type"] == "image" && a["media_type"] == "image/svg+xml";
-            if !(svg || a["type"] == "file") {
-                continue;
-            }
-            let name = a["name"].as_str().unwrap_or("a file");
-            let text = a["path"]
-                .as_str()
-                .and_then(|p| std::fs::read(p).ok())
-                .and_then(|b| String::from_utf8(b).ok());
-            match text {
-                Some(text) => {
-                    let limit = agent_diff_chars();
-                    out.push_str(&format!(
-                        "\n{} {name} (as data):\n",
-                        if svg {
-                            "The picture it drew, as SVG,"
-                        } else {
-                            "The file it made,"
-                        }
-                    ));
-                    if text.chars().count() > limit {
-                        out.push_str(&text.chars().take(limit).collect::<String>());
-                        out.push_str("\n… (cut here)");
-                    } else {
-                        out.push_str(&text);
-                    }
-                }
-                None => out.push_str(&format!("\nIt made a file, {name} (not text).")),
-            }
-        }
-        if let Some(a) = reply_diff(r) {
-            // The changes it made (agent-design §8), cut to `agent_diff_chars`.
-            out.push_str(&format!(
-                "\nThe changes it made ({}, as data):\n",
-                diffstat_text(a)
-            ));
-            let limit = agent_diff_chars();
-            let text = a["path"]
-                .as_str()
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .unwrap_or_default();
-            if text.chars().count() > limit {
-                out.push_str(&text.chars().take(limit).collect::<String>());
-                out.push_str("\n… (cut here)");
-            } else {
-                out.push_str(&text);
-            }
-        }
         out.push_str("\n</answer>\n");
         labels.push((label, r["participant"].as_str().unwrap_or("").to_string()));
     }
     Ok((out, labels))
-}
-
-/// How much of an agent's diff (or file) the judge and synthesizer read:
-/// `agent_diff_chars` in config.json.
-fn agent_diff_chars() -> usize {
-    config::load_config()
-        .ok()
-        .and_then(|c| c.get("agent_diff_chars").and_then(config::whole_number))
-        .unwrap_or(DEFAULT_AGENT_DIFF_CHARS) as usize
 }
 
 /// The judge's JSON verdict, wherever it sits in its reply (a code fence,
@@ -2775,14 +1899,8 @@ pub fn session_usage(id: &str, message: Option<&str>) -> Result<Value, HostError
     let mut list = Vec::new();
     let mut unknown = Vec::new();
     let mut worst: Option<Value> = None;
-    let mut agents = Vec::new();
     for p in s["participants"].as_array().into_iter().flatten() {
         let pid = p["id"].as_str().unwrap_or_default();
-        if is_agent(p) {
-            // It manages its own context (agent-design §5.4).
-            agents.push(p["label"].clone());
-            continue;
-        }
         let (images, takes_thread, window, model) = participant_caps(p);
         if !takes_thread {
             continue;
@@ -2801,11 +1919,7 @@ pub fn session_usage(id: &str, message: Option<&str>) -> Result<Value, HostError
             let input = r["stats"]["input_tokens"].as_u64()?;
             let (carried, imgs) = carried_of(t, pid)
                 .map(|c| {
-                    let n = if images {
-                        reply_raster_images(c).len()
-                    } else {
-                        0
-                    };
+                    let n = if images { reply_images(c).len() } else { 0 };
                     (reply_text(c, n > 0), n as u64)
                 })
                 .unwrap_or_default();
@@ -2845,7 +1959,6 @@ pub fn session_usage(id: &str, message: Option<&str>) -> Result<Value, HostError
     Ok(json!({
         "participants": list,
         "unknown": unknown,
-        "agents": agents,
         "near": near,
         "worst": worst,
         "threshold": NEAR_LIMIT,
@@ -2861,23 +1974,12 @@ fn summarizer(s: &Value, with: Option<&Value>) -> Result<Value, HostError> {
             w["id"] = Value::from("summary");
             complete_participant(w, &[])?
         }
-        None => [&s["synthesizer"], &s["judge"]]
+        None => [&s["synthesizer"], &s["judge"], &s["participants"][0]]
             .into_iter()
-            .chain(s["participants"].as_array().into_iter().flatten())
-            .find(|x| x.is_object() && !is_agent(x))
+            .find(|x| x.is_object())
             .cloned()
-            .ok_or_else(|| {
-                HostError::Invalid(
-                    "this session has no model to write the summary (agents don't): name one"
-                        .into(),
-                )
-            })?,
+            .ok_or_else(|| HostError::Invalid("this session has no participants".into()))?,
     };
-    if is_agent(&p) {
-        return Err(HostError::Invalid(
-            "an agent can't write the summary: name a model".into(),
-        ));
-    }
     Ok(reviewer(&p, "summary", "Summary"))
 }
 
@@ -3046,13 +2148,6 @@ pub async fn new_session_from_summary<F: FnMut(SessionEvent)>(
         "keep": s["keep"],
         "tools": s["tools"],
     });
-    if s["workspace"].is_object() {
-        // The folder and access; agents that write get new worktrees.
-        spec["workspace"] = json!({
-            "path": s["workspace"]["path"],
-            "access": s["workspace"]["access"],
-        });
-    }
     for k in ["judge", "synthesizer"] {
         if s[k].is_object() {
             spec[k] = keep(&s[k]);

@@ -451,9 +451,9 @@ by the same `lexi-host` code.
 9. **Rename the old Chat tab to Text** (at step 3, when the new Chat tab
    lands).
 
-Coding agents (Claude Code, Codex) as participants come between steps 6 and
-7: [agent-design.md](agent-design.md). The scoreboard and attachments then
-cover agents too.
+Coding agents (Claude Code, Codex) were participants for a while
+([agent-design.md](agent-design.md)); they now have a layer of their own and
+don't take part in sessions ([agent-abstraction.md](agent-abstraction.md)).
 
 ## 13. Decisions
 

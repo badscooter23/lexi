@@ -58,8 +58,6 @@ API keys are never included in any result except `providers api-key show`
 | `session usage` | `{"participants": [{"participant", "label", "model", "tokens", "from": "reported"\|"estimate", "window"?, "share"?}], "unknown": [label…], "near", "worst"?, "threshold"}` |
 | `session compress` · `session prune` | the session, with `"summary": {"through", "text", "by", "model", "at", "stats"}` / `"pruned": N` (`compress --clear`: without `summary`) |
 | `session new --from` | the new session, with `"summary": {"through": 0, "from", "text", …}` |
-| `agents` | `[{"name", "title", "installed", "version", "signed_in", "providers": [name…], "models": [name…], "settings": {name: {type, description}}, "setup"}]` |
-| `session send` (an agent's reply) | also `"kind": "agent"`, `"steps": [label…]`, `"denied"?: [{"tool_name", …}]`, `"agent": {"session_id", "workspace", "access", "turns", "cost_usd", "cost_total"}`, `"request": {"argv", "workdir"}`; the session has `"workspace": {"path", "access"}` |
 | `session rm` | `{"removed": [id…], "freed": bytes, "kept_pinned": [id…], "dry_run"}` (`kept_pinned`: older than `--older-than`, but pinned) |
 | `options show` | `--api API`: `{"api", "options": [...]}` (the same entries, for the definition alone); else `{"provider", "model", "api", "options": [{"name", "sent_as": field \| null, "as"?, "minimum"?, "maximum"?, "default"?, "enum"?, "from": {…}, …}]}` |
 | `providers list` | `[{"name", "template", "url", "api", "apis", "default_model", "hosted_models", "hosted_model_fields", "key_source"}]`; `api` is the catch-all binding's API, `apis` every binding's; `key_source` ∈ `"file" \| "env" \| "config" \| null` |

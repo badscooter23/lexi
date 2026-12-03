@@ -36,10 +36,6 @@ pub fn settings() -> Result<Map<String, Value>, HostError> {
         "sessions_max_size".into(),
         Value::from(crate::sessions::DEFAULT_SESSIONS_MAX_SIZE),
     );
-    merged.insert(
-        "agent_diff_chars".into(),
-        Value::from(crate::sessions::DEFAULT_AGENT_DIFF_CHARS),
-    );
     for k in ["sessions_keep_threshold", "sessions_size_threshold"] {
         merged.insert(
             k.into(),

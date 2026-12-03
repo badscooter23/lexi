@@ -204,3 +204,77 @@ async fn a_failed_reply_is_kept_and_the_others_still_count() {
     let o = lexi_run(h, &["session", "send", "Hi"]).await;
     assert!(stderr(&o).contains("no sessions yet"), "{}", stderr(&o));
 }
+
+#[tokio::test]
+async fn coding_agents_are_gone_from_providers_and_sessions() {
+    let (_server, home) = setup().await;
+    let h = home.path();
+    // A config from when agents were providers: their entries are taken out
+    // (with a backup and a notice), the rest stays.
+    let cfg = h.join("providers/providers-config.yaml");
+    let before = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(
+        &cfg,
+        format!("{before}  claude-code:\n    template: claude-code\n  codex:\n    template: codex\n    command: [codex]\n"),
+    )
+    .unwrap();
+    let o = lexi_run(h, &["providers", "list"]).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("Removed the coding-agent providers claude-code, codex"),
+        "{}",
+        stderr(&o)
+    );
+    let after = std::fs::read_to_string(&cfg).unwrap();
+    assert!(
+        !after.contains("claude-code") && !after.contains("codex"),
+        "{after}"
+    );
+    assert!(
+        after.contains("  a:") && after.contains("  bad:"),
+        "{after}"
+    );
+    let backups: Vec<_> = std::fs::read_dir(h.join("providers"))
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("providers-config.yaml.bak-")
+        })
+        .collect();
+    assert_eq!(backups.len(), 1);
+    // Once is enough.
+    let o = lexi_run(h, &["providers", "list"]).await;
+    assert!(
+        !stderr(&o).contains("Removed the coding-agent"),
+        "{}",
+        stderr(&o)
+    );
+
+    // A session that had an agent participant still works; the agent's
+    // reply says why it didn't run.
+    let s = ok(h, &["session", "new", "--with", "a"]).await;
+    let id = s["id"].as_str().unwrap();
+    let file = h.join("sessions").join(id).join("session.json");
+    let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    doc["participants"].as_array_mut().unwrap().push(json!({
+        "id": "p2", "provider": "claude-code", "kind": "agent", "label": "claude-code", "settings": {}
+    }));
+    doc["workspace"] = json!({ "path": "/tmp", "access": "read" });
+    std::fs::write(&file, doc.to_string()).unwrap();
+    let o = lexi_run(h, &["--json", "session", "send", "Hi"]).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    let t: Value = serde_json::from_str(stdout(&o).trim()).unwrap();
+    let replies = t["turn"]["replies"].as_array().unwrap();
+    assert_eq!(replies[0]["text"], "from a");
+    assert_eq!(replies[1]["status"], "error");
+    assert!(
+        replies[1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("agents no longer take part in chat sessions"),
+        "{}",
+        replies[1]
+    );
+}

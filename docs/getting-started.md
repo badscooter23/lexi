@@ -237,51 +237,6 @@ session prune --turns 4                      # leave turns 1–4 out of what's s
 session new --from 20261128-153012-4f2a      # start over from a summary, with the same participants
 ```
 
-### Coding agents in a session
-
-A participant can be a coding agent: **Claude Code** or OpenAI's **Codex**. It doesn't just answer from
-what it's sent: it reads your project, runs read-only commands there (a test, a
-search) and then answers, and the judge compares its answer with the models'.
-
-```bash
-agents                                                        # is Claude Code installed and signed in?
-session new --with claude-code --with codex --with anthropic --judge openai --workspace ~/projects/my-app
-session send "Why does the upload retry test fail on Windows?" # the agent's steps print as it works
-```
-
-Each runs the command you installed (`claude`, `codex`), signed in the way you
-signed in to it (`claude auth login`; `codex login` with ChatGPT or a key) — not
-with Lexi's Anthropic or OpenAI key, which Lexi keeps out of its way. Each turn it resumes its own
-conversation; by default it can only read the workspace, and anything it would need your
-approval for is refused and listed. Its settings (`--set p1:max_budget_usd=2`,
-`max_turns`, `effort`) bound a run. See `docs/agent-design.md`.
-
-Agents can also join a session that isn't about a project. Leave out
-`--workspace` and each answers in an empty folder of its own; the pictures and
-files it makes there (an SVG chart, a CSV) come with its answer, and the judge
-reads them:
-
-```bash
-session new --with claude-code --with codex --with openai --judge anthropic
-session send "How tall is the Empire State Building? Answer with text and a picture, with comparisons."
-```
-
-To let agents change files, give the session write access. The folder must be in
-a git repository: each agent gets its own copy (a git worktree, starting from the
-last commit) and works there, so their changes don't collide and yours stay
-untouched. Each turn's changes are saved with its reply, the judge reads them, and
-`session apply` puts the ones you want into your folder, uncommitted:
-
-```bash
-session new --with claude-code --with codex --judge openai --workspace ~/projects/my-app --access write
-session send "Make the upload retry work on Windows, and add a test"
-session apply --with p2 --dry-run    # would Codex's changes apply cleanly?
-session apply --with p2              # put them in your folder (then: git diff)
-```
-
-Applying a later turn adds only what came after the last one you applied.
-Deleting the session removes the agents' copies and their `lexi/…` branches.
-
 Participants are `PROVIDER[#KEY][:MODEL]`; their ids are `p1`, `p2`, … in order. An image model's reply is its images, saved in the session's folder; when the conversation carries one, models that take images see it in the next turn, and the rest see a note. When a conversation nears a model's context window (80%), `session send` warns and suggests `compress`, `prune` or `new --from`; a model whose window Lexi doesn't know can be given one in `configured-models.yaml` (`limits: {context_window: 200000}`). A participant's settings use its API's own field names (`api show <api>` lists them). Sessions are kept in `~/.lexi-cli/sessions/`; API keys aren't stored in them, only a key's name.
 
 ## Sending Prompts to Providers

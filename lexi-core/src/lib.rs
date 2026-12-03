@@ -8,7 +8,6 @@
 //!
 //! Values are `serde_json::Value`; API definitions are plain data.
 
-pub mod agent;
 pub mod capabilities;
 pub mod compose;
 pub mod definition;
@@ -23,7 +22,6 @@ pub mod template;
 pub mod uploads;
 pub mod validate;
 
-pub use agent::{agent_events, agent_invocation, is_process_api, validate_process_definition};
 pub use capabilities::{resolve_capabilities, supports_input, supports_output, validate_message};
 pub use compose::{compose_request_body, compose_request_body_layered, PromptLayer};
 pub use definition::{cli_flags, preview_definition, tool_preset_names, validate_definition};
