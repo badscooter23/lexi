@@ -30,10 +30,6 @@ const EMBEDDED_APIS: &[(&str, &str)] = &[
         include_str!("../../lexi-core/apis/responses.yaml"),
     ),
     (
-        "claude-code",
-        include_str!("../../lexi-core/apis/claude-code.yaml"),
-    ),
-    (
         "image-generations",
         include_str!("../../lexi-core/apis/image-generations.yaml"),
     ),
@@ -61,10 +57,6 @@ const EMBEDDED_TEMPLATES: &[(&str, &str)] = &[
     (
         "nvidia",
         include_str!("../../lexi-core/providers/nvidia.yaml"),
-    ),
-    (
-        "claude-code",
-        include_str!("../../lexi-core/providers/claude-code.yaml"),
     ),
 ];
 
@@ -1244,17 +1236,8 @@ fn key_names_in(home: &Path, provider: &str) -> Result<Value, HostError> {
         }
         (_, Err(why)) => (Value::Null, Value::from(why.reason())),
     };
-    // A coding agent (docs/agent-design.md §6) uses its own CLI's sign-in:
-    // without a key of Lexi's it's still ready.
-    let agent = is_agent_entry(&resolved);
-    let (uses, reason) = if agent && uses.is_null() {
-        (serde_json::json!({ "signin": true }), Value::Null)
-    } else {
-        (uses, reason)
-    };
     Ok(serde_json::json!({
         "provider": provider,
-        "agent": agent,
         "default_key": default.as_ref().ok(),
         "store": { "kind": store.kind() },
         "keys": rows,
@@ -1263,19 +1246,6 @@ fn key_names_in(home: &Path, provider: &str) -> Result<Value, HostError> {
         "uses": uses,
         "reason": reason,
     }))
-}
-
-/// Whether a (resolved) provider entry is a coding agent: every API it has
-/// runs a process (`transport: process`), none an HTTP API.
-pub(crate) fn is_agent_entry(entry: &Value) -> bool {
-    let bindings = lexi_core::provider_bindings(entry);
-    !bindings.is_empty()
-        && bindings.iter().all(|b| {
-            b.get("api")
-                .and_then(Value::as_str)
-                .and_then(|a| load_api_def(a).ok())
-                .is_some_and(|d| lexi_core::is_process_api(&d))
-        })
 }
 
 /// Add the key `name` to `provider` (`keys: {name: {}}` — its saved key

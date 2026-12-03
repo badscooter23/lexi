@@ -34,10 +34,6 @@ pub async fn handle(method: &str, path: &str, body: Option<Value>) -> Result<Val
                 Ok(json!({ "sessions": s, "space": space }))
             })
             .map_err(|e| e.to_string()),
-        ("GET", "/api/agents") => lexi_host::agent::list_agents()
-            .await
-            .map(|a| json!({ "agents": a }))
-            .map_err(|e| e.to_string()),
         ("POST", p) if p.starts_with("/api/sessions/") => {
             session_op(p, body.unwrap_or(Value::Null))
         }

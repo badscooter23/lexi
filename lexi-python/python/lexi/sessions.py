@@ -52,7 +52,6 @@ def new(
     auto_synthesize: bool = False,
     keep: str = "all",
     tools: Iterable[str] = (),
-    workspace: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Start a session. ``participants`` are ``"PROVIDER[#KEY][:MODEL]"``
     strings or ``{provider, key?, model?, settings?}`` (``settings``: that
@@ -62,15 +61,11 @@ def new(
     run them after every turn; ``keep="carried"`` keeps only the carried reply
     of a judged or synthesized turn. ``tools`` (``["web_search"]``) are used by
     every participant whose API has them; a participant's own ``tools``
-    overrides that. Each reply lists the ``sources`` it cited. A coding agent
-    (``"claude-code"``, see :mod:`lexi.agents`) is a participant too: it
-    works in ``workspace`` (a folder it reads, and runs read-only commands
-    in), and its reply lists its ``steps``. Returns the session."""
+    overrides that. Each reply lists the ``sources`` it cited. Returns the
+    session."""
     spec = {"participants": [_participant(p) for p in participants], "title": title, "system": system}
     spec.update(_review(judge, synthesizer, auto_judge, auto_synthesize, keep))
     spec["tools"] = [*tools]
-    if workspace is not None:
-        spec["workspace"] = workspace
     return call("sessions.new", spec=spec)
 
 
@@ -140,15 +135,13 @@ def update(
     keep: Optional[str] = None,
     tools: Optional[Iterable[str]] = None,
     participant_tools: Optional[Mapping[str, Optional[Iterable[str]]]] = None,
-    workspace: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Change a session: its title or system prompt (``""`` removes it), add
     or remove participants (by id or label), or change their settings
     (``{"p1": {"temperature": 0.2, "top_p": None}}``; ``None`` removes one),
     the judge or synthesizer (``"none"`` removes it), the auto switches,
     ``keep``, the session's ``tools`` (``[]`` none), or one participant's
-    (``{"p2": []}`` none, ``{"p2": None}`` follow the session's), or the
-    ``workspace`` agents work in (``""`` removes it). Later turns
+    (``{"p2": []}`` none, ``{"p2": None}`` follow the session's). Later turns
     use the changes. Returns the session."""
     patch: Dict[str, Any] = {}
     if title is not None:
@@ -168,9 +161,6 @@ def update(
         patch["tools"] = [*tools]
     if participant_tools:
         patch["participant_tools"] = {k: (None if v is None else [*v]) for k, v in participant_tools.items()}
-    if workspace is not None:
-        # "" removes it.
-        patch["workspace"] = workspace or None
     return call("sessions.update", id=id, patch=patch)
 
 

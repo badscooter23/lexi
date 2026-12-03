@@ -1000,9 +1000,6 @@ fn _admin<'py>(py: Python<'py>, op: &str, args: &Bound<'py, PyAny>) -> PyResult<
             let turns = a.0.get("turns").and_then(Value::as_u64).unwrap_or(0) as usize;
             lexi_host::sessions::prune_session(&session_id(&a)?, turns).map_err(e)?
         }
-        "agents.list" => json!(block_on(py, async move {
-            lexi_host::agent::list_agents().await
-        })?),
         "sessions.participant" => {
             lexi_host::sessions::parse_participant(a.str("spec")?).map_err(e)?
         }
