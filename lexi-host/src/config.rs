@@ -2356,12 +2356,6 @@ fn set_config_in(home: &Path, updates: &Map) -> Result<Value, HostError> {
                     "sessions_keep is how many sessions to keep, a whole number (0 = all), not {v}"
                 ))
             })?)
-        } else if k == "agent_diff_chars" {
-            Value::from(whole_number(v).ok_or_else(|| {
-                HostError::Invalid(format!(
-                    "agent_diff_chars is how much of an agent's changes the judge reads, a whole number of characters (0 = none), not {v}"
-                ))
-            })?)
         } else if k == "sessions_max_size" {
             crate::sessions::parse_size(v).ok_or_else(|| {
                 HostError::Invalid(format!(

@@ -993,17 +993,6 @@ fn _admin<'py>(py: Python<'py>, op: &str, args: &Bound<'py, PyAny>) -> PyResult<
             lexi_host::sessions::choose_reply(&session_id(&a)?, turn, a.opt_str("participant"))
                 .map_err(e)?
         }
-        "sessions.apply" => {
-            let turn = a.0.get("turn").and_then(Value::as_u64).map(|t| t as usize);
-            let dry_run = a.0.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
-            lexi_host::sessions::apply_changes(
-                &session_id(&a)?,
-                turn,
-                a.str("participant")?,
-                dry_run,
-            )
-            .map_err(e)?
-        }
         "sessions.usage" => {
             lexi_host::sessions::session_usage(&session_id(&a)?, a.opt_str("message")).map_err(e)?
         }

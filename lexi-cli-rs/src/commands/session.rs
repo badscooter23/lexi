@@ -28,7 +28,6 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
             keep,
             tools,
             workspace,
-            access,
             ..
         } => {
             let mut review = match review_patch(
@@ -45,10 +44,7 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
                 review.insert("tools".into(), json!(tool_names(&tools)));
             }
             if let Some(w) = workspace {
-                review.insert(
-                    "workspace".into(),
-                    json!({ "path": w, "access": access.as_deref().unwrap_or("read") }),
-                );
+                review.insert("workspace".into(), Value::from(w));
             }
             new(io, &with, title, system, &set, review)
         }
@@ -85,7 +81,6 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
             tools,
             participant_tools,
             workspace,
-            access,
         } => {
             let mut review = match review_patch(
                 judge.as_deref(),
@@ -104,22 +99,14 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
                 // Resolved against the session's participants in `edit`.
                 review.insert("participant_tools".into(), json!(participant_tools));
             }
-            match (workspace.as_deref(), access) {
-                (Some("none"), _) => {
+            match workspace.as_deref() {
+                Some("none") => {
                     review.insert("workspace".into(), Value::Null);
                 }
-                (Some(w), access) => {
-                    let mut ws = json!({ "path": w });
-                    if let Some(a) = access {
-                        ws["access"] = Value::from(a);
-                    }
-                    review.insert("workspace".into(), ws);
+                Some(w) => {
+                    review.insert("workspace".into(), Value::from(w));
                 }
-                // The access alone: the folder stays.
-                (None, Some(a)) => {
-                    review.insert("workspace".into(), json!({ "access": a }));
-                }
-                (None, None) => {}
+                None => {}
             }
             edit(io, id, title, system, &add, &remove, &set, &unset, review)
         }
@@ -141,69 +128,7 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: SessionCmd) -> u8 {
             older_than,
             dry_run,
         } => rm(io, &ids, older_than.as_deref(), dry_run),
-        SessionCmd::Apply {
-            session,
-            turn,
-            with,
-            dry_run,
-        } => apply(io, session, turn, &with, dry_run),
     }
-}
-
-/// `session apply`: an agent's changes into the workspace.
-fn apply(
-    io: &mut Io<'_>,
-    session: Option<String>,
-    turn: Option<usize>,
-    with: &str,
-    dry_run: bool,
-) -> u8 {
-    let id = match which(session) {
-        Ok(id) => id,
-        Err(e) => return io.fail(e),
-    };
-    match sessions::apply_changes(&id, turn, with, dry_run) {
-        Ok(r) => {
-            let what = format!(
-                "{}'s changes through turn {} ({})",
-                scalar(r.get("label")),
-                scalar(r.get("turn")),
-                diffstat(&r)
-            );
-            let files: Vec<String> = r["paths"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|p| format!("  {}", p.as_str().unwrap_or("")))
-                .collect();
-            let msg = if dry_run {
-                format!(
-                    "{what} would apply cleanly to {}:\n{}",
-                    scalar(r.get("workspace")),
-                    files.join("\n")
-                )
-            } else {
-                format!(
-                    "Applied {what} to {} (not committed: review them with git diff):\n{}",
-                    scalar(r.get("workspace")),
-                    files.join("\n")
-                )
-            };
-            io.result(msg, r)
-        }
-        Err(e) => io.fail(e),
-    }
-}
-
-/// "3 files, +41 −7", from `{files, insertions, deletions}`.
-fn diffstat(a: &Value) -> String {
-    let n = a["files"].as_u64().unwrap_or(0);
-    format!(
-        "{n} file{}, +{} −{}",
-        if n == 1 { "" } else { "s" },
-        a["insertions"].as_u64().unwrap_or(0),
-        a["deletions"].as_u64().unwrap_or(0)
-    )
 }
 
 /// `12.3k` / `850`.
@@ -574,16 +499,6 @@ fn participants_text(s: &Value) -> String {
     if !tools.is_empty() {
         out.push_str(&format!("; tools: {}", tools.join(", ")));
     }
-    if let Some(path) = s["workspace"]["path"].as_str() {
-        out.push_str(&format!(
-            "; agents work in {path} ({})",
-            if s["workspace"]["access"] == "write" {
-                "write: each in its own git worktree"
-            } else {
-                "read-only"
-            }
-        ));
-    }
     out
 }
 
@@ -782,12 +697,7 @@ fn reply_body(r: &Value) -> String {
                 names.join(", ")
             ));
         }
-        for a in r["artifacts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|a| a["type"] != "diff")
-        {
+        for a in r["artifacts"].as_array().into_iter().flatten() {
             out.push_str(&format!(
                 "\n[saved {}: {}]",
                 scalar(a.get("type")),
@@ -797,25 +707,7 @@ fn reply_body(r: &Value) -> String {
     } else {
         out.push_str(&format!("error: {}", scalar(r.get("error"))));
     }
-    if let Some(note) = changes_note(r) {
-        out.push('\n');
-        out.push_str(&note);
-    }
     out
-}
-
-/// What an agent that writes changed this turn, in its own worktree.
-fn changes_note(r: &Value) -> Option<String> {
-    let a = r["artifacts"]
-        .as_array()?
-        .iter()
-        .find(|a| a["type"] == "diff")?;
-    Some(format!(
-        "[changed {} in its own copy (the diff: {}); lexi session apply --with {} puts them in your folder]",
-        diffstat(a),
-        scalar(a.get("path")),
-        scalar(r.get("participant"))
-    ))
 }
 
 async fn send(

@@ -12,7 +12,6 @@ pub mod bootstrap;
 pub mod config;
 pub mod embed;
 pub mod generate;
-mod git;
 pub mod hosted;
 pub mod image;
 mod key_store;
