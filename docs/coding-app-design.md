@@ -228,7 +228,7 @@ drivers can't ask (their modes are fixed per run), so this is ACP only.
 | Step | What |
 |---|---|
 | **C1** | The `lexi-code` crate, window and backend skeleton; Agents ⚙ (list, set up, check, set); a single task — Own or Read — with live steps and the answer, Stop, Continue; Recent. Library: §5.1–5.3 |
-| **C2** | Projects (add, trust dialog); Copy tasks with Changes (per-file diffs, §5.5), Apply (dry run first) and Open (§5.7); ACP Stop (§5.6) |
+| **C2** | Repositories and efforts ([efforts-design.md](efforts-design.md) §8 replaces this step's projects) (add, trust dialog); Copy tasks with Changes (per-file diffs, §5.5), Apply (dry run first) and Open (§5.7); ACP Stop (§5.6) |
 | **C3** | Several agents: a comparison with columns, the judge's verdict, Judge again, Continue (§5.4) |
 | **C4** | Settings; release packaging (two installers from one tag); the Studio's "Lexi Code" item |
 | **C5** | `ui-common`: fold the shared pieces of both apps together |
