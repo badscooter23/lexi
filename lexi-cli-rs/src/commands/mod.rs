@@ -5,6 +5,7 @@ mod agents;
 mod api;
 mod chat;
 pub(crate) mod config;
+mod efforts;
 mod embed;
 mod jobs;
 mod models;
@@ -158,6 +159,7 @@ pub(crate) async fn dispatch(cmd: Cmd, io: &mut Io<'_>, opts: RunOptions) -> u8 
         Cmd::Config { cmd } => config::run(io, cmd),
         Cmd::Session { cmd } => Box::pin(session::run(io, cmd)).await,
         Cmd::Agents { cmd } => Box::pin(agents::run(io, cmd)).await,
+        Cmd::Effort { repo, cmd } => Box::pin(efforts::run(io, repo, cmd)).await,
         Cmd::Prompts { cmd } => prompts::run(io, cmd),
         Cmd::Providers { cmd } => Box::pin(providers::run(io, cmd)).await,
         Cmd::Models { cmd } => Box::pin(models::run(io, cmd)).await,

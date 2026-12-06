@@ -478,3 +478,58 @@ def test_agents_trust_copy_and_apply(home, tmp_path):
     with pytest.raises(lexi.LexiError, match="already in your folder"):
         lexi.agents.apply(task["id"])
     assert lexi.agents.untrust(str(ws)) == []
+
+
+def test_efforts_start_continue_ship_and_close(home, tmp_path):
+    # An effort: the agent works in a worktree under .git/lexi/ on its own
+    # branch; shipping pushes one commit by you to a bare "remote".
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    fake = (Path(__file__).resolve().parents[2] / "lexi-cli-rs" / "tests" / "fixtures" / "fake_claude.py").as_posix()
+    (home / "agents").mkdir()
+    (home / "agents" / "agents.yaml").write_text(
+        f"agents:\n  claude-code:\n    command: ['{Path(sys.executable).as_posix()}', '{fake}']\n"
+    )
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    repo = tmp_path / "app"
+    repo.mkdir()
+    (repo / "README.md").write_text("# App\n")
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("core.autocrlf", "false"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    git("add", "-A")
+    git("commit", "-q", "-m", "start")
+    git("remote", "add", "origin", str(remote))
+    base = git("rev-parse", "HEAD")
+
+    with pytest.raises(lexi.LexiError, match="haven't been allowed"):
+        lexi.efforts.start("Add notes\nWRITE notes.txt hi", repo=str(repo))
+    e = lexi.efforts.start("Add notes\nWRITE notes.txt hi", repo=str(repo), trust=True)
+    assert e["name"] == "add-notes" and e["base"]["commit"] == base
+    a = e["attempts"][0]
+    assert (a["branch"], a["paths"], a["status"]) == ("lexi/add-notes/claude-code", ["notes.txt"], "done")
+    assert git("status", "--porcelain") == "" and not (repo / "notes.txt").exists()
+
+    e = lexi.efforts.continue_attempt("More\nWRITE more.txt again", repo=str(repo))
+    assert e["attempts"][0]["files"] == 2
+    assert [x["name"] for x in lexi.efforts.list(str(repo))] == ["add-notes"]
+
+    plan = lexi.efforts.ship(repo=str(repo), pr=False, dry_run=True)
+    assert plan["dry_run"] is True and plan["branch"] == "add-notes" and plan["pr"] is None
+    r = lexi.efforts.ship(repo=str(repo), pr=False)
+    assert r["commit"]
+    out = subprocess.run(["git", "-C", str(remote), "log", "-1", "--format=%an%n%P%n%s", "add-notes"],
+                         check=True, capture_output=True, text=True).stdout.split("\n")
+    assert out[:3] == ["You", base, "Add notes"]
+
+    e = lexi.efforts.close(repo=str(repo))
+    assert e["status"] == "closed" and git("branch", "--list", "lexi/*") == ""
+    assert lexi.efforts.remove(["add-notes"], repo=str(repo)) == {"removed": ["add-notes"]}
+    assert lexi.efforts.list(str(repo)) == []

@@ -10,6 +10,7 @@ pub mod agents;
 pub mod auth;
 pub mod bootstrap;
 pub mod config;
+pub mod efforts;
 pub mod embed;
 pub mod generate;
 mod git;

@@ -351,6 +351,8 @@ the coding app.
    (`read`, `edit`, `execute`, …), not whether a command is safe.
    *Proposed:* in `read`, allow `read`, `search` and `fetch` kinds, and deny
    `edit`, `delete`, `move` and `execute`. Running tests needs `copy`.
+   In a copy, commands that publish (`git push`, `gh pr create`…) are
+   refused too: only Lexi pushes (`docs/efforts-design.md` §4.4).
 3. **Where tasks live.** Under `agents/tasks/` (proposed), or beside
    sessions under `sessions/`?
 4. **Studio and agents.** Should the Studio show agent status anywhere?

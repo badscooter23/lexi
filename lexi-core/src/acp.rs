@@ -10,7 +10,9 @@
 //!   every location is inside the folder. Running commands is refused (as
 //!   the exec drivers' modes do).
 //! - `copy` (a git worktree of your project): changes as for `write`, and
-//!   commands too — that's what a copy is for (running the tests).
+//!   commands too — that's what a copy is for (running the tests) — except
+//!   ones that publish (`git push`, `gh pr …`): only Lexi pushes, and only
+//!   the result you chose (`docs/efforts-design.md` §4.4).
 //!
 //! Nothing waits for a person: a refusal is answered at once, and recorded.
 
@@ -28,9 +30,77 @@ fn inside(path: &str, folder: &str) -> bool {
     !f.is_empty() && (p == f || p.starts_with(&format!("{f}/")))
 }
 
+/// Whether a command publishes something: `git … push`, or a `gh` command
+/// that changes something on the forge (`gh pr create`, `gh release
+/// upload`, `gh api -X POST …`; `gh pr view`, `gh pr diff` only look).
+fn publishes(command: &str) -> bool {
+    const SEPARATORS: [char; 8] = [';', '&', '|', '(', ')', '`', '"', '\''];
+    let words: Vec<&str> = command
+        .split(|c: char| c.is_whitespace() || SEPARATORS.contains(&c))
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let base = w.rsplit(['/', '\\']).next().unwrap_or(w);
+            base.strip_suffix(".exe").unwrap_or(base)
+        })
+        .collect();
+    let looks = |verb: &str| {
+        matches!(
+            verb,
+            "view" | "list" | "diff" | "status" | "checks" | "download"
+        )
+    };
+    words.iter().enumerate().any(|(i, w)| {
+        let rest = &words[i + 1..];
+        match *w {
+            // Its subcommand: the first word that isn't an option (`-C
+            // DIR` and `-c NAME=VALUE` take the next word).
+            "git" => {
+                let mut it = rest.iter();
+                while let Some(r) = it.next() {
+                    match *r {
+                        "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" => {
+                            it.next();
+                        }
+                        o if o.starts_with('-') => {}
+                        sub => return sub == "push",
+                    }
+                }
+                false
+            }
+            "gh" => match rest {
+                ["api", args @ ..] => args.iter().any(|a| {
+                    a.starts_with("-X")
+                        || a.starts_with("--method")
+                        || matches!(*a, "-f" | "-F" | "--field" | "--raw-field" | "--input")
+                }),
+                [group, verb, ..] if matches!(*group, "pr" | "release" | "repo" | "issue") => {
+                    !looks(verb)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    })
+}
+
+/// The command an `execute` tool call would run: its raw input's
+/// `command` (text, or a list of words), else its title.
+fn command_text(call: &Value) -> String {
+    match &call["rawInput"]["command"] {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => call["title"].as_str().unwrap_or("").to_string(),
+    }
+}
+
 /// Answer a `session/request_permission`. `req` is `{access: read|write,
 /// folder, tool_call: {kind?, title?, locations?: [{path}]}, options:
-/// [{optionId, kind}]}` (the tool call as last seen: the request's own
+/// [{optionId, kind}]}` (an `execute` call's command is its `rawInput.command`,
+/// else its title) (the tool call as last seen: the request's own
 /// fields over the notified ones). Returns `{allowed, reason, response}`;
 /// `response` is the JSON-RPC result: `{outcome: {outcome: "selected",
 /// optionId}}`, or `{outcome: {outcome: "cancelled"}}` when no option fits.
@@ -61,7 +131,12 @@ pub fn acp_permission(req: &Value) -> Value {
             (true, "inside the task's folder".to_string())
         }
     } else if kind == "execute" {
-        if access == "copy" {
+        if access == "copy" && publishes(&command_text(call)) {
+            (
+                false,
+                "it would publish (git push, gh): only Lexi pushes".to_string(),
+            )
+        } else if access == "copy" {
             (true, "it runs in the task's copy".to_string())
         } else {
             (
@@ -181,5 +256,36 @@ mod tests {
         assert!(!inside("/w/owner/a.txt", "/w/own"));
         assert!(inside(r"C:\t\own\a.svg", r"C:\t\own"));
         assert!(!inside("/w/a.txt", ""));
+    }
+
+    #[test]
+    fn publishing_commands_are_told_apart() {
+        for c in [
+            "git push",
+            "git push -u origin HEAD",
+            "/usr/bin/git -C /w push --force",
+            "cargo test && git push",
+            "gh pr create --fill",
+            "gh pr merge 3",
+            "gh release upload v1 a.zip",
+            "gh api -X POST repos/o/r/pulls",
+            "gh api repos/o/r/issues -f title=x",
+            "bash -c 'git push'",
+        ] {
+            assert!(publishes(c), "{c}");
+        }
+        for c in [
+            "cargo test",
+            "git status",
+            "git log --oneline",
+            "gh pr view 3",
+            "gh pr diff",
+            "gh api repos/o/r/pulls",
+            "echo push",
+            "git commit -m 'push it'",
+            "git -c core.x=push status",
+        ] {
+            assert!(!publishes(c), "{c}");
+        }
     }
 }

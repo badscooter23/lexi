@@ -3,10 +3,12 @@ the message on stdin, logs how it was called (to $FAKE_AGENT_LOG), and
 prints JSON Lines shaped like Claude Code's. Words in the message pick a
 behaviour: CRASH (stderr, exit 2), HANG (sleep), FAIL (an error result),
 DENY (a denied action). With --permission-mode acceptEdits (write access),
-a line `WRITE PATH TEXT` writes TEXT (and " (claude)") to PATH in its folder."""
+a line `WRITE PATH TEXT` writes TEXT (and " (claude)") to PATH in its folder,
+and a line `COMMIT MESSAGE` commits everything there (as an agent may)."""
 
 import json
 import os
+import subprocess
 import sys
 import time
 
@@ -89,6 +91,11 @@ if opt("--permission-mode") == "acceptEdits":
                 {"type": "tool_use", "id": f"w{i}", "name": "Write",
                  "input": {"file_path": os.path.join(cwd, name), "content": text}},
             ]}})
+        elif line.startswith("COMMIT "):
+            subprocess.run(["git", "add", "-A"], cwd=cwd, check=True)
+            subprocess.run(["git", "-c", "user.name=Agent", "-c", "user.email=agent@example.com",
+                            "-c", "commit.gpgsign=false", "commit", "-q", "-m", line[7:]],
+                           cwd=cwd, check=True)
 for piece in ["Answer: ", last]:
     out({"type": "stream_event", "event": {"type": "content_block_delta",
          "delta": {"type": "text_delta", "text": piece}}})

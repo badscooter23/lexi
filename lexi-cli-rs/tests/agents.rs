@@ -964,7 +964,7 @@ async fn an_acp_agent_may_run_commands_in_a_copy() {
             "agents",
             "run",
             "claude-code-acp",
-            "Fix\nRUN cargo test\nWRITE a.txt x",
+            "Fix\nRUN cargo test\nRUN git push origin HEAD\nWRITE a.txt x",
             "--folder",
             &ws,
             "--copy",
@@ -974,12 +974,21 @@ async fn an_acp_agent_may_run_commands_in_a_copy() {
     .await;
     let t = last_turn(&task);
     assert_eq!(t["status"], "done", "{t}");
-    assert!(t.get("denied").is_none(), "{t}");
     assert_eq!(t["diff"]["paths"], json!(["a.txt"]), "{t}");
     let c = &acp_calls(&env)[0];
+    // Commands run in a copy, but not ones that publish: only Lexi pushes.
     assert_eq!(
         c["permissions"],
-        json!([{ "kind": "execute", "outcome": "allow" }, { "kind": "edit", "outcome": "allow" }])
+        json!([
+            { "kind": "execute", "outcome": "allow" },
+            { "kind": "execute", "outcome": "reject" },
+            { "kind": "edit", "outcome": "allow" }
+        ])
+    );
+    assert!(
+        t["timeline"].to_string().contains("only Lexi pushes"),
+        "{}",
+        t["timeline"]
     );
     assert_eq!(c["modes"], json!(["acceptEdits"]));
 }

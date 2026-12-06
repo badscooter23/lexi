@@ -1098,6 +1098,92 @@ fn _admin<'py>(py: Python<'py>, op: &str, args: &Bound<'py, PyAny>) -> PyResult<
             lexi_host::agents::remove_tasks(&ids, a.opt_str("older_than"), a.flag("dry_run"))
                 .map_err(e)?
         }
+        "efforts.start" => {
+            let spec = Value::Object(a.map("spec"));
+            let run = a.0.get("run").and_then(Value::as_bool).unwrap_or(true);
+            let timeout = a.0.get("timeout").and_then(Value::as_u64);
+            let started = lexi_host::efforts::start_effort(&spec).map_err(e)?;
+            if run {
+                let repo = spec["repo"].as_str().unwrap_or(".").to_string();
+                let name = started["name"].as_str().unwrap_or_default().to_string();
+                block_on(py, async move {
+                    timed(
+                        timeout,
+                        lexi_host::efforts::implement(&repo, Some(&name), |_| {}),
+                    )
+                    .await
+                })?
+            } else {
+                started
+            }
+        }
+        "efforts.implement" => {
+            let repo = a.opt_str("repo").unwrap_or(".").to_string();
+            let name = a.opt_str("name").map(String::from);
+            let timeout = a.0.get("timeout").and_then(Value::as_u64);
+            block_on(py, async move {
+                timed(
+                    timeout,
+                    lexi_host::efforts::implement(&repo, name.as_deref(), |_| {}),
+                )
+                .await
+            })?
+        }
+        "efforts.continue" => {
+            let repo = a.opt_str("repo").unwrap_or(".").to_string();
+            let name = a.opt_str("name").map(String::from);
+            let agent = a.opt_str("agent").map(String::from);
+            let prompt = a.string("prompt")?;
+            let timeout = a.0.get("timeout").and_then(Value::as_u64);
+            block_on(py, async move {
+                timed(
+                    timeout,
+                    lexi_host::efforts::continue_attempt(
+                        &repo,
+                        name.as_deref(),
+                        agent.as_deref(),
+                        &prompt,
+                        |_| {},
+                    ),
+                )
+                .await
+            })?
+        }
+        "efforts.list" => {
+            json!(lexi_host::efforts::list_efforts(a.opt_str("repo").unwrap_or(".")).map_err(e)?)
+        }
+        "efforts.get" => {
+            lexi_host::efforts::get_effort(a.opt_str("repo").unwrap_or("."), a.opt_str("name"))
+                .map_err(e)?
+        }
+        "efforts.ship" => lexi_host::efforts::ship(
+            a.opt_str("repo").unwrap_or("."),
+            a.opt_str("name"),
+            &Value::Object(a.map("spec")),
+        )
+        .map_err(e)?,
+        "efforts.close" => {
+            let keep: Vec<String> =
+                a.0.get("keep")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+            lexi_host::efforts::close_effort(
+                a.opt_str("repo").unwrap_or("."),
+                a.opt_str("name"),
+                &keep,
+            )
+            .map_err(e)?
+        }
+        "efforts.remove" => {
+            let names: Vec<String> =
+                a.0.get("names")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+            lexi_host::efforts::remove_efforts(a.opt_str("repo").unwrap_or("."), &names)
+                .map_err(e)?
+        }
         "sessions.prune" => {
             let turns = a.0.get("turns").and_then(Value::as_u64).unwrap_or(0) as usize;
             lexi_host::sessions::prune_session(&session_id(&a)?, turns).map_err(e)?
