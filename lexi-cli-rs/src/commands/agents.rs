@@ -691,7 +691,7 @@ fn drivers(io: &mut Io<'_>) -> u8 {
 }
 
 /// The line a step or refusal prints as (others print nothing).
-fn step_line(ev: &AgentEvent) -> Option<String> {
+pub(crate) fn step_line(ev: &AgentEvent) -> Option<String> {
     match ev {
         AgentEvent::Step { label, .. } => Some(label.clone()),
         AgentEvent::Refused { label, reason } => Some(format!("Refused: {label} ({reason})")),
@@ -702,13 +702,20 @@ fn step_line(ev: &AgentEvent) -> Option<String> {
 pub(crate) enum Turn {
     New(Value),
     Continue(Option<String>, String),
-    /// An effort's attempt: its first turn (`prompt` None) or another.
+    /// One of an effort's attempts (`agent`'s): its first turn, another,
+    /// or a round's.
     Effort {
         repo: String,
         name: Option<String>,
         agent: Option<String>,
-        prompt: Option<String>,
+        kind: EffortTurn,
     },
+}
+
+pub(crate) enum EffortTurn {
+    Implement,
+    Continue(String),
+    Round(Value),
 }
 
 /// Run a turn, its steps on stderr and its answer on stdout as they come;
@@ -763,19 +770,18 @@ pub(crate) async fn run_turn(io: &mut Io<'_>, turn: Turn) -> u8 {
                 repo,
                 name,
                 agent,
-                prompt,
+                kind,
             } => {
-                let e = match prompt {
-                    None => efforts::implement(&repo, name.as_deref(), on_event).await,
-                    Some(p) => {
-                        efforts::continue_attempt(
-                            &repo,
-                            name.as_deref(),
-                            agent.as_deref(),
-                            &p,
-                            on_event,
-                        )
-                        .await
+                let mut on_event = on_event;
+                let one = |_: &str, ev: AgentEvent| on_event(ev);
+                let e = match kind {
+                    EffortTurn::Implement => efforts::implement(&repo, name.as_deref(), one).await,
+                    EffortTurn::Continue(p) => {
+                        efforts::continue_attempt(&repo, name.as_deref(), agent.as_deref(), &p, one)
+                            .await
+                    }
+                    EffortTurn::Round(spec) => {
+                        efforts::next_round(&repo, name.as_deref(), &spec, one).await
                     }
                 };
                 e.and_then(|e| {
@@ -783,6 +789,7 @@ pub(crate) async fn run_turn(io: &mut Io<'_>, turn: Turn) -> u8 {
                         .as_array()
                         .and_then(|list| {
                             list.iter()
+                                .rev()
                                 .find(|a| agent.as_deref().is_some_and(|n| a["agent"] == n))
                                 .or(list.first())
                         })

@@ -1109,7 +1109,7 @@ fn _admin<'py>(py: Python<'py>, op: &str, args: &Bound<'py, PyAny>) -> PyResult<
                 block_on(py, async move {
                     timed(
                         timeout,
-                        lexi_host::efforts::implement(&repo, Some(&name), |_| {}),
+                        lexi_host::efforts::implement(&repo, Some(&name), |_, _| {}),
                     )
                     .await
                 })?
@@ -1124,7 +1124,7 @@ fn _admin<'py>(py: Python<'py>, op: &str, args: &Bound<'py, PyAny>) -> PyResult<
             block_on(py, async move {
                 timed(
                     timeout,
-                    lexi_host::efforts::implement(&repo, name.as_deref(), |_| {}),
+                    lexi_host::efforts::implement(&repo, name.as_deref(), |_, _| {}),
                 )
                 .await
             })?
@@ -1143,8 +1143,43 @@ fn _admin<'py>(py: Python<'py>, op: &str, args: &Bound<'py, PyAny>) -> PyResult<
                         name.as_deref(),
                         agent.as_deref(),
                         &prompt,
-                        |_| {},
+                        |_, _| {},
                     ),
+                )
+                .await
+            })?
+        }
+        "efforts.check" => {
+            let repo = a.opt_str("repo").unwrap_or(".").to_string();
+            let name = a.opt_str("name").map(String::from);
+            let spec = Value::Object(a.map("spec"));
+            block_on(py, async move {
+                lexi_host::efforts::check_attempts(&repo, name.as_deref(), &spec).await
+            })?
+        }
+        "efforts.judge" => {
+            let repo = a.opt_str("repo").unwrap_or(".").to_string();
+            let name = a.opt_str("name").map(String::from);
+            let judge = a.opt_str("judge").map(String::from);
+            block_on(py, async move {
+                lexi_host::efforts::judge_effort(&repo, name.as_deref(), judge.as_deref()).await
+            })?
+        }
+        "efforts.pick" => lexi_host::efforts::pick(
+            a.opt_str("repo").unwrap_or("."),
+            a.opt_str("name"),
+            a.str("agent")?,
+        )
+        .map_err(e)?,
+        "efforts.round" => {
+            let repo = a.opt_str("repo").unwrap_or(".").to_string();
+            let name = a.opt_str("name").map(String::from);
+            let spec = Value::Object(a.map("spec"));
+            let timeout = a.0.get("timeout").and_then(Value::as_u64);
+            block_on(py, async move {
+                timed(
+                    timeout,
+                    lexi_host::efforts::next_round(&repo, name.as_deref(), &spec, |_, _| {}),
                 )
                 .await
             })?

@@ -679,6 +679,16 @@ fn commit_message(task: &Value, n: usize, prompt: &str, model: Option<&str>) -> 
     m
 }
 
+/// Move an effort's task to round `n`: its next commits say so.
+pub(crate) fn set_task_round(id: &str, n: u64) -> Result<(), HostError> {
+    let mut t = read_task(id)?;
+    if t["effort"].is_object() {
+        t["effort"]["round"] = Value::from(n);
+        write_task(&t)?;
+    }
+    Ok(())
+}
+
 /// Delete a task's record only (an effort's attempt, whose worktree and
 /// branch the effort looks after).
 pub(crate) fn forget_task(id: &str) -> Result<(), HostError> {

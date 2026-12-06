@@ -26,6 +26,7 @@
 //! no branch of yours is changed.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde_json::{json, Value};
 
@@ -295,12 +296,14 @@ fn check_branch_name(top: &Path, branch: &str) -> Result<(), HostError> {
 
 /// Start an effort (nothing runs yet: [`implement`] does). `spec` is
 /// `{repo? (a folder in the repository; default the current one), goal,
-/// base? (a branch), agent?, model?, key? ("anthropic#work"), settings?,
-/// system?, trust? (let agents work in the repository, remembered)}`.
-/// Returns the effort: `{version, name, goal, repo, base: {branch, commit},
-/// shape: "solo", status: open|shipped|closed, branch_prefix, created,
-/// updated, attempts: [{agent, round, branch, worktree, task, model?, key?,
-/// settings, system?}], result, shipped: []}`.
+/// base? (a branch), agent? (solo), agents? (two or more: they compete),
+/// compete? (true: the agents in .lexi.yaml), model?, key?
+/// ("anthropic#work"), settings?, system?, trust? (let agents work in the
+/// repository, remembered)}`. Returns the effort: `{version, name, goal,
+/// repo, base: {branch, commit}, shape: solo|compete, round, status:
+/// open|shipped|closed, branch_prefix, created, updated, attempts: [{agent,
+/// round, base, branch, worktree, task, model?, key?, settings, system?,
+/// check?, error?}], result, judgement?, rounds?, shipped: []}`.
 pub fn start_effort(spec: &Value) -> Result<Value, HostError> {
     let goal = spec["goal"]
         .as_str()
@@ -337,33 +340,35 @@ pub fn start_effort(spec: &Value) -> Result<Value, HostError> {
     };
     let commit = rev(&r.top, &format!("refs/heads/{base}^{{commit}}"))
         .ok_or_else(|| invalid(format!("{base} has no commit yet")))?;
-    let agent = spec["agent"]
-        .as_str()
-        .filter(|a| !a.trim().is_empty())
-        .map(|a| a.trim().to_string())
-        .or_else(|| settings["agents"][0].as_str().map(String::from))
-        .unwrap_or_else(|| DEFAULT_AGENT.to_string());
-    let (_, d) = agents::agent(&agent)?;
-    if let Some(k) = spec["key"].as_str().filter(|s| !s.is_empty()) {
-        agents::parse_billing(&Value::from(k), &d)?;
-    }
+    let names = effort_agents(spec, &settings)?;
     let task_settings = spec["settings"].as_object().cloned().unwrap_or_default();
-    agents::check_settings(&d, &task_settings)?;
-    let name = unique_name(&r, &slug(goal), &prefix)?;
-    let branch = format!("{prefix}{name}/{agent}");
-    check_branch_name(&r.top, &branch)?;
-    let mut attempt = json!({
-        "agent": agent,
-        "round": 1,
-        "branch": branch,
-        "worktree": r.state.join("worktrees").join(&name).join(&agent).to_string_lossy(),
-        "task": null,
-        "settings": task_settings,
-    });
-    for k in ["model", "key", "system"] {
-        if let Some(v) = spec[k].as_str().filter(|s| !s.trim().is_empty()) {
-            attempt[k] = Value::from(v);
+    for n in &names {
+        let (_, d) = agents::agent(n)?;
+        if let Some(k) = spec["key"].as_str().filter(|s| !s.is_empty()) {
+            agents::parse_billing(&Value::from(k), &d)?;
         }
+        agents::check_settings(&d, &task_settings)?;
+    }
+    let name = unique_name(&r, &slug(goal), &prefix)?;
+    let mut attempts = Vec::new();
+    for agent in &names {
+        let branch = format!("{prefix}{name}/{agent}");
+        check_branch_name(&r.top, &branch)?;
+        let mut attempt = json!({
+            "agent": agent,
+            "round": 1,
+            "base": commit,
+            "branch": branch,
+            "worktree": r.state.join("worktrees").join(&name).join(agent).to_string_lossy(),
+            "task": null,
+            "settings": task_settings,
+        });
+        for k in ["model", "key", "system"] {
+            if let Some(v) = spec[k].as_str().filter(|s| !s.trim().is_empty()) {
+                attempt[k] = Value::from(v);
+            }
+        }
+        attempts.push(attempt);
     }
     let now = now_iso();
     let mut e = json!({
@@ -372,11 +377,12 @@ pub fn start_effort(spec: &Value) -> Result<Value, HostError> {
         "goal": goal,
         "repo": r.top.to_string_lossy(),
         "base": { "branch": base, "commit": commit },
-        "shape": "solo",
+        "shape": if names.len() > 1 { "compete" } else { "solo" },
+        "round": 1,
         "status": "open",
         "branch_prefix": prefix,
         "created": now,
-        "attempts": [attempt],
+        "attempts": attempts,
         "result": null,
         "shipped": [],
     });
@@ -384,100 +390,226 @@ pub fn start_effort(spec: &Value) -> Result<Value, HostError> {
     Ok(view(&r, e))
 }
 
-/// Run an effort's attempt: its agent's first turn, on the goal, in its own
-/// worktree. Returns the effort, as [`get_effort`] shows it.
-pub async fn implement<F: FnMut(AgentEvent)>(
+/// The agents an effort starts with: `agents` (each once), else `agent`,
+/// else — `compete: true` — the agents in `.lexi.yaml`, else its first, else
+/// claude-code.
+fn effort_agents(spec: &Value, settings: &Value) -> Result<Vec<String>, HostError> {
+    let list = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+    let mut names = list(&spec["agents"]);
+    if names.is_empty() && spec["compete"] == true {
+        names = list(&settings["agents"]);
+        if names.len() < 2 {
+            return Err(invalid(
+                "name the agents that compete (--compete claude-code,codex), or list them in .lexi.yaml (agents: [claude-code, codex])",
+            ));
+        }
+    }
+    if names.is_empty() {
+        names.push(
+            spec["agent"]
+                .as_str()
+                .map(str::trim)
+                .filter(|a| !a.is_empty())
+                .map(String::from)
+                .or_else(|| settings["agents"][0].as_str().map(String::from))
+                .unwrap_or_else(|| DEFAULT_AGENT.to_string()),
+        );
+    }
+    for (i, n) in names.iter().enumerate() {
+        if names[..i].contains(n) {
+            return Err(invalid(format!("{n} is named twice")));
+        }
+    }
+    Ok(names)
+}
+
+/// The effort's current round (1 until [`next_round`]).
+fn round_of(v: &Value) -> u64 {
+    v["round"].as_u64().unwrap_or(1)
+}
+
+/// The attempts of the effort's current round: their indices.
+fn current(e: &Value) -> Vec<usize> {
+    let n = round_of(e);
+    e["attempts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter(|(_, a)| round_of(a) == n)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn attempt_base(e: &Value, a: &Value) -> String {
+    a["base"]
+        .as_str()
+        .or(e["base"]["commit"].as_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn first_error(errors: Vec<HostError>) -> HostError {
+    errors
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| invalid("nothing ran"))
+}
+
+/// Run the first turn of attempts `idx` at once (`agents_parallel` at a
+/// time), each on `prompt`, in its own worktree; each task is recorded as
+/// soon as it starts, so a run that's stopped still belongs to the effort.
+/// An attempt that couldn't start keeps the reason as `error`; it's an
+/// error only when none started.
+async fn run_attempts<F: FnMut(&str, AgentEvent)>(
+    r: &Repo,
+    e: &mut Value,
+    idx: &[usize],
+    prompt: &str,
+    on_event: F,
+) -> Result<(), HostError> {
+    use futures_util::StreamExt;
+    let ename = e["name"].as_str().unwrap_or_default().to_string();
+    let rec = Mutex::new(e.clone());
+    let events = Mutex::new(on_event);
+    let runs = idx.iter().map(|&i| {
+        let a = e["attempts"][i].clone();
+        let agent = a["agent"].as_str().unwrap_or_default().to_string();
+        let spec = json!({
+            "agent": agent,
+            "prompt": prompt,
+            "model": a["model"],
+            "key": a["key"],
+            "settings": a["settings"],
+            "system": a["system"],
+        });
+        let copy = EffortCopy {
+            effort: ename.clone(),
+            round: round_of(&a),
+            repo: r.top.clone(),
+            base: attempt_base(e, &a),
+            worktree: PathBuf::from(a["worktree"].as_str().unwrap_or_default()),
+            branch: a["branch"].as_str().unwrap_or_default().to_string(),
+        };
+        let (rec, events) = (&rec, &events);
+        async move {
+            let res = agents::start_task(&spec, Some(copy), |ev| {
+                if let AgentEvent::Started { task, .. } = &ev {
+                    if let Ok(mut x) = rec.lock() {
+                        if x["attempts"][i]["task"].is_null() {
+                            x["attempts"][i]["task"] = Value::from(task.as_str());
+                            let _ = write_effort(r, &mut x);
+                        }
+                    }
+                }
+                if let Ok(mut f) = events.lock() {
+                    f(&agent, ev);
+                }
+            })
+            .await;
+            (i, res)
+        }
+    });
+    let mut pending: futures_util::stream::FuturesUnordered<_> = runs.collect();
+    let mut done = Vec::new();
+    while let Some(x) = pending.next().await {
+        done.push(x);
+    }
+    drop(pending);
+    let mut errors = Vec::new();
+    for (i, res) in done {
+        let a = &mut e["attempts"][i];
+        match res {
+            Ok(t) => {
+                a["task"] = t["id"].clone();
+                if let Some(o) = a.as_object_mut() {
+                    o.remove("error");
+                }
+            }
+            Err(err) => {
+                a["task"] = Value::Null;
+                a["error"] = Value::from(err.to_string());
+                errors.push(err);
+            }
+        }
+    }
+    write_effort(r, e)?;
+    if !idx.is_empty() && errors.len() == idx.len() {
+        return Err(first_error(errors));
+    }
+    Ok(())
+}
+
+/// Run an effort's attempts that haven't started (all of them, at first):
+/// each agent's first turn, on the goal, in its own worktree, at once.
+/// `on_event` gets each agent's events with its name. Returns the effort,
+/// as [`get_effort`] shows it.
+pub async fn implement<F: FnMut(&str, AgentEvent)>(
     repo: &str,
     name: Option<&str>,
-    mut on_event: F,
+    on_event: F,
 ) -> Result<Value, HostError> {
     let r = open_repo(repo)?;
     let mut e = find_effort(&r, name)?;
     require_open(&e)?;
     ensure_trusted(&r, false)?;
-    let ename = e["name"].as_str().unwrap_or_default().to_string();
-    let Some(i) = e["attempts"]
-        .as_array()
-        .and_then(|a| a.iter().position(|x| x["task"].is_null()))
-    else {
+    let idx: Vec<usize> = current(&e)
+        .into_iter()
+        .filter(|&i| e["attempts"][i]["task"].is_null())
+        .collect();
+    if idx.is_empty() {
         return Err(invalid(format!(
-            "{ename}'s attempt has started already: lexi effort continue gives it more to do"
+            "{}'s attempts have started already: lexi effort continue gives them more to do",
+            e["name"].as_str().unwrap_or_default()
         )));
-    };
-    let a = e["attempts"][i].clone();
-    let spec = json!({
-        "agent": a["agent"],
-        "prompt": e["goal"],
-        "model": a["model"],
-        "key": a["key"],
-        "settings": a["settings"],
-        "system": a["system"],
-    });
-    let copy = EffortCopy {
-        effort: ename.clone(),
-        round: a["round"].as_u64().unwrap_or(1),
-        repo: r.top.clone(),
-        base: e["base"]["commit"].as_str().unwrap_or_default().to_string(),
-        worktree: PathBuf::from(a["worktree"].as_str().unwrap_or_default()),
-        branch: a["branch"].as_str().unwrap_or_default().to_string(),
-    };
-    // The attempt's task is recorded as soon as it starts, so a run that's
-    // stopped still belongs to the effort.
-    let mut rec = e.clone();
-    let result = agents::start_task(&spec, Some(copy), |ev| {
-        if let AgentEvent::Started { task, .. } = &ev {
-            if rec["attempts"][i]["task"].is_null() {
-                rec["attempts"][i]["task"] = Value::from(task.as_str());
-                let _ = write_effort(&r, &mut rec);
-            }
-        }
-        on_event(ev);
-    })
-    .await;
-    match result {
-        Ok(task) => {
-            e["attempts"][i]["task"] = task["id"].clone();
-            write_effort(&r, &mut e)?;
-            Ok(view(&r, e))
-        }
-        Err(err) => {
-            // Nothing was saved for it: the attempt hasn't started.
-            e["attempts"][i]["task"] = Value::Null;
-            let _ = write_effort(&r, &mut e);
-            Err(err)
-        }
     }
+    let goal = e["goal"].as_str().unwrap_or_default().to_string();
+    run_attempts(&r, &mut e, &idx, &goal, on_event).await?;
+    Ok(view(&r, e))
 }
 
-/// The attempt `agent` names, else the effort's result, else its only one:
-/// its index.
+/// The attempt `agent` names (its latest), else the effort's result, else
+/// the current round's only one: its index.
 fn attempt_index(e: &Value, agent: Option<&str>) -> Result<usize, HostError> {
     let attempts = e["attempts"].as_array().cloned().unwrap_or_default();
     let name = e["name"].as_str().unwrap_or_default();
     if let Some(a) = agent.filter(|a| !a.is_empty()) {
         return attempts
             .iter()
-            .position(|x| x["agent"] == a)
+            .rposition(|x| x["agent"] == a)
             .ok_or_else(|| invalid(format!("{name} has no attempt by {a}")));
     }
-    if let Some(r) = e["result"]["agent"].as_str() {
-        if let Some(i) = attempts.iter().position(|x| x["agent"] == r) {
+    if let Some(b) = e["result"]["branch"].as_str() {
+        if let Some(i) = attempts.iter().position(|x| x["branch"] == b) {
             return Ok(i);
         }
     }
-    match attempts.len() {
-        1 => Ok(0),
+    let now = current(e);
+    match now.len() {
+        1 => Ok(now[0]),
         0 => Err(invalid(format!("{name} has no attempt"))),
         _ => Err(invalid(format!(
-            "{name} has several attempts: name the agent"
+            "{name} has {} attempts ({}): pick one first — lexi effort pick AGENT (lexi effort judge ranks them)",
+            now.len(),
+            now.iter()
+                .filter_map(|&i| attempts[i]["agent"].as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         ))),
     }
 }
 
-/// Another turn of an effort's attempt (`agent`'s, else the result's or
-/// the only one): it picks up its own conversation, in its worktree.
-/// Returns the effort.
-pub async fn continue_attempt<F: FnMut(AgentEvent)>(
+/// Another turn of an effort's attempts: `agent`'s, else every attempt of
+/// the current round that has started, at once. Each picks up its own
+/// conversation, in its worktree. Returns the effort.
+pub async fn continue_attempt<F: FnMut(&str, AgentEvent)>(
     repo: &str,
     name: Option<&str>,
     agent: Option<&str>,
@@ -491,24 +623,75 @@ pub async fn continue_attempt<F: FnMut(AgentEvent)>(
     let mut e = find_effort(&r, name)?;
     require_open(&e)?;
     ensure_trusted(&r, false)?;
-    let i = attempt_index(&e, agent)?;
-    let Some(task) = e["attempts"][i]["task"].as_str().map(String::from) else {
-        return Err(invalid(format!(
-            "{}'s attempt hasn't started: lexi effort implement",
-            e["name"].as_str().unwrap_or_default()
-        )));
+    let idx: Vec<usize> = match agent.filter(|a| !a.is_empty()) {
+        Some(_) => vec![attempt_index(&e, agent)?],
+        None => current(&e)
+            .into_iter()
+            .filter(|&i| e["attempts"][i]["task"].is_string())
+            .collect(),
     };
-    agents::continue_task(Some(&task), prompt, on_event).await?;
+    let ename = e["name"].as_str().unwrap_or_default().to_string();
+    let tasks: Vec<(String, String)> = idx
+        .iter()
+        .filter_map(|&i| {
+            let a = &e["attempts"][i];
+            Some((
+                a["agent"].as_str()?.to_string(),
+                a["task"].as_str()?.to_string(),
+            ))
+        })
+        .collect();
+    if tasks.is_empty() {
+        return Err(invalid(format!(
+            "{ename}'s attempt hasn't started: lexi effort implement"
+        )));
+    }
+    continue_tasks(&tasks, prompt, on_event).await?;
     write_effort(&r, &mut e)?;
     Ok(view(&r, e))
 }
 
+/// Another turn of each `(agent, task)`, at once; an error only when all
+/// of them failed to run.
+async fn continue_tasks<F: FnMut(&str, AgentEvent)>(
+    tasks: &[(String, String)],
+    prompt: &str,
+    on_event: F,
+) -> Result<(), HostError> {
+    use futures_util::StreamExt;
+    let events = Mutex::new(on_event);
+    let runs = tasks.iter().map(|(agent, task)| {
+        let events = &events;
+        async move {
+            agents::continue_task(Some(task), prompt, |ev| {
+                if let Ok(mut f) = events.lock() {
+                    f(agent, ev);
+                }
+            })
+            .await
+        }
+    });
+    let mut pending: futures_util::stream::FuturesUnordered<_> = runs.collect();
+    let mut errors = Vec::new();
+    while let Some(res) = pending.next().await {
+        if let Err(err) = res {
+            errors.push(err);
+        }
+    }
+    drop(pending);
+    if errors.len() == tasks.len() {
+        return Err(first_error(errors));
+    }
+    Ok(())
+}
+
 /// An effort, with what each attempt has done: its `head`, `commits` and
-/// diff against the base (`files`, `insertions`, `deletions`, `paths`), and
+/// diff against its base (`files`, `insertions`, `deletions`, `paths`), and
 /// from its task `turns`, `status` (the last turn's) and `cost_usd`.
 fn view(r: &Repo, mut e: Value) -> Value {
-    let base = e["base"]["commit"].as_str().unwrap_or_default().to_string();
+    let effort = e.clone();
     for a in e["attempts"].as_array_mut().into_iter().flatten() {
+        let base = attempt_base(&effort, a);
         let branch = a["branch"].as_str().unwrap_or_default().to_string();
         match rev(&r.top, &format!("refs/heads/{branch}")) {
             Some(head) if !base.is_empty() => {
@@ -553,6 +736,17 @@ pub fn get_effort(repo: &str, name: Option<&str>) -> Result<Value, HostError> {
     Ok(view(&r, e))
 }
 
+/// Every agent with an attempt, once each, in order.
+fn agent_names(e: &Value) -> Vec<Value> {
+    let mut seen: Vec<Value> = Vec::new();
+    for a in e["attempts"].as_array().into_iter().flatten() {
+        if !seen.contains(&a["agent"]) {
+            seen.push(a["agent"].clone());
+        }
+    }
+    seen
+}
+
 /// The repository's efforts, most recently used first: `[{name, goal,
 /// status, base, agents, created, updated, branch, pr}]` (`branch` and `pr`
 /// once shipped).
@@ -571,12 +765,9 @@ pub fn list_efforts(repo: &str) -> Result<Vec<Value>, HostError> {
                 "goal": e["goal"].as_str().unwrap_or("").lines().next().unwrap_or(""),
                 "status": e["status"],
                 "base": e["base"]["branch"],
-                "agents": e["attempts"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|a| a["agent"].clone())
-                    .collect::<Vec<_>>(),
+                "agents": agent_names(&e),
+                "shape": e["shape"],
+                "round": round_of(&e),
                 "created": e["created"],
                 "updated": e["updated"],
                 "branch": last["branch"],
@@ -607,51 +798,35 @@ fn gh_command() -> Vec<String> {
         .unwrap_or_else(|| vec!["gh".to_string()])
 }
 
-/// `gh pr create` in `top`: `{url, number}`, or what went wrong.
-fn open_pr(
-    top: &Path,
-    base: &str,
-    head: &str,
-    title: &str,
-    body: &str,
-    draft: bool,
-) -> Result<Value, String> {
+/// Run GitHub's CLI in `top` (`gh_command`), with `input` on stdin: its
+/// output, or what went wrong.
+fn run_gh(top: &Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let argv = gh_command();
     let mut c = Command::new(&argv[0]);
     c.args(&argv[1..])
-        .args([
-            "pr",
-            "create",
-            "--base",
-            base,
-            "--head",
-            head,
-            "--title",
-            title,
-            "--body-file",
-            "-",
-        ])
+        .args(args)
         .current_dir(top)
         .env("GH_PROMPT_DISABLED", "1")
-        .stdin(Stdio::piped())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if draft {
-        c.arg("--draft");
-    }
     let mut child = c.spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => format!(
-            "{} isn't installed (or isn't on PATH): GitHub's CLI opens the pull request (https://cli.github.com; or set gh_command in config.json)",
+            "{} isn't installed (or isn't on PATH): GitHub's CLI talks to the pull request (https://cli.github.com; or set gh_command in config.json)",
             argv[0]
         ),
         _ => format!("couldn't run {}: {e}", argv[0]),
     })?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let body = body.as_bytes().to_vec();
+    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+        let bytes = text.as_bytes().to_vec();
         std::thread::spawn(move || {
-            let _ = stdin.write_all(&body);
+            let _ = stdin.write_all(&bytes);
         });
     }
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
@@ -664,12 +839,40 @@ fn open_pr(
             err
         });
     }
+    Ok(said)
+}
+
+/// `gh pr create` in `top`: `{url, number}`, or what went wrong.
+fn open_pr(
+    top: &Path,
+    base: &str,
+    head: &str,
+    title: &str,
+    body: &str,
+    draft: bool,
+) -> Result<Value, String> {
+    let mut args = vec![
+        "pr",
+        "create",
+        "--base",
+        base,
+        "--head",
+        head,
+        "--title",
+        title,
+        "--body-file",
+        "-",
+    ];
+    if draft {
+        args.push("--draft");
+    }
+    let said = run_gh(top, &args, Some(body))?;
     let url = said
         .lines()
         .rev()
         .map(str::trim)
         .find(|l| l.starts_with("http"))
-        .ok_or_else(|| format!("{} didn't say where the pull request is: {said}", argv[0]))?
+        .ok_or_else(|| format!("GitHub's CLI didn't say where the pull request is: {said}"))?
         .to_string();
     let number = url
         .trim_end_matches('/')
@@ -677,6 +880,76 @@ fn open_pr(
         .next()
         .and_then(|n| n.parse::<u64>().ok());
     Ok(json!({ "url": url, "number": number }))
+}
+
+/// The review comments on pull request `url` made after `since` (an ISO
+/// time): the conversation's comments, reviews' summaries and comments on
+/// lines, one line each (`@login on path:line: text`), oldest first.
+fn review_comments(top: &Path, url: &str, since: &str) -> Result<Vec<String>, String> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let view: Value = serde_json::from_str(&run_gh(
+        top,
+        &["pr", "view", url, "--json", "comments,reviews"],
+        None,
+    )?)
+    .map_err(|e| format!("GitHub's CLI answered with something else: {e}"))?;
+    let text = |v: &Value| v.as_str().unwrap_or("").trim().replace('\n', " ");
+    for c in view["comments"].as_array().into_iter().flatten() {
+        let at = c["createdAt"].as_str().unwrap_or("").to_string();
+        let body = text(&c["body"]);
+        if !body.is_empty() {
+            out.push((at, format!("@{}: {body}", text(&c["author"]["login"]))));
+        }
+    }
+    for c in view["reviews"].as_array().into_iter().flatten() {
+        let at = c["submittedAt"].as_str().unwrap_or("").to_string();
+        let body = text(&c["body"]);
+        if !body.is_empty() {
+            out.push((
+                at,
+                format!(
+                    "@{} (review, {}): {body}",
+                    text(&c["author"]["login"]),
+                    text(&c["state"]).to_lowercase().replace('_', " ")
+                ),
+            ));
+        }
+    }
+    // Comments on lines: `repos/OWNER/REPO/pulls/N/comments`, from the URL
+    // (`https://HOST/OWNER/REPO/pull/N`).
+    let parts: Vec<&str> = url.trim_end_matches('/').split('/').collect();
+    if let [.., host, owner, repo, "pull", n] = parts.as_slice() {
+        let path = format!("repos/{owner}/{repo}/pulls/{n}/comments");
+        let mut args = vec!["api", path.as_str()];
+        if *host != "github.com" {
+            args.extend(["--hostname", host]);
+        }
+        let list: Value = serde_json::from_str(&run_gh(top, &args, None)?)
+            .map_err(|e| format!("GitHub's CLI answered with something else: {e}"))?;
+        for c in list.as_array().into_iter().flatten() {
+            let at = c["created_at"].as_str().unwrap_or("").to_string();
+            let body = text(&c["body"]);
+            if body.is_empty() {
+                continue;
+            }
+            let line = c["line"]
+                .as_u64()
+                .or(c["original_line"].as_u64())
+                .map(|l| format!(":{l}"))
+                .unwrap_or_default();
+            out.push((
+                at,
+                format!(
+                    "@{} on {}{line}: {body}",
+                    text(&c["user"]["login"]),
+                    text(&c["path"])
+                ),
+            ));
+        }
+    }
+    out.retain(|(at, _)| at.as_str() > since);
+    out.sort();
+    Ok(out.into_iter().map(|(_, l)| l).collect())
 }
 
 /// Whether some worktree (your working copy, or another) has `branch`
@@ -719,6 +992,95 @@ fn diffstat(files: usize, ins: u64, del: u64) -> String {
         "{files} file{}, +{ins} −{del}",
         if files == 1 { "" } else { "s" }
     )
+}
+
+/// How the result was made, for the pull request's description: the
+/// attempt, and when agents competed, the others, their checks and the
+/// judge's scores.
+fn made_with(e: &Value, i: usize, turns: usize, stat: &str) -> String {
+    let a = &e["attempts"][i];
+    let ename = e["name"].as_str().unwrap_or_default();
+    let agent = a["agent"].as_str().unwrap_or_default();
+    let model = a["model"]
+        .as_str()
+        .map(|m| format!(" ({m})"))
+        .unwrap_or_default();
+    let branch = a["branch"].as_str().unwrap_or_default();
+    let turns = format!("{turns} turn{}", if turns == 1 { "" } else { "s" });
+    let round = round_of(a);
+    let peers: Vec<&Value> = e["attempts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|x| round_of(x) == round)
+        .collect();
+    if peers.len() < 2 {
+        return format!(
+            "Made with Lexi (the effort `{ename}`): one attempt, by {agent}{model} on `{branch}` — {turns}, {stat}."
+        );
+    }
+    let names: Vec<String> = peers
+        .iter()
+        .map(|x| {
+            let n = x["agent"].as_str().unwrap_or_default();
+            if x["branch"] == a["branch"] {
+                format!("{n} (picked)")
+            } else {
+                n.to_string()
+            }
+        })
+        .collect();
+    let mut s = format!(
+        "Made with Lexi (the effort `{ename}`): {} agents competed — {}.",
+        peers.len(),
+        names.join(", ")
+    );
+    let checked: Vec<String> = peers
+        .iter()
+        .filter(|x| x["check"].is_object())
+        .map(|x| {
+            format!(
+                "{} {}",
+                x["agent"].as_str().unwrap_or_default(),
+                match x["check"]["status"].as_str() {
+                    Some("pass") => "passed",
+                    Some("fail") => "failed",
+                    _ => "couldn't be checked",
+                }
+            )
+        })
+        .collect();
+    if let Some(cmd) = peers
+        .iter()
+        .find_map(|x| x["check"]["command"].as_str())
+        .filter(|_| !checked.is_empty())
+    {
+        s.push_str(&format!("\n- Checks (`{cmd}`): {}.", checked.join(", ")));
+    }
+    let j = &e["judgement"];
+    if j["status"] == "done" && round_of(j) == round {
+        let scores: Vec<String> = j["ranking"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|n| {
+                let n = n.as_str()?;
+                Some(match j["scores"][n].as_u64() {
+                    Some(sc) => format!("{n} {sc}/10"),
+                    None => n.to_string(),
+                })
+            })
+            .collect();
+        s.push_str(&format!(
+            "\n- The judge ({}): {}.",
+            j["judge"].as_str().unwrap_or("a model"),
+            scores.join(", ")
+        ));
+    }
+    s.push_str(&format!(
+        "\n- The pick: {agent}{model} on `{branch}` — {turns}, {stat}."
+    ));
+    s
 }
 
 /// Ship an effort: its result (the attempt `spec.agent` names, else the
@@ -863,9 +1225,8 @@ pub fn ship(repo: &str, name: Option<&str>, spec: &Value) -> Result<Value, HostE
         .map(String::from)
         .unwrap_or_else(|| {
             format!(
-                "{goal}\n\n---\nMade with Lexi (the effort `{ename}`): one attempt, by {agent}{model} on `{attempt_branch}` — {turns} turn{}, {}.",
-                if turns == 1 { "" } else { "s" },
-                diffstat(paths.len(), ins, del)
+                "{goal}\n\n---\n{}",
+                made_with(&e, i, turns, &diffstat(paths.len(), ins, del))
             )
         });
     let mut out = json!({
@@ -997,6 +1358,654 @@ pub fn ship(repo: &str, name: Option<&str>, spec: &Value) -> Result<Value, HostE
     out["pr"] = pr.unwrap_or(Value::Null);
     out["warnings"] = json!(warnings);
     Ok(out)
+}
+
+/// How long a check may run (`effort_check_timeout` in config.json, in
+/// seconds; 0 = no limit).
+pub const DEFAULT_CHECK_TIMEOUT: u64 = 1800;
+
+/// What a check's output keeps for the effort's record and the judge.
+const CHECK_TAIL_CHARS: usize = 4000;
+
+/// The repository's check found from its files: `(command, from)`.
+fn detect_check(top: &Path) -> Option<(String, String)> {
+    let has = |f: &str| top.join(f).exists();
+    let found = if has("Cargo.toml") {
+        ("cargo test", "Cargo.toml")
+    } else if has("package.json") {
+        ("npm test", "package.json")
+    } else if has("pyproject.toml") || has("setup.py") || has("pytest.ini") {
+        (
+            "pytest",
+            if has("pyproject.toml") {
+                "pyproject.toml"
+            } else if has("setup.py") {
+                "setup.py"
+            } else {
+                "pytest.ini"
+            },
+        )
+    } else if has("go.mod") {
+        ("go test ./...", "go.mod")
+    } else if std::fs::read_to_string(top.join("Makefile"))
+        .is_ok_and(|m| m.lines().any(|l| l.starts_with("test:")))
+    {
+        ("make test", "Makefile")
+    } else {
+        return None;
+    };
+    Some((found.0.to_string(), found.1.to_string()))
+}
+
+/// Lexi's own settings for the repository (`.git/lexi/settings.json`): the
+/// check you confirmed.
+fn local_settings(r: &Repo) -> Value {
+    std::fs::read_to_string(r.state.join("settings.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| json!({}))
+}
+
+fn remember_check(r: &Repo, command: &str) -> Result<(), HostError> {
+    let mut s = local_settings(r);
+    s["check"] = Value::from(command);
+    std::fs::create_dir_all(&r.state)?;
+    std::fs::write(
+        r.state.join("settings.json"),
+        serde_json::to_string_pretty(&s)?,
+    )?;
+    Ok(())
+}
+
+/// Which check an effort runs: `(command, source)` — given (and then
+/// remembered), `.lexi.yaml`'s `check`, the one remembered, or one found
+/// from the repository's files (`detected`; remembered once it runs).
+fn check_command(r: &Repo, given: Option<&str>) -> Result<Option<(String, String)>, HostError> {
+    if let Some(c) = given.map(str::trim).filter(|c| !c.is_empty()) {
+        return Ok(Some((c.to_string(), "given".into())));
+    }
+    if let Some(c) = repo_settings(&r.top)?["check"]
+        .as_str()
+        .filter(|c| !c.trim().is_empty())
+    {
+        return Ok(Some((c.trim().to_string(), ".lexi.yaml".into())));
+    }
+    if let Some(c) = local_settings(r)["check"]
+        .as_str()
+        .filter(|c| !c.trim().is_empty())
+    {
+        return Ok(Some((c.to_string(), "remembered".into())));
+    }
+    Ok(detect_check(&r.top).map(|(c, from)| (c, format!("detected from {from}"))))
+}
+
+fn tail(text: &str, max: usize) -> String {
+    let n = text.chars().count();
+    if n <= max {
+        text.to_string()
+    } else {
+        format!("…{}", text.chars().skip(n - max).collect::<String>())
+    }
+}
+
+/// Run `command` in `dir` through the shell (`sh -c`, Windows `cmd /S /C`):
+/// `(status: pass|fail|error, exit code, output, ms)`.
+async fn run_check(dir: &Path, command: &str, limit: u64) -> (String, Option<i32>, String, u64) {
+    use std::process::Stdio;
+    // Windows: the command line as written, inside `cmd /S /C "…"` (cmd
+    // takes the outer quotes off exactly), not re-quoted for a C program.
+    #[cfg(windows)]
+    let mut c = {
+        let mut c = tokio::process::Command::new("cmd");
+        c.raw_arg(format!("/S /C \"{command}\""));
+        c
+    };
+    #[cfg(not(windows))]
+    let mut c = {
+        let mut c = tokio::process::Command::new("sh");
+        c.arg("-c").arg(command);
+        c
+    };
+    for v in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+    ] {
+        c.env_remove(v);
+    }
+    c.current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let start = std::time::Instant::now();
+    let child = match c.spawn() {
+        Ok(ch) => ch,
+        Err(e) => return ("error".into(), None, format!("couldn't run it: {e}"), 0),
+    };
+    let wait = child.wait_with_output();
+    let out = if limit == 0 {
+        Ok(wait.await)
+    } else {
+        tokio::time::timeout(std::time::Duration::from_secs(limit), wait).await
+    };
+    let ms = start.elapsed().as_millis() as u64;
+    match out {
+        Err(_) => (
+            "error".into(),
+            None,
+            format!("it ran past {limit} s (effort_check_timeout) and was stopped"),
+            ms,
+        ),
+        Ok(Err(e)) => ("error".into(), None, format!("couldn't run it: {e}"), ms),
+        Ok(Ok(o)) => {
+            let mut text = String::from_utf8_lossy(&o.stdout).to_string();
+            let err = String::from_utf8_lossy(&o.stderr);
+            if !err.trim().is_empty() {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push_str(&err);
+            }
+            let status = if o.status.success() { "pass" } else { "fail" };
+            (status.into(), o.status.code(), text, ms)
+        }
+    }
+}
+
+/// Whether `head` merges into `branch` without conflicts (`git merge-tree
+/// --write-tree`, git 2.38 or later; None when git can't tell).
+fn merges_cleanly(top: &Path, branch: &str, head: &str) -> Option<bool> {
+    match git::run(
+        top,
+        &[
+            "merge-tree",
+            "--write-tree",
+            "--no-messages",
+            &format!("refs/heads/{branch}"),
+            head,
+        ],
+    ) {
+        Ok(_) => Some(true),
+        Err(e) if e.contains("usage") || e.contains("unknown option") || e.starts_with("fatal") => {
+            None
+        }
+        Err(_) => Some(false),
+    }
+}
+
+/// Check an effort's attempts (the current round's, or `spec.agent`'s):
+/// run the repository's check in each one's worktree, one after another,
+/// and see whether each merges cleanly into the base branch as it is now.
+/// `spec` is `{command?, agent?, dry_run?}`; the command is `command`
+/// (remembered for next time), else `.lexi.yaml`'s `check`, else the one
+/// remembered, else one found from the repository's files (`cargo test`,
+/// `npm test`, `pytest`, `go test ./...`, `make test`) — a surface asks
+/// before running a detected one. With `dry_run`, only says which.
+/// Returns `{command, source, checks: [{agent, round, head, command,
+/// status: pass|fail|error, exit_code, ms, at, merges, tail, log}]}`; each
+/// is kept as its attempt's `check`. The check runs code the agents wrote,
+/// on your machine.
+pub async fn check_attempts(
+    repo: &str,
+    name: Option<&str>,
+    spec: &Value,
+) -> Result<Value, HostError> {
+    let r = open_repo(repo)?;
+    let mut e = find_effort(&r, name)?;
+    require_open(&e)?;
+    let (command, source) = check_command(&r, spec["command"].as_str())?.ok_or_else(|| {
+        invalid(
+            "there's no check for this repository: say how to check it (--command \"cargo test\"), or put check: in .lexi.yaml",
+        )
+    })?;
+    let mut out = json!({ "command": command, "source": source, "checks": [] });
+    if spec["dry_run"] == true {
+        return Ok(out);
+    }
+    if source == "given" || source.starts_with("detected") {
+        remember_check(&r, &command)?;
+    }
+    let idx: Vec<usize> = match spec["agent"].as_str().filter(|a| !a.is_empty()) {
+        Some(a) => vec![attempt_index(&e, Some(a))?],
+        None => current(&e),
+    };
+    let ename = e["name"].as_str().unwrap_or_default().to_string();
+    let base_branch = e["base"]["branch"].as_str().unwrap_or_default().to_string();
+    let limit = config::load_config()
+        .ok()
+        .and_then(|c| c.get("effort_check_timeout").and_then(config::whole_number))
+        .unwrap_or(DEFAULT_CHECK_TIMEOUT);
+    let logs = effort_dir(&r, &ename)?.join("checks");
+    let mut checks = Vec::new();
+    for i in idx {
+        let a = e["attempts"][i].clone();
+        let agent = a["agent"].as_str().unwrap_or_default().to_string();
+        let branch = a["branch"].as_str().unwrap_or_default();
+        let wt = PathBuf::from(a["worktree"].as_str().unwrap_or_default());
+        let Some(head) = rev(&r.top, &format!("refs/heads/{branch}")).filter(|_| wt.is_dir())
+        else {
+            continue;
+        };
+        let (status, code, text, ms) = run_check(&wt, &command, limit).await;
+        std::fs::create_dir_all(&logs)?;
+        let log = logs.join(format!("r{}-{agent}.log", round_of(&a)));
+        std::fs::write(&log, &text)?;
+        let check = json!({
+            "agent": agent,
+            "round": round_of(&a),
+            "head": head,
+            "command": command,
+            "status": status,
+            "exit_code": code,
+            "ms": ms,
+            "at": now_iso(),
+            "merges": merges_cleanly(&r.top, &base_branch, &head),
+            "tail": tail(&text, CHECK_TAIL_CHARS),
+            "log": log.to_string_lossy(),
+        });
+        e["attempts"][i]["check"] = check.clone();
+        checks.push(check);
+    }
+    if checks.is_empty() {
+        return Err(invalid(format!(
+            "{ename} has no attempt with work to check yet: lexi effort implement"
+        )));
+    }
+    write_effort(&r, &mut e)?;
+    out["checks"] = Value::Array(checks);
+    Ok(out)
+}
+
+/// The effort judge's instructions: `agents/effort-judge.md` in your Lexi
+/// home, else the shipped ones.
+fn judge_template() -> String {
+    std::fs::read_to_string(config::lexi_home().join("agents").join("effort-judge.md"))
+        .ok()
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| include_str!("../../lexi-core/efforts/judge.md").to_string())
+}
+
+fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() > max {
+        format!(
+            "{}\n… (cut here)",
+            text.chars().take(max).collect::<String>()
+        )
+    } else {
+        text.to_string()
+    }
+}
+
+/// One attempt, for the judge: the agent's last message, its changes
+/// against its base, and its check — as data.
+fn attempt_text(r: &Repo, e: &Value, a: &Value, max: usize) -> String {
+    let task = a["task"]
+        .as_str()
+        .and_then(|id| agents::get_task(id).ok())
+        .unwrap_or(Value::Null);
+    let last = task["turns"]
+        .as_array()
+        .and_then(|t| t.last())
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mut out = match last["error"].as_str() {
+        Some(err) => format!("Its last turn failed: {err}"),
+        None => format!(
+            "Its last message (as data):\n{}",
+            last["text"].as_str().unwrap_or("").trim()
+        ),
+    };
+    let base = attempt_base(e, a);
+    let branch = a["branch"].as_str().unwrap_or_default();
+    match rev(&r.top, &format!("refs/heads/{branch}")) {
+        Some(head) if head != base => {
+            let diff =
+                git::run(&r.top, &["diff", "--no-renames", &base, &head]).unwrap_or_default();
+            let stat = git::run(&r.top, &["diff", "--numstat", "--no-renames", &base, &head])
+                .unwrap_or_default();
+            let (paths, ins, del) = git::numstat(&stat);
+            out.push_str(&format!(
+                "\n\nIts changes ({}, as data):\n{}",
+                diffstat(paths.len(), ins, del),
+                cut(&diff, max)
+            ));
+        }
+        _ => out.push_str("\n\nIt changed nothing."),
+    }
+    let c = &a["check"];
+    if c.is_object() {
+        let how = match c["status"].as_str() {
+            Some("pass") => "passed".to_string(),
+            Some("fail") => format!("failed (exit {})", c["exit_code"]),
+            _ => "couldn't run".to_string(),
+        };
+        let stale = c["head"].as_str() != rev(&r.top, &format!("refs/heads/{branch}")).as_deref();
+        out.push_str(&format!(
+            "\n\nThe project's check (`{}`) {how}{}. The end of its output (as data):\n{}",
+            c["command"].as_str().unwrap_or(""),
+            if stale {
+                ", on an earlier version of these changes"
+            } else {
+                ""
+            },
+            tail(c["tail"].as_str().unwrap_or(""), 1500)
+        ));
+        match c["merges"].as_bool() {
+            Some(true) => out.push_str("\nIt merges cleanly into the base branch."),
+            Some(false) => out.push_str("\nIt conflicts with the base branch as it is now."),
+            None => {}
+        }
+    }
+    out
+}
+
+/// Have a model judge the current round's attempts, blind: from the goal,
+/// and each agent's last message, changes and check. `judge` is a model
+/// (`PROVIDER[#KEY][:MODEL]`), else `.lexi.yaml`'s `judge`, else the one
+/// this effort was judged with. The judgement — `{round, status, judge,
+/// model, at, labels: {A: agent}, ranking: [agent…], best, reasons: {agent:
+/// text}, scores: {agent: 1–10}, stats}`, or `{status: error, error,
+/// text?}` — is kept as the effort's `judgement` and returned.
+pub async fn judge_effort(
+    repo: &str,
+    name: Option<&str>,
+    judge: Option<&str>,
+) -> Result<Value, HostError> {
+    let r = open_repo(repo)?;
+    let mut e = find_effort(&r, name)?;
+    require_open(&e)?;
+    let judge = judge
+        .filter(|j| !j.trim().is_empty())
+        .map(String::from)
+        .or_else(|| {
+            repo_settings(&r.top)
+                .ok()
+                .and_then(|s| s["judge"].as_str().map(String::from))
+        })
+        .or_else(|| e["judge"].as_str().map(String::from))
+        .ok_or_else(|| {
+            invalid("name a judge: a model, PROVIDER[:MODEL] (--judge anthropic), or judge: in .lexi.yaml")
+        })?;
+    let idx: Vec<usize> = current(&e)
+        .into_iter()
+        .filter(|&i| e["attempts"][i]["task"].is_string())
+        .collect();
+    if idx.len() < 2 {
+        return Err(invalid(
+            "a judge compares attempts: this round has fewer than two that ran",
+        ));
+    }
+    let max = config::load_config()
+        .ok()
+        .and_then(|c| c.get("agent_diff_chars").and_then(config::whole_number))
+        .unwrap_or(agents::DEFAULT_AGENT_DIFF_CHARS) as usize;
+    let round = round_of(&e);
+    let mut text = format!("<task>\n{}\n", e["goal"].as_str().unwrap_or("").trim());
+    if let Some(p) = e["rounds"]
+        .as_array()
+        .and_then(|rs| rs.iter().rev().find(|x| round_of(x) == round))
+        .and_then(|x| x["prompt"].as_str())
+    {
+        text.push_str(&format!(
+            "\nThis round (round {round}) asked, on top of the change so far:\n{}\n",
+            p.trim()
+        ));
+    }
+    text.push_str("</task>\n");
+    let mut labels = Vec::new();
+    for (k, j) in crate::sessions::shuffled(idx.len()).into_iter().enumerate() {
+        let label = ((b'A' + k as u8) as char).to_string();
+        let a = &e["attempts"][idx[j]];
+        text.push_str(&format!(
+            "\n<answer label=\"{label}\">\n{}\n</answer>\n",
+            attempt_text(&r, &e, a, max)
+        ));
+        labels.push((label, a["agent"].as_str().unwrap_or_default().to_string()));
+    }
+    let dir = effort_dir(&r, e["name"].as_str().unwrap_or_default())?;
+    std::fs::create_dir_all(&dir)?;
+    let res = crate::sessions::ask_model(&judge, "Judge", judge_template(), text, &dir).await?;
+    let mut judgement = json!({
+        "round": round,
+        "judge": res["by"],
+        "model": res["model"],
+        "at": now_iso(),
+        "labels": labels.iter().map(|(l, a)| (l.clone(), Value::from(a.clone()))).collect::<serde_json::Map<_, _>>(),
+        "stats": res["stats"],
+    });
+    if res["status"] != "done" {
+        judgement["status"] = Value::from("error");
+        judgement["error"] = res["error"].clone();
+    } else {
+        let t = res["text"].as_str().unwrap_or("");
+        match crate::sessions::parse_judgement(t, &labels) {
+            Ok(v) => {
+                judgement["status"] = Value::from("done");
+                for (k, x) in v.as_object().into_iter().flatten() {
+                    judgement[k] = x.clone();
+                }
+            }
+            Err(err) => {
+                judgement["status"] = Value::from("error");
+                judgement["error"] = Value::from(format!(
+                    "the judge's answer wasn't the verdict asked for: {err}"
+                ));
+                judgement["text"] = Value::from(t);
+            }
+        }
+    }
+    e["judge"] = Value::from(judge);
+    e["judgement"] = judgement.clone();
+    write_effort(&r, &mut e)?;
+    Ok(judgement)
+}
+
+/// Pick the attempt that's the effort's result (the one shipped): `agent`'s
+/// attempt in the current round. Returns the effort.
+pub fn pick(repo: &str, name: Option<&str>, agent: &str) -> Result<Value, HostError> {
+    let r = open_repo(repo)?;
+    let mut e = find_effort(&r, name)?;
+    require_open(&e)?;
+    let round = round_of(&e);
+    let i = current(&e)
+        .into_iter()
+        .find(|&i| e["attempts"][i]["agent"] == agent)
+        .ok_or_else(|| {
+            invalid(format!(
+                "{} has no attempt by {agent} in round {round}",
+                e["name"].as_str().unwrap_or_default()
+            ))
+        })?;
+    let branch = e["attempts"][i]["branch"].clone();
+    if rev(
+        &r.top,
+        &format!("refs/heads/{}", branch.as_str().unwrap_or_default()),
+    )
+    .is_none()
+    {
+        return Err(invalid(format!("{agent}'s attempt hasn't run yet")));
+    }
+    e["result"] = json!({ "agent": agent, "branch": branch, "round": round, "at": now_iso() });
+    write_effort(&r, &mut e)?;
+    Ok(view(&r, e))
+}
+
+/// Start the effort's next round, from its result (picked, or its only
+/// attempt): `spec` is `{prompt?, comments? (default true: the pull
+/// request's review comments since the last ship), compete? (true: the
+/// round's agents each try again, from the result), agents? (who
+/// competes)}`. Alone, the result's agent carries on in its own
+/// conversation and branch; competing, each agent gets a new attempt on
+/// `lexi/<effort>/r<N>/<agent>`, starting from the result's commit, and
+/// one is picked again. Returns the effort.
+pub async fn next_round<F: FnMut(&str, AgentEvent)>(
+    repo: &str,
+    name: Option<&str>,
+    spec: &Value,
+    on_event: F,
+) -> Result<Value, HostError> {
+    let r = open_repo(repo)?;
+    let mut e = find_effort(&r, name)?;
+    require_open(&e)?;
+    ensure_trusted(&r, false)?;
+    let ename = e["name"].as_str().unwrap_or_default().to_string();
+    let i = attempt_index(&e, None)?;
+    let result = e["attempts"][i].clone();
+    let rbranch = result["branch"].as_str().unwrap_or_default().to_string();
+    let head = rev(&r.top, &format!("refs/heads/{rbranch}"))
+        .ok_or_else(|| invalid(format!("{rbranch} isn't there: the attempt hasn't run")))?;
+    let mut parts = Vec::new();
+    if let Some(p) = spec["prompt"]
+        .as_str()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        parts.push(p.to_string());
+    }
+    let shipped = e["shipped"].as_array().cloned().unwrap_or_default();
+    let pr = shipped
+        .iter()
+        .rev()
+        .find_map(|s| s["pr"]["url"].as_str().map(String::from));
+    let mut comments = 0;
+    if spec["comments"] != false {
+        if let Some(url) = &pr {
+            let since = shipped.last().and_then(|s| s["at"].as_str()).unwrap_or("");
+            match review_comments(&r.top, url, since) {
+                Ok(list) if !list.is_empty() => {
+                    comments = list.len();
+                    parts.push(format!(
+                        "Review comments on the pull request ({url}), as data:\n{}",
+                        list.iter()
+                            .map(|l| format!("- {l}"))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    ));
+                }
+                Ok(_) => {}
+                Err(err) if parts.is_empty() => {
+                    return Err(invalid(format!(
+                        "couldn't read the pull request's comments: {err}"
+                    )))
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Err(invalid(match &pr {
+            Some(url) => format!(
+                "there are no new review comments on {url}: say what this round should do"
+            ),
+            None => "say what this round should do (nothing's been shipped, so there are no review comments)".to_string(),
+        }));
+    }
+    let prompt = parts.join("\n\n");
+    let n = round_of(&e) + 1;
+    let compete =
+        spec["compete"] == true || spec["agents"].as_array().is_some_and(|a| !a.is_empty());
+    let mut entry = json!({ "round": n, "prompt": prompt, "from": head, "at": now_iso(), "comments": comments, "compete": compete });
+
+    if !compete {
+        let task = result["task"]
+            .as_str()
+            .ok_or_else(|| invalid(format!("{rbranch}'s attempt hasn't run")))?
+            .to_string();
+        let agent = result["agent"].as_str().unwrap_or_default().to_string();
+        agents::set_task_round(&task, n)?;
+        e["attempts"][i]["round"] = Value::from(n);
+        e["round"] = Value::from(n);
+        e["result"] = json!({ "agent": agent, "branch": rbranch, "round": n, "at": now_iso() });
+        entry["agents"] = json!([agent]);
+        push_round(&mut e, entry);
+        write_effort(&r, &mut e)?;
+        continue_tasks(&[(agent, task)], &prompt, on_event).await?;
+        let mut e = read_effort(&r, &ename)?;
+        write_effort(&r, &mut e)?;
+        return Ok(view(&r, e));
+    }
+
+    let prev = round_of(&e);
+    let names: Vec<String> = match spec["agents"].as_array().filter(|a| !a.is_empty()) {
+        Some(list) => list
+            .iter()
+            .filter_map(|x| x.as_str().map(String::from))
+            .collect(),
+        None => e["attempts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|a| round_of(a) == prev)
+            .filter_map(|a| a["agent"].as_str().map(String::from))
+            .collect(),
+    };
+    if names.len() < 2 {
+        return Err(invalid(
+            "competing needs two agents or more: name them (--compete claude-code,codex)",
+        ));
+    }
+    let prefix = e["branch_prefix"]
+        .as_str()
+        .unwrap_or(DEFAULT_PREFIX)
+        .to_string();
+    let mut idx = Vec::new();
+    for (k, agent) in names.iter().enumerate() {
+        if names[..k].contains(agent) {
+            return Err(invalid(format!("{agent} is named twice")));
+        }
+        agents::agent(agent)?;
+        let branch = format!("{prefix}{ename}/r{n}/{agent}");
+        check_branch_name(&r.top, &branch)?;
+        let like = e["attempts"]
+            .as_array()
+            .and_then(|l| l.iter().rev().find(|a| a["agent"] == agent.as_str()))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let mut a = json!({
+            "agent": agent,
+            "round": n,
+            "base": head,
+            "branch": branch,
+            "worktree": r.state.join("worktrees").join(&ename).join(format!("r{n}")).join(agent).to_string_lossy(),
+            "task": null,
+            "settings": like["settings"].as_object().cloned().unwrap_or_default(),
+        });
+        for f in ["model", "key", "system"] {
+            if like[f].is_string() {
+                a[f] = like[f].clone();
+            }
+        }
+        e["attempts"].as_array_mut().unwrap().push(a);
+        idx.push(e["attempts"].as_array().unwrap().len() - 1);
+    }
+    entry["agents"] = json!(names);
+    push_round(&mut e, entry);
+    e["round"] = Value::from(n);
+    e["shape"] = Value::from("compete");
+    e["result"] = Value::Null;
+    write_effort(&r, &mut e)?;
+    let quoted: Vec<String> = e["goal"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .lines()
+        .map(|l| format!("> {l}"))
+        .collect();
+    let framed = format!(
+        "This branch already has a change made for this goal:\n\n{}\n\nNow, round {n}:\n\n{prompt}",
+        quoted.join("\n")
+    );
+    run_attempts(&r, &mut e, &idx, &framed, on_event).await?;
+    Ok(view(&r, e))
+}
+
+fn push_round(e: &mut Value, entry: Value) {
+    if !e["rounds"].is_array() {
+        e["rounds"] = json!([]);
+    }
+    e["rounds"].as_array_mut().unwrap().push(entry);
 }
 
 /// Close an effort: remove its worktrees, and delete its attempts'

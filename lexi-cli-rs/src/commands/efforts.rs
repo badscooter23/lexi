@@ -1,14 +1,25 @@
-//! `effort` — one change in a git repository of yours, made by a coding
-//! agent in its own worktree and shipped as one pull request
-//! (`docs/efforts-design.md`, step E1).
+//! `effort` — one change in a git repository of yours, made by one coding
+//! agent or several competing, each in its own worktree, and shipped as one
+//! pull request (`docs/efforts-design.md`, steps E1–E2).
 
 use serde_json::{json, Map, Value};
 
-use super::agents::{ask, diffstat, ensure_trust, prompt_of, run_turn, timed, Turn};
+use super::agents::{
+    ask, diffstat, ensure_trust, prompt_of, run_turn, step_line, timed, EffortTurn, Turn,
+};
 use crate::cli::EffortCmd;
-use crate::output::{scalar, table, Io};
+use crate::output::{dim, scalar, table, Io, EXIT_FAILURE, EXIT_OK};
 
+use lexi_host::agents::AgentEvent;
 use lexi_host::efforts;
+
+/// `claude-code,codex` (empty: none named).
+fn agent_list(s: &str) -> Vec<String> {
+    s.split(',')
+        .map(|x| x.trim().to_string())
+        .filter(|x| !x.is_empty())
+        .collect()
+}
 
 pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -> u8 {
     let repo = repo.unwrap_or_else(|| ".".to_string());
@@ -17,6 +28,7 @@ pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -
             text,
             base,
             agent,
+            compete,
             model,
             key,
             set,
@@ -50,6 +62,8 @@ pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -
                 "goal": goal,
                 "base": base,
                 "agent": agent,
+                "agents": compete.as_deref().map(agent_list).unwrap_or_default(),
+                "compete": compete.is_some(),
                 "model": model,
                 "key": key,
                 "settings": settings,
@@ -60,13 +74,19 @@ pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -
                 Ok(e) => e,
                 Err(err) => return io.fail(err),
             };
+            let attempts = e["attempts"].as_array().cloned().unwrap_or_default();
+            let who = attempts
+                .iter()
+                .map(|a| format!("{} on {}", scalar(a.get("agent")), scalar(a.get("branch"))))
+                .collect::<Vec<_>>()
+                .join(", ");
             if no_run {
                 return io.result(
                     format!(
-                        "Started {} (from {}): lexi effort implement runs {}.",
+                        "Started {} (from {}): {who}. lexi effort implement runs {}.",
                         scalar(e.get("name")),
                         scalar(e["base"].get("branch")),
-                        scalar(e["attempts"][0].get("agent"))
+                        if attempts.len() == 1 { "it" } else { "them" }
                     ),
                     e,
                 );
@@ -74,29 +94,46 @@ pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -
             if !io.json {
                 let _ = writeln!(
                     io.err,
-                    "Effort {}: {} works on {}, from {}.",
+                    "Effort {}, from {}: {who}.",
                     scalar(e.get("name")),
-                    scalar(e["attempts"][0].get("agent")),
-                    scalar(e["attempts"][0].get("branch")),
                     scalar(e["base"].get("branch"))
                 );
             }
-            let turn = Turn::Effort {
-                repo,
-                name: e["name"].as_str().map(String::from),
-                agent: None,
-                prompt: None,
-            };
-            timed(timeout, run_turn(io, turn)).await
+            let name = e["name"].as_str().map(String::from);
+            if attempts.len() == 1 {
+                let turn = Turn::Effort {
+                    repo,
+                    name,
+                    agent: attempts[0]["agent"].as_str().map(String::from),
+                    kind: EffortTurn::Implement,
+                };
+                timed(timeout, run_turn(io, turn)).await
+            } else {
+                timed(timeout, run_many(io, repo, name, Many::Implement)).await
+            }
         }
         EffortCmd::Implement { effort, timeout } => {
-            let turn = Turn::Effort {
-                repo,
-                name: effort,
-                agent: None,
-                prompt: None,
+            let e = match efforts::get_effort(&repo, effort.as_deref()) {
+                Ok(e) => e,
+                Err(err) => return io.fail(err),
             };
-            timed(timeout, run_turn(io, turn)).await
+            let waiting: Vec<String> = this_round(&e)
+                .into_iter()
+                .filter(|a| a["task"].is_null())
+                .filter_map(|a| a["agent"].as_str().map(String::from))
+                .collect();
+            let name = e["name"].as_str().map(String::from);
+            if waiting.len() == 1 {
+                let turn = Turn::Effort {
+                    repo,
+                    name,
+                    agent: waiting.first().cloned(),
+                    kind: EffortTurn::Implement,
+                };
+                timed(timeout, run_turn(io, turn)).await
+            } else {
+                timed(timeout, run_many(io, repo, name, Many::Implement)).await
+            }
         }
         EffortCmd::Continue {
             text,
@@ -108,13 +145,152 @@ pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -
                 Ok(p) => p,
                 Err(code) => return code,
             };
-            let turn = Turn::Effort {
-                repo,
-                name: effort,
-                agent,
-                prompt: Some(prompt),
+            let e = match efforts::get_effort(&repo, effort.as_deref()) {
+                Ok(e) => e,
+                Err(err) => return io.fail(err),
             };
-            timed(timeout, run_turn(io, turn)).await
+            let started: Vec<String> = this_round(&e)
+                .into_iter()
+                .filter(|a| a["task"].is_string())
+                .filter_map(|a| a["agent"].as_str().map(String::from))
+                .collect();
+            let name = e["name"].as_str().map(String::from);
+            if agent.is_some() || started.len() == 1 {
+                let turn = Turn::Effort {
+                    repo,
+                    name,
+                    agent: agent.or_else(|| started.first().cloned()),
+                    kind: EffortTurn::Continue(prompt),
+                };
+                timed(timeout, run_turn(io, turn)).await
+            } else {
+                timed(timeout, run_many(io, repo, name, Many::Continue(prompt))).await
+            }
+        }
+        EffortCmd::Round {
+            text,
+            effort,
+            compete,
+            no_comments,
+            timeout,
+        } => {
+            let prompt = if text.is_empty() {
+                None
+            } else {
+                match prompt_of(io, &text) {
+                    Ok(p) => Some(p),
+                    Err(code) => return code,
+                }
+            };
+            let e = match efforts::get_effort(&repo, effort.as_deref()) {
+                Ok(e) => e,
+                Err(err) => return io.fail(err),
+            };
+            let spec = json!({
+                "prompt": prompt,
+                "comments": !no_comments,
+                "compete": compete.is_some(),
+                "agents": compete.as_deref().map(agent_list).unwrap_or_default(),
+            });
+            let name = e["name"].as_str().map(String::from);
+            if compete.is_some() {
+                timed(timeout, run_many(io, repo, name, Many::Round(spec))).await
+            } else {
+                let agent = e["result"]["agent"].as_str().map(String::from).or_else(|| {
+                    let now = this_round(&e);
+                    (now.len() == 1)
+                        .then(|| now[0]["agent"].as_str().map(String::from))
+                        .flatten()
+                });
+                let turn = Turn::Effort {
+                    repo,
+                    name,
+                    agent,
+                    kind: EffortTurn::Round(spec),
+                };
+                timed(timeout, run_turn(io, turn)).await
+            }
+        }
+        EffortCmd::Check {
+            effort,
+            command,
+            agent,
+            dry_run,
+            yes,
+        } => {
+            let mut spec = json!({ "command": command, "agent": agent, "dry_run": true });
+            let plan = match efforts::check_attempts(&repo, effort.as_deref(), &spec).await {
+                Ok(p) => p,
+                Err(e) => return io.fail(e),
+            };
+            let cmd = scalar(plan.get("command"));
+            let source = scalar(plan.get("source"));
+            if dry_run {
+                return io.result(format!("The check: {cmd} ({source})."), plan);
+            }
+            if source.starts_with("detected") && !yes {
+                let q = format!(
+                    "Check each attempt with `{cmd}` ({source})? It runs in each attempt's worktree, on your machine, with the agents' changes. [y/N] "
+                );
+                match ask(io, &q) {
+                    Some(true) => {}
+                    Some(false) => {
+                        return io.fail(
+                            "Not checked: say how with --command \"…\" (it's remembered), or put check: in .lexi.yaml",
+                        )
+                    }
+                    None => {
+                        return io.fail(format!(
+                            "the check `{cmd}` was {source}: pass --yes to run it, or --command \"…\""
+                        ))
+                    }
+                }
+            }
+            spec["command"] = Value::from(cmd.clone());
+            spec["dry_run"] = Value::Bool(false);
+            if !io.json {
+                let _ = writeln!(io.err, "{}", dim(&format!("› {cmd}"), io.color));
+            }
+            match efforts::check_attempts(&repo, effort.as_deref(), &spec).await {
+                Ok(r) => {
+                    let all_pass = r["checks"]
+                        .as_array()
+                        .is_some_and(|c| c.iter().all(|x| x["status"] == "pass"));
+                    let code = io.result(checks_text(&r), r);
+                    if all_pass {
+                        code
+                    } else {
+                        EXIT_FAILURE
+                    }
+                }
+                Err(e) => io.fail(e),
+            }
+        }
+        EffortCmd::Judge { effort, judge } => {
+            match efforts::judge_effort(&repo, effort.as_deref(), judge.as_deref()).await {
+                Ok(j) => {
+                    let ok = j["status"] == "done";
+                    let code = io.result(judgement_text(&j), j);
+                    if ok {
+                        code
+                    } else {
+                        EXIT_FAILURE
+                    }
+                }
+                Err(e) => io.fail(e),
+            }
+        }
+        EffortCmd::Pick { agent, effort } => {
+            match efforts::pick(&repo, effort.as_deref(), &agent) {
+                Ok(e) => io.result(
+                    format!(
+                    "Picked {agent}'s attempt ({}): lexi effort ship makes it the pull request.",
+                    scalar(e["result"].get("branch"))
+                ),
+                    e,
+                ),
+                Err(e) => io.fail(e),
+            }
         }
         EffortCmd::List => match efforts::list_efforts(&repo) {
             Ok(list) => {
@@ -133,6 +309,7 @@ pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -
                                         .join(", ")
                                 })
                                 .unwrap_or_default(),
+                            scalar(e.get("round")),
                             scalar(e.get("base")),
                             e["pr"]["number"]
                                 .as_u64()
@@ -148,7 +325,7 @@ pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -
                 } else {
                     table(
                         "Efforts",
-                        &["Effort", "Status", "Agents", "Base", "PR", "Goal"],
+                        &["Effort", "Status", "Agents", "Round", "Base", "PR", "Goal"],
                         rows,
                     )
                 };
@@ -275,6 +452,103 @@ pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -
     }
 }
 
+/// The attempts of the effort's current round.
+fn this_round(e: &Value) -> Vec<Value> {
+    let n = e["round"].as_u64().unwrap_or(1);
+    e["attempts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["round"].as_u64().unwrap_or(1) == n)
+        .cloned()
+        .collect()
+}
+
+enum Many {
+    Implement,
+    Continue(String),
+    Round(Value),
+}
+
+/// Run several attempts at once: each one's steps on stderr as they come
+/// (`› [agent] …`); then each answer, what it changed, and what's next.
+async fn run_many(io: &mut Io<'_>, repo: String, name: Option<String>, what: Many) -> u8 {
+    let json_mode = io.json;
+    let color = io.color;
+    let result = {
+        let err = &mut *io.err;
+        let on_event = |agent: &str, ev: AgentEvent| {
+            if json_mode {
+                return;
+            }
+            if let Some(l) = step_line(&ev) {
+                let _ = writeln!(err, "{}", dim(&format!("› [{agent}] {l}"), color));
+            }
+        };
+        match what {
+            Many::Implement => efforts::implement(&repo, name.as_deref(), on_event).await,
+            Many::Continue(p) => {
+                efforts::continue_attempt(&repo, name.as_deref(), None, &p, on_event).await
+            }
+            Many::Round(spec) => efforts::next_round(&repo, name.as_deref(), &spec, on_event).await,
+        }
+    };
+    let e = match result {
+        Ok(e) => e,
+        Err(err) => return io.fail(err),
+    };
+    let now = this_round(&e);
+    let any_done = now.iter().any(|a| a["status"] == "done");
+    if json_mode {
+        io.json_line(&e);
+    } else {
+        for a in &now {
+            let agent = scalar(a.get("agent"));
+            let _ = writeln!(io.out, "── {agent} ──");
+            let task = a["task"]
+                .as_str()
+                .and_then(|t| lexi_host::agents::get_task(t).ok());
+            let last = task
+                .as_ref()
+                .and_then(|t| t["turns"].as_array().and_then(|x| x.last()).cloned())
+                .unwrap_or(Value::Null);
+            match (a["error"].as_str(), last["error"].as_str()) {
+                (Some(e), _) | (None, Some(e)) => {
+                    let _ = writeln!(io.out, "error: {e}");
+                }
+                _ => {
+                    let _ = writeln!(io.out, "{}", last["text"].as_str().unwrap_or("").trim());
+                }
+            }
+            let _ = writeln!(
+                io.out,
+                "[{} on {}: {} commit(s), {}]\n",
+                scalar(a.get("status")),
+                scalar(a.get("branch")),
+                a["commits"].as_u64().unwrap_or(0),
+                diffstat(a)
+            );
+        }
+        let _ = writeln!(
+            io.err,
+            "{}",
+            dim(
+                &format!(
+                    "effort {} · round {} · next: lexi effort check, effort judge, effort pick AGENT",
+                    scalar(e.get("name")),
+                    e["round"].as_u64().unwrap_or(1)
+                ),
+                color
+            )
+        );
+    }
+    if any_done {
+        EXIT_OK
+    } else {
+        EXIT_FAILURE
+    }
+}
+
 fn branches(e: &Value) -> Vec<String> {
     e["attempts"]
         .as_array()
@@ -288,40 +562,119 @@ fn short(c: Option<&Value>) -> String {
     scalar(c).chars().take(9).collect()
 }
 
+/// `passed in 12.3 s, merges cleanly` / `failed (exit 101) …`.
+fn check_line(c: &Value) -> String {
+    let mut s = match c["status"].as_str() {
+        Some("pass") => "passed".to_string(),
+        Some("fail") => format!("failed (exit {})", scalar(c.get("exit_code"))),
+        _ => "couldn't run".to_string(),
+    };
+    if let Some(ms) = c["ms"].as_f64() {
+        s.push_str(&format!(" in {:.1} s", ms / 1000.0));
+    }
+    match c["merges"].as_bool() {
+        Some(true) => s.push_str(", merges cleanly"),
+        Some(false) => s.push_str(", conflicts with the base"),
+        None => {}
+    }
+    s
+}
+
+fn checks_text(r: &Value) -> String {
+    let mut out = format!("Checked with `{}`:\n", scalar(r.get("command")));
+    for c in r["checks"].as_array().into_iter().flatten() {
+        out.push_str(&format!(
+            "  {}: {}\n",
+            scalar(c.get("agent")),
+            check_line(c)
+        ));
+        if c["status"] != "pass" {
+            let t = scalar(c.get("tail"));
+            let last: Vec<&str> = t.lines().rev().take(8).collect();
+            for l in last.into_iter().rev() {
+                out.push_str(&format!("      {l}\n"));
+            }
+            out.push_str(&format!("      (all of it: {})\n", scalar(c.get("log"))));
+        }
+    }
+    out.trim_end().to_string()
+}
+
+fn judgement_text(j: &Value) -> String {
+    if j["status"] != "done" {
+        return format!("The judge couldn't rank them: {}", scalar(j.get("error")));
+    }
+    let mut out = format!(
+        "The judge ({}) ranks round {}:\n",
+        scalar(j.get("judge")),
+        j["round"].as_u64().unwrap_or(1)
+    );
+    for (k, a) in j["ranking"].as_array().into_iter().flatten().enumerate() {
+        let a = scalar(Some(a));
+        out.push_str(&format!(
+            "  {}. {a} — {}/10: {}\n",
+            k + 1,
+            scalar(j["scores"].get(&a)),
+            scalar(j["reasons"].get(&a))
+        ));
+    }
+    if let Some(b) = j["best"].as_str() {
+        out.push_str(&format!("lexi effort pick {b} takes the judge's choice."));
+    }
+    out.trim_end().to_string()
+}
+
 /// An effort, for `effort show`.
 fn effort_text(e: &Value) -> String {
     let mut out = format!(
-        "{} · {} · from {} ({})\nGoal: {}\n",
+        "{} · {} · {} · round {} · from {} ({})\nGoal: {}\n",
         scalar(e.get("name")),
         scalar(e.get("status")),
+        e["shape"].as_str().unwrap_or("solo"),
+        e["round"].as_u64().unwrap_or(1),
         scalar(e["base"].get("branch")),
         short(e["base"].get("commit")),
         scalar(e.get("goal")).trim()
     );
-    for a in e["attempts"].as_array().into_iter().flatten() {
+    let picked = e["result"]["branch"].as_str();
+    for a in this_round(e) {
         let mut line = format!(
-            "Attempt: {}{} on {}",
+            "Attempt: {}{} on {}{}",
             scalar(a.get("agent")),
             a["model"]
                 .as_str()
                 .map(|m| format!(" ({m})"))
                 .unwrap_or_default(),
-            scalar(a.get("branch"))
+            scalar(a.get("branch")),
+            if picked == a["branch"].as_str() {
+                " ★ picked"
+            } else {
+                ""
+            }
         );
-        if a["task"].is_null() {
+        if let Some(err) = a["error"].as_str() {
+            line.push_str(&format!(" — couldn't start: {err}"));
+        } else if a["task"].is_null() {
             line.push_str(" — not started (lexi effort implement)");
         } else {
             line.push_str(&format!(
                 " — {} turn(s), {} commit(s), {}",
                 a["turns"].as_u64().unwrap_or(0),
                 a["commits"].as_u64().unwrap_or(0),
-                diffstat(a)
+                diffstat(&a)
             ));
             if let Some(s) = a["status"].as_str() {
                 line.push_str(&format!(", last turn {s}"));
             }
             if let Some(c) = a["cost_usd"].as_f64() {
                 line.push_str(&format!(" · ~${c:.2}"));
+            }
+            if a["check"].is_object() {
+                line.push_str(&format!(
+                    "\n  check `{}`: {}",
+                    scalar(a["check"].get("command")),
+                    check_line(&a["check"])
+                ));
             }
             line.push_str(&format!(
                 "\n  task {} · worktree {}",
@@ -332,12 +685,34 @@ fn effort_text(e: &Value) -> String {
         out.push_str(&line);
         out.push('\n');
     }
+    let j = &e["judgement"];
+    if j["status"] == "done" && j["round"] == e["round"].as_u64().unwrap_or(1) {
+        out.push_str(&judgement_text(j));
+        out.push('\n');
+    }
+    for r in e["rounds"].as_array().into_iter().flatten() {
+        out.push_str(&format!(
+            "Round {}: {}{}\n",
+            scalar(r.get("round")),
+            scalar(r.get("prompt"))
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(70)
+                .collect::<String>(),
+            match r["comments"].as_u64() {
+                Some(n) if n > 0 => format!(" ({n} review comment(s))"),
+                _ => String::new(),
+            }
+        ));
+    }
     for s in e["shipped"].as_array().into_iter().flatten() {
         out.push_str(&format!(
-            "Shipped: {} to {}{} ({}, {}){}\n",
+            "Shipped: {} to {}/{} ({}, {}){}\n",
             short(s.get("commit")),
             scalar(s.get("remote")),
-            format_args!("/{}", scalar(s.get("branch"))),
+            scalar(s.get("branch")),
             diffstat(s),
             if s["squash"] == true {
                 "squashed"

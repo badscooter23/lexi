@@ -255,8 +255,12 @@ pub enum EffortCmd {
         base: Option<String>,
         /// The agent (default: the first in .lexi.yaml's agents, else
         /// claude-code).
-        #[arg(long)]
+        #[arg(long, conflicts_with = "compete")]
         agent: Option<String>,
+        /// Agents that compete, each in its own worktree and branch
+        /// (`claude-code,codex`; alone: the agents in .lexi.yaml).
+        #[arg(long, value_name = "A,B", num_args = 0..=1, default_missing_value = "")]
+        compete: Option<String>,
         /// The model, instead of the agent's.
         #[arg(long)]
         model: Option<String>,
@@ -292,8 +296,8 @@ pub enum EffortCmd {
         #[arg(long, value_name = "SECS")]
         timeout: Option<u64>,
     },
-    /// Give an effort's agent more to do: it picks up its own conversation,
-    /// in its worktree.
+    /// Give an effort's agents more to do (all of this round's, or
+    /// --agent's): each picks up its own conversation, in its worktree.
     Continue {
         /// What to do next (`-` reads it from stdin).
         #[arg(value_name = "PROMPT", required = true)]
@@ -301,10 +305,73 @@ pub enum EffortCmd {
         /// The effort (default: the most recently used open one).
         #[arg(long, short = 'e')]
         effort: Option<String>,
-        /// The attempt's agent (default: the only one).
+        /// The attempt's agent (default: all of this round's).
         #[arg(long)]
         agent: Option<String>,
         /// The longest the agent may go without printing anything, in
+        /// seconds (0 = no limit).
+        #[arg(long, value_name = "SECS")]
+        timeout: Option<u64>,
+    },
+    /// Run the repository's check (its tests or build) in each attempt's
+    /// worktree, and see whether each merges cleanly into the base.
+    Check {
+        /// The effort (default: the most recently used open one).
+        #[arg(long, short = 'e')]
+        effort: Option<String>,
+        /// How to check it (`cargo test`), remembered for next time
+        /// (default: .lexi.yaml's check, else the one remembered, else one
+        /// found from the repository's files).
+        #[arg(long)]
+        command: Option<String>,
+        /// Only this agent's attempt.
+        #[arg(long)]
+        agent: Option<String>,
+        /// Only say which command it would run.
+        #[arg(long)]
+        dry_run: bool,
+        /// Don't ask before running a check found from the repository's
+        /// files.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// Have a model rank this round's attempts, blind, from their changes,
+    /// last messages and checks.
+    Judge {
+        /// The effort (default: the most recently used open one).
+        #[arg(long, short = 'e')]
+        effort: Option<String>,
+        /// The judge: a model, PROVIDER[#KEY][:MODEL] (default: .lexi.yaml's
+        /// judge, else the last one).
+        #[arg(long)]
+        judge: Option<String>,
+    },
+    /// Pick the attempt that becomes the pull request.
+    Pick {
+        /// Its agent.
+        agent: String,
+        /// The effort (default: the most recently used open one).
+        #[arg(long, short = 'e')]
+        effort: Option<String>,
+    },
+    /// The next round, from the result: the pull request's new review
+    /// comments and/or your prompt, for the result's agent (or, with
+    /// --compete, for every agent again, each on a new branch).
+    Round {
+        /// What this round should do (`-` reads it from stdin; default:
+        /// address the review comments).
+        #[arg(value_name = "PROMPT")]
+        text: Vec<String>,
+        /// The effort (default: the most recently used open one).
+        #[arg(long, short = 'e')]
+        effort: Option<String>,
+        /// Compete again: the last round's agents, or these (`a,b`).
+        #[arg(long, value_name = "A,B", num_args = 0..=1, default_missing_value = "")]
+        compete: Option<String>,
+        /// Leave out the pull request's review comments.
+        #[arg(long)]
+        no_comments: bool,
+        /// The longest an agent may go without printing anything, in
         /// seconds (0 = no limit).
         #[arg(long, value_name = "SECS")]
         timeout: Option<u64>,
@@ -324,7 +391,7 @@ pub enum EffortCmd {
         /// The effort (default: the most recently used open one).
         #[arg(long, short = 'e')]
         effort: Option<String>,
-        /// The attempt's agent (default: the only one).
+        /// The attempt's agent (default: the one picked, or the only one).
         #[arg(long)]
         agent: Option<String>,
         /// Keep the attempt's commits as they are, instead of one commit by
