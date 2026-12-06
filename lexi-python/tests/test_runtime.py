@@ -582,3 +582,47 @@ def test_efforts_compete_check_pick(home, tmp_path):
     r = lexi.efforts.ship(repo=str(repo), pr=False)
     assert r["agent"] == "codex"
     lexi.efforts.close(repo=str(repo))
+
+
+def test_efforts_triage_shape_review_budget(home, tmp_path):
+    # Triage sizes it; the recommendation (solo + review) becomes its shape;
+    # the reviewer reviews; a budget stops the next step.
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    fixtures = Path(__file__).resolve().parents[2] / "lexi-cli-rs" / "tests" / "fixtures"
+    py = Path(sys.executable).as_posix()
+    (home / "agents").mkdir()
+    (home / "agents" / "agents.yaml").write_text(
+        f"agents:\n  claude-code:\n    command: ['{py}', '{(fixtures / 'fake_claude.py').as_posix()}']\n"
+        f"  codex:\n    command: ['{py}', '{(fixtures / 'fake_codex.py').as_posix()}']\n"
+    )
+    repo = tmp_path / "app"
+    repo.mkdir()
+    (repo / "README.md").write_text("# App\n")
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("core.autocrlf", "false"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    git("add", "-A")
+    git("commit", "-q", "-m", "start")
+
+    e = lexi.efforts.start("Tweak MEDIUM\nWRITE m.txt x", repo=str(repo), triage=True, trust=True)
+    assert e["shape"] == "triage" and e["attempts"] == []
+    e = lexi.efforts.triage(repo=str(repo))
+    assert e["triage"]["recommendation"] == {"shape": "solo_review", "agents": ["claude-code"], "reviewer": "codex"}
+    e = lexi.efforts.shape(repo=str(repo))
+    assert e["shape"] == "solo_review" and e["reviewer"] == "codex"
+    e = lexi.efforts.implement(repo=str(repo))
+    assert e["attempts"][0]["paths"] == ["m.txt"]
+    e = lexi.efforts.review(repo=str(repo))
+    assert e["reviews"][0]["reviewer"] == "codex"
+    e = lexi.efforts.budget(0.05, repo=str(repo))
+    assert e["cost"]["usd"] == 0.2 and e["budget_usd"] == 0.05
+    with pytest.raises(lexi.LexiError, match="budget"):
+        lexi.efforts.continue_attempt("More", repo=str(repo))
+    assert lexi.efforts.budget(None, repo=str(repo))["budget_usd"] is None

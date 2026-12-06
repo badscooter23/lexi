@@ -29,6 +29,9 @@ pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -
             base,
             agent,
             compete,
+            review_by,
+            no_triage,
+            budget,
             model,
             key,
             set,
@@ -57,6 +60,8 @@ pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -
                 Ok(t) => t,
                 Err(code) => return code,
             };
+            // Nothing named: size it first.
+            let triage = agent.is_none() && compete.is_none() && review_by.is_none() && !no_triage;
             let spec = json!({
                 "repo": repo,
                 "goal": goal,
@@ -64,6 +69,9 @@ pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -
                 "agent": agent,
                 "agents": compete.as_deref().map(agent_list).unwrap_or_default(),
                 "compete": compete.is_some(),
+                "review_by": review_by,
+                "triage": triage,
+                "budget_usd": budget,
                 "model": model,
                 "key": key,
                 "settings": settings,
@@ -74,65 +82,128 @@ pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -
                 Ok(e) => e,
                 Err(err) => return io.fail(err),
             };
-            let attempts = e["attempts"].as_array().cloned().unwrap_or_default();
-            let who = attempts
-                .iter()
-                .map(|a| format!("{} on {}", scalar(a.get("agent")), scalar(a.get("branch"))))
-                .collect::<Vec<_>>()
-                .join(", ");
+            let ename = scalar(e.get("name"));
+            let from = scalar(e["base"].get("branch"));
             if no_run {
+                let next = if triage {
+                    "lexi effort triage sizes it; lexi effort implement --solo | --compete A,B starts it"
+                        .to_string()
+                } else {
+                    "lexi effort implement runs it".to_string()
+                };
+                return io.result(format!("Started {ename} (from {from}): {next}."), e);
+            }
+            if !triage {
+                return implement_now(io, repo, e, timeout).await;
+            }
+            if !io.json {
+                let _ = writeln!(io.err, "Effort {ename}, from {from}: sizing it first.");
+            }
+            let e = match run_triage(io, &repo, Some(ename.clone()), None).await {
+                Ok(e) => e,
+                Err(code) => return code,
+            };
+            if !io.json {
+                let _ = writeln!(io.out, "{}", triage_text(&e));
+            }
+            let rec = &e["triage"]["recommendation"];
+            if !rec.is_object() {
+                return if io.json {
+                    io.result(String::new(), e)
+                } else {
+                    io.fail("the triage gave no verdict: choose a shape (lexi effort implement --solo | --review-by AGENT | --compete A,B)")
+                };
+            }
+            let go =
+                yes || ask(io, &format!("Go with {}? [y/N] ", shape_text(rec))).unwrap_or_default();
+            if !go {
                 return io.result(
                     format!(
-                        "Started {} (from {}): {who}. lexi effort implement runs {}.",
-                        scalar(e.get("name")),
-                        scalar(e["base"].get("branch")),
-                        if attempts.len() == 1 { "it" } else { "them" }
+                        "{ename} waits for its shape: lexi effort implement takes the recommendation, or --solo [AGENT] | --review-by AGENT | --compete A,B."
                     ),
                     e,
                 );
             }
-            if !io.json {
-                let _ = writeln!(
-                    io.err,
-                    "Effort {}, from {}: {who}.",
-                    scalar(e.get("name")),
-                    scalar(e["base"].get("branch"))
-                );
-            }
-            let name = e["name"].as_str().map(String::from);
-            if attempts.len() == 1 {
-                let turn = Turn::Effort {
-                    repo,
-                    name,
-                    agent: attempts[0]["agent"].as_str().map(String::from),
-                    kind: EffortTurn::Implement,
-                };
-                timed(timeout, run_turn(io, turn)).await
-            } else {
-                timed(timeout, run_many(io, repo, name, Many::Implement)).await
-            }
-        }
-        EffortCmd::Implement { effort, timeout } => {
-            let e = match efforts::get_effort(&repo, effort.as_deref()) {
+            let e = match efforts::choose_shape(&repo, Some(&ename), &json!({})) {
                 Ok(e) => e,
                 Err(err) => return io.fail(err),
             };
-            let waiting: Vec<String> = this_round(&e)
-                .into_iter()
-                .filter(|a| a["task"].is_null() && a["by_hand"] != true)
-                .filter_map(|a| a["id"].as_str().map(String::from))
-                .collect();
-            let name = e["name"].as_str().map(String::from);
-            if waiting.len() == 1 {
-                let turn = Turn::Effort {
-                    repo,
-                    name,
-                    agent: waiting.first().cloned(),
-                    kind: EffortTurn::Implement,
+            implement_now(io, repo, e, timeout).await
+        }
+        EffortCmd::Implement {
+            effort,
+            solo,
+            review_by,
+            compete,
+            timeout,
+        } => {
+            let mut e = match efforts::get_effort(&repo, effort.as_deref()) {
+                Ok(e) => e,
+                Err(err) => return io.fail(err),
+            };
+            let named = solo.is_some() || review_by.is_some() || compete.is_some();
+            if e["attempts"].as_array().is_none_or(Vec::is_empty) || named {
+                let one = |s: &Option<String>| -> Vec<String> {
+                    s.as_deref().map(agent_list).unwrap_or_default()
                 };
-                timed(timeout, run_turn(io, turn)).await
-            } else {
-                timed(timeout, run_many(io, repo, name, Many::Implement)).await
+                let spec = if let Some(c) = &compete {
+                    json!({ "shape": "compete", "agents": agent_list(c) })
+                } else if let Some(rv) = &review_by {
+                    json!({ "shape": "solo_review", "agents": one(&solo), "reviewer": rv })
+                } else if solo.is_some() {
+                    json!({ "shape": "solo", "agents": one(&solo) })
+                } else {
+                    json!({})
+                };
+                e = match efforts::choose_shape(&repo, e["name"].as_str(), &spec) {
+                    Ok(e) => e,
+                    Err(err) => return io.fail(err),
+                };
+                if !io.json {
+                    let _ = writeln!(io.err, "{}: {}.", scalar(e.get("name")), shape_text(&e));
+                }
+            }
+            implement_now(io, repo, e, timeout).await
+        }
+        EffortCmd::Triage {
+            effort,
+            agent,
+            timeout,
+        } => {
+            let run = async {
+                match run_triage(io, &repo, effort, agent).await {
+                    Ok(e) => {
+                        let ok = e["triage"]["status"] == "done";
+                        let mut human = triage_text(&e);
+                        if ok && e["attempts"].as_array().is_none_or(Vec::is_empty) {
+                            human.push_str(
+                                "\nlexi effort implement takes it (or --solo [AGENT] | --review-by AGENT | --compete A,B).",
+                            );
+                        }
+                        let code = io.result(human, e);
+                        if ok {
+                            code
+                        } else {
+                            EXIT_FAILURE
+                        }
+                    }
+                    Err(code) => code,
+                }
+            };
+            timed(timeout, run).await
+        }
+        EffortCmd::Budget { usd, effort } => {
+            let r = match usd.as_deref().map(str::trim) {
+                None => efforts::get_effort(&repo, effort.as_deref()),
+                Some("none") | Some("off") => efforts::set_budget(&repo, effort.as_deref(), None),
+                Some(n) => match n.trim_start_matches('$').parse::<f64>() {
+                    Ok(v) => efforts::set_budget(&repo, effort.as_deref(), Some(v)),
+                    Err(_) => return io.fail(format!("{n:?} isn't a number of dollars (or none)")),
+                },
+            };
+            match r {
+                Ok(e) => io.result(cost_text(&e), e),
+                Err(err) => io.fail(err),
             }
         }
         EffortCmd::Continue {
@@ -318,9 +389,15 @@ pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -
         EffortCmd::Review {
             effort,
             agents,
+            reviewer,
+            address,
             timeout,
         } => {
-            let spec = json!({ "agents": agents.as_deref().map(agent_list).unwrap_or_default() });
+            let spec = json!({
+                "agents": agents.as_deref().map(agent_list).unwrap_or_default(),
+                "reviewer": reviewer,
+                "address": address,
+            });
             let e = match efforts::get_effort(&repo, effort.as_deref()) {
                 Ok(e) => e,
                 Err(err) => return io.fail(err),
@@ -513,6 +590,170 @@ pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -
             Err(e) => io.fail(e),
         },
     }
+}
+
+/// Run the attempts of the effort that haven't started: one streams its
+/// turn, several print as they go.
+async fn implement_now(io: &mut Io<'_>, repo: String, e: Value, timeout: Option<u64>) -> u8 {
+    let waiting: Vec<String> = this_round(&e)
+        .into_iter()
+        .filter(|a| a["task"].is_null() && a["by_hand"] != true)
+        .filter_map(|a| a["id"].as_str().map(String::from))
+        .collect();
+    let name = e["name"].as_str().map(String::from);
+    if !io.json {
+        let who = this_round(&e)
+            .iter()
+            .filter(|a| a["task"].is_null())
+            .map(|a| format!("{} on {}", scalar(a.get("id")), scalar(a.get("branch"))))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !who.is_empty() {
+            let _ = writeln!(io.err, "Effort {}: {who}.", scalar(e.get("name")));
+        }
+    }
+    if waiting.len() == 1 {
+        let turn = Turn::Effort {
+            repo,
+            name,
+            agent: waiting.first().cloned(),
+            kind: EffortTurn::Implement,
+        };
+        timed(timeout, run_turn(io, turn)).await
+    } else {
+        timed(timeout, run_many(io, repo, name, Many::Implement)).await
+    }
+}
+
+/// Size the effort, its steps on stderr as they come.
+async fn run_triage(
+    io: &mut Io<'_>,
+    repo: &str,
+    name: Option<String>,
+    agent: Option<String>,
+) -> Result<Value, u8> {
+    let json_mode = io.json;
+    let color = io.color;
+    let result = {
+        let err = &mut *io.err;
+        let on_event = |who: &str, ev: AgentEvent| {
+            if json_mode {
+                return;
+            }
+            if let Some(l) = step_line(&ev) {
+                let _ = writeln!(err, "{}", dim(&format!("› [{who}] {l}"), color));
+            }
+        };
+        efforts::triage(repo, name.as_deref(), &json!({ "agent": agent }), on_event).await
+    };
+    result.map_err(|e| io.fail(e))
+}
+
+/// `solo + review: codex, reviewed by claude-code`.
+fn shape_text(v: &Value) -> String {
+    let list = |k: &str| -> String {
+        v[k].as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|x| scalar(Some(x)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default()
+    };
+    let agents = if v["agents"].is_array() {
+        list("agents")
+    } else {
+        v["attempts"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|x| scalar(x.get("agent")))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default()
+    };
+    match v["shape"].as_str() {
+        Some("compete") => format!("compete: {agents}"),
+        Some("solo_review") => format!(
+            "solo + review: {agents}, reviewed by {}",
+            scalar(v.get("reviewer"))
+        ),
+        _ => format!("solo: {agents}"),
+    }
+}
+
+/// The triage's verdict and recommendation.
+fn triage_text(e: &Value) -> String {
+    let t = &e["triage"];
+    if t["status"] != "done" {
+        return format!(
+            "The triage ({}) gave no verdict: {}",
+            scalar(t.get("agent")),
+            scalar(t.get("error"))
+        );
+    }
+    let v = &t["verdict"];
+    let mut out = format!(
+        "Triage ({}): {} · design {} · about {} file(s) · open: {}\n  {}\n",
+        scalar(t.get("agent")),
+        match v["shape"].as_str() {
+            Some("compete") => "compete",
+            Some("solo_review") => "solo + review",
+            _ => "solo",
+        },
+        v["design"].as_str().unwrap_or("?"),
+        scalar(v.get("files")),
+        v["open"].as_str().unwrap_or("?"),
+        scalar(v.get("reasons")).trim()
+    );
+    for (k, label) in [("areas", "Areas"), ("risks", "Risks")] {
+        if let Some(list) = v[k].as_array().filter(|l| !l.is_empty()) {
+            out.push_str(&format!(
+                "  {label}: {}\n",
+                list.iter()
+                    .map(|x| scalar(Some(x)))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
+        }
+    }
+    let rec = &t["recommendation"];
+    let shape = rec["shape"].as_str().unwrap_or("solo");
+    let costs = &t["costs"];
+    let cost = match (costs[shape]["usd"].as_f64(), costs["run_usd"].as_f64()) {
+        (Some(c), Some(run)) => format!(
+            " — about ${c:.2} ({}; a run here has cost ~${run:.2})",
+            scalar(costs[shape].get("runs"))
+        ),
+        _ => format!(" — {}", scalar(costs[shape].get("runs"))),
+    };
+    out.push_str(&format!("Recommended: {}{cost}", shape_text(rec)));
+    if let Some(n) = rec["note"].as_str() {
+        out.push_str(&format!(" ({n})"));
+    }
+    out
+}
+
+/// `~$0.42 so far (5 agent turns; 2 didn't report a cost) · budget $5.00`.
+fn cost_text(e: &Value) -> String {
+    let c = &e["cost"];
+    let mut s = format!(
+        "{}: ~${:.2} so far ({} agent turn(s)",
+        scalar(e.get("name")),
+        c["usd"].as_f64().unwrap_or(0.0),
+        c["turns"].as_u64().unwrap_or(0)
+    );
+    match c["unreported"].as_u64() {
+        Some(n) if n > 0 => s.push_str(&format!("; {n} didn't report a cost)")),
+        _ => s.push(')'),
+    }
+    match e["budget_usd"].as_f64() {
+        Some(b) => s.push_str(&format!(" · budget ${b:.2}")),
+        None => s.push_str(" · no budget"),
+    }
+    s
 }
 
 /// The attempts of the effort's current round.
@@ -759,6 +1000,30 @@ fn effort_text(e: &Value) -> String {
         short(e["base"].get("commit")),
         scalar(e.get("goal")).trim()
     );
+    let t = &e["triage"];
+    if t["status"] == "done" {
+        out.push_str(&format!(
+            "Triage ({}): {} — {}\n",
+            scalar(t.get("agent")),
+            shape_text(&t["recommendation"]),
+            scalar(t["verdict"].get("reasons"))
+                .lines()
+                .next()
+                .unwrap_or("")
+        ));
+    }
+    if e["shape"] == "triage" || e["attempts"].as_array().is_none_or(Vec::is_empty) {
+        out.push_str("No shape yet: lexi effort implement (the recommendation), or --solo | --review-by AGENT | --compete A,B\n");
+    } else if e["shape"] == "solo_review" {
+        out.push_str(&format!("Reviewer: {}\n", scalar(e.get("reviewer"))));
+    }
+    out.push_str(&format!(
+        "Cost: {}\n",
+        cost_text(e)
+            .split_once(": ")
+            .map(|x| x.1)
+            .unwrap_or_default()
+    ));
     let picked = e["result"]["branch"].as_str();
     for a in this_round(e) {
         let what = if a["by_hand"] == true {

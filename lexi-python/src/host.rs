@@ -1216,6 +1216,31 @@ fn _admin<'py>(py: Python<'py>, op: &str, args: &Bound<'py, PyAny>) -> PyResult<
             a.str("branch")?,
         )
         .map_err(e)?,
+        "efforts.triage" => {
+            let repo = a.opt_str("repo").unwrap_or(".").to_string();
+            let name = a.opt_str("name").map(String::from);
+            let spec = Value::Object(a.map("spec"));
+            let timeout = a.0.get("timeout").and_then(Value::as_u64);
+            block_on(py, async move {
+                timed(
+                    timeout,
+                    lexi_host::efforts::triage(&repo, name.as_deref(), &spec, |_, _| {}),
+                )
+                .await
+            })?
+        }
+        "efforts.shape" => lexi_host::efforts::choose_shape(
+            a.opt_str("repo").unwrap_or("."),
+            a.opt_str("name"),
+            &Value::Object(a.map("spec")),
+        )
+        .map_err(e)?,
+        "efforts.budget" => lexi_host::efforts::set_budget(
+            a.opt_str("repo").unwrap_or("."),
+            a.opt_str("name"),
+            a.0.get("usd").and_then(Value::as_f64),
+        )
+        .map_err(e)?,
         "efforts.list" => {
             json!(lexi_host::efforts::list_efforts(a.opt_str("repo").unwrap_or(".")).map_err(e)?)
         }

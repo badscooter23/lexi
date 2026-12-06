@@ -83,6 +83,8 @@ not enforced). The wheel's engine functions (`lexi.compose_request_body`, …) w
 | List / show / delete comparisons | `list_comparisons`, `get_comparison`, `latest_comparison_id`, `remove_comparisons` | `agents comparisons list`, `agents comparisons show`, `agents comparisons rm` | `lexi.agents.comparisons`, `lexi.agents.comparison`, `lexi.agents.remove_comparisons` | — |
 | The folders of yours agents may work in | `trusted_folders`, `is_trusted`, `trust_folder`, `untrust_folder` | `agents trusted`, `agents trust`, `agents untrust` | `lexi.agents.trusted`, `lexi.agents.is_trusted`, `lexi.agents.trust`, `lexi.agents.untrust` | — |
 | Start an effort: one change in a git repository of yours, made by an agent in its own worktree and branch (`docs/efforts-design.md`), and run its attempt | `start_effort`, `implement` | `effort start`, `effort implement` | `lexi.efforts.start`, `lexi.efforts.implement` | — |
+| Size an effort first: an agent reads the code and recommends a shape (solo, solo + review, compete); choose it | `triage`, `choose_shape` | `effort triage`, `effort implement` | `lexi.efforts.triage`, `lexi.efforts.shape` | — |
+| An effort's cost so far, and its budget | `set_budget` | `effort budget` | `lexi.efforts.budget` | — |
 | Give an effort's agent more to do (its own conversation, in its worktree) | `continue_attempt` | `effort continue` | `lexi.efforts.continue_attempt` | — |
 | List / show a repository's efforts | `list_efforts`, `get_effort` | `effort list`, `effort show` | `lexi.efforts.list`, `lexi.efforts.show` | — |
 | Check an effort's attempts: the repository's check in each worktree, and whether each merges cleanly | `check_attempts` | `effort check` | `lexi.efforts.check` | — |
