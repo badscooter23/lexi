@@ -10,7 +10,8 @@ import os
 import sys
 
 args = sys.argv[1:]
-body = sys.stdin.read() if "--body-file" in args else None
+# UTF-8, as gh reads it (Windows would decode it in its code page).
+body = sys.stdin.buffer.read().decode("utf-8") if "--body-file" in args else None
 log = os.environ.get("FAKE_GH_LOG")
 if log:
     with open(log, "a", encoding="utf-8") as f:
