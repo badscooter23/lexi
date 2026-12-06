@@ -1,6 +1,7 @@
 # Efforts: Several Agents on One Change, with Git — Design
 
 **Status:** accepted · 2026-12-05 · E1–E5 built (§10): `lexi_host::efforts`, `lexi effort …`, `lexi.efforts`
+**Next:** [change-lifecycle-design.md](change-lifecycle-design.md) renames these (effort → change, attempt → draft, ship → submit, round → revision) and adds review, merge, and finishing locally without GitHub.
 **Builds on:**
 - [agent-abstraction.md](agent-abstraction.md): agents, drivers, tasks, git worktree copies, Apply, comparisons with a judge, trust;
 - [coding-app-design.md](coding-app-design.md): Lexi Code;
