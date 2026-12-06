@@ -51,7 +51,14 @@ go under **Unreleased**; at release time that heading becomes the version
   - Continue any of them, Pick one, set a budget;
   - **Prepare the pull request** shows exactly what would be pushed, with an editable title and description; **Push and open PR** asks before it pushes.
 
-  Checks, reviews, the judge, synthesis and the design discussion come to the app next; they're in the CLI now.
+- **The whole effort in Lexi Code.**
+  - **Design:** when a change needs one, the agents discuss it with you, beside the doc the editor writes. **Approve** it, and the attempts start from it.
+  - **Compare:** **Check** runs your project's check in each attempt; you see the command first, and a detected one is yours to correct. **Cross-review** has the agents review each other, or a reviewer review a single attempt, and each can then address its review. **Judge** ranks the attempts with scores and reasons.
+  - **Changes** shows any attempt's diff, file by file, against the base or against another attempt.
+  - **Converge:** Pick one, **Synthesize** (from which attempt, by which agent), or **Use my branch…**. **Open** opens an attempt's worktree in your editor (`code_editor` in config.json; VS Code by default).
+  - After shipping, **Start round 2** sends the pull request's new review comments and your prompt to the result's agent, or has the agents compete again.
+- **Tasks that change a copy of your folder, in Lexi Code:** **Changes** (the whole task or one turn, file by file), **Apply…** (lists the files first; nothing is committed), and **Open** / **Reveal** for its copy.
+- **Diffs from the command line:** `lexi effort diff codex --against claude-code` and `lexi agents tasks diff --turn 2` print the patch; with `--json`, each file's path, status, line counts and patch. Python: `lexi.efforts.diff(...)`, `lexi.agents.diff(...)`.
 ### Conversations
 - **Send a conversation, not just one prompt.** `lexi respond anthropic "Name a colour." --thread thread.yaml` sends the earlier turns in the file (a system prompt and user and assistant messages, JSON or YAML) with your new message, each provider getting it in its API's own shape. Python: `lexi.respond("openai", "And now?", messages=[…], system="Be brief.")`. This is the groundwork for chat sessions, coming to the desktop's Chat tab.
 - **Chat sessions, from the command line and Python.** `lexi session new --with anthropic --with openai` starts a conversation with several models; `lexi session send "…"` sends each message to all of them at once, printing each reply as it finishes with its time to the first token, total time, tokens and tokens per second. Everyone sees the same conversation; `lexi session continue --turn 1 --with p2` chooses which reply carries on. `session list`, `show`, `edit` and `rm` manage them; Python: `lexi.sessions`. Sessions are kept in your Lexi home, without your keys.

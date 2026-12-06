@@ -118,6 +118,17 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: AgentsCmd) -> u8 {
                 };
                 timed(timeout, run_turn(io, Turn::Continue(task, prompt))).await
             }
+            TasksCmd::Diff { id, turn } => match agents::task_diff(id.as_deref(), turn) {
+                Ok(d) => {
+                    let head = format!(
+                        "{}'s changes{}",
+                        scalar(d.get("agent")),
+                        turn.map(|n| format!(" in turn {n}")).unwrap_or_default()
+                    );
+                    io.result(diff_text(&head, &d), d)
+                }
+                Err(e) => io.fail(e),
+            },
             TasksCmd::Apply { id, turn, dry_run } => {
                 match agents::apply_task(id.as_deref(), turn, dry_run) {
                     Ok(r) => {
@@ -352,6 +363,27 @@ pub(crate) fn diffstat(d: &Value) -> String {
         d["insertions"].as_u64().unwrap_or(0),
         d["deletions"].as_u64().unwrap_or(0)
     )
+}
+
+/// A per-file diff (`task_diff`, `effort_diff`) for a terminal: `head`
+/// with the totals, then each file's patch.
+pub(crate) fn diff_text(head: &str, d: &Value) -> String {
+    let files = d["files"].as_array().cloned().unwrap_or_default();
+    let n = files.len();
+    let mut out = format!(
+        "{head}: {n} file{}, +{} −{}\n",
+        if n == 1 { "" } else { "s" },
+        d["insertions"].as_u64().unwrap_or(0),
+        d["deletions"].as_u64().unwrap_or(0)
+    );
+    for f in &files {
+        out.push('\n');
+        out.push_str(f["patch"].as_str().unwrap_or_default());
+        if f["cut"] == true {
+            out.push_str("… (cut: the rest of this file's patch isn't shown)\n");
+        }
+    }
+    out.trim_end().to_string()
 }
 
 /// Run a comparison: each agent's steps on stderr as they come (with its

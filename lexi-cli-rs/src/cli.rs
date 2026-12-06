@@ -479,6 +479,19 @@ pub enum EffortCmd {
         #[arg(long, short = 'e')]
         effort: Option<String>,
     },
+    /// What an attempt changed, file by file, as a patch: against the
+    /// effort's base, or against another attempt (--against).
+    Diff {
+        /// The attempt: its agent, `synth` or `yours` (default: the one
+        /// picked, or the only one).
+        attempt: Option<String>,
+        /// Show what ATTEMPT does differently from this attempt.
+        #[arg(long)]
+        against: Option<String>,
+        /// The effort (default: the most recently used open one).
+        #[arg(long, short = 'e')]
+        effort: Option<String>,
+    },
     /// The next round, from the result: the pull request's new review
     /// comments and/or your prompt, for the result's agent (or, with
     /// --compete, for every agent again, each on a new branch).
@@ -754,6 +767,15 @@ pub enum TasksCmd {
         /// Only check that they'd apply cleanly.
         #[arg(long)]
         dry_run: bool,
+    },
+    /// What a copy task changed, file by file (the whole task, or one
+    /// --turn), as a patch.
+    Diff {
+        /// The task (default: the latest).
+        id: Option<String>,
+        /// Only this turn's changes.
+        #[arg(long)]
+        turn: Option<usize>,
     },
     /// Delete tasks: the ones named, and/or every one last used before
     /// --older-than.

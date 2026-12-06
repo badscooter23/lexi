@@ -158,6 +158,45 @@
     .check-pass { color: var(--success); }
     .check-fail { color: var(--danger); }
 
+    /* C3: the design, compare, converge, the diff viewer */
+    .sep { width: 1px; align-self: stretch; background: var(--border); }
+    .check summary { cursor: pointer; font-size: 0.82rem; }
+    pre.tail { font-family: var(--mono); font-size: 0.75rem; max-height: 220px; overflow: auto; background: var(--input-bg); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; margin: 4px 0 0; white-space: pre-wrap; }
+    .design { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+    .design > div { min-width: 0; }
+    .d-thread .msgs { max-height: 480px; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+    .msg { border: 1px solid var(--border); border-radius: 10px; padding: 6px 10px; font-size: 0.88rem; }
+    .msg.mine { background: var(--input-bg); }
+    .msg-error { border-color: var(--danger); }
+    .msg .from { font-size: 0.75rem; color: var(--muted); font-weight: 600; }
+    .msg .answer p:first-child { margin-top: 2px; }
+    .d-thread textarea { margin-top: 8px; }
+    .d-doc { border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px; max-height: 560px; overflow: auto; background: var(--card); }
+    .review { border: 1px solid var(--border); border-radius: 10px; padding: 6px 10px; margin: 8px 0; font-size: 0.9rem; }
+    .review summary { cursor: pointer; }
+    .ranking { padding-left: 22px; margin: 8px 0 4px; }
+    .ranking li { margin-bottom: 6px; }
+    .ranking li.best > strong { color: var(--accent); }
+    .turn-changes { font-size: 0.82rem; color: var(--muted); margin-top: 6px; }
+    dialog.wide { width: 94vw; max-width: 1300px; }
+    dialog.wide .d-body { max-height: 78vh; }
+    .diffview .d-split { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 10px; margin-top: 10px; min-height: 0; }
+    .diffview .d-files { display: flex; flex-direction: column; gap: 2px; max-height: 66vh; overflow: auto; }
+    .d-file { display: flex; gap: 6px; align-items: baseline; text-align: left; background: none; border: 1px solid transparent; border-radius: 6px; padding: 4px 6px; cursor: pointer; font-size: 0.8rem; }
+    .d-file:hover { border-color: var(--border); }
+    .d-file.active { border-color: var(--accent); background: var(--input-bg); }
+    .d-file .p { flex: 1; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .d-file .n { font-size: 0.74rem; white-space: nowrap; }
+    .st { font-family: var(--mono); font-weight: 700; font-size: 0.74rem; width: 1.1em; }
+    .st-added { color: var(--success); } .st-deleted { color: var(--danger); } .st-modified { color: var(--warning); }
+    .d-patch { margin: 0; font-family: var(--mono); font-size: 0.78rem; line-height: 1.4; max-height: 66vh; overflow: auto; background: var(--input-bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 0; }
+    .d-patch span { display: inline-block; min-width: 100%; padding: 0 10px; white-space: pre; }
+    .d-patch .add { background: rgba(34, 197, 94, 0.16); }
+    .d-patch .del { background: rgba(239, 68, 68, 0.16); }
+    .d-patch .hunk { color: var(--accent); }
+    .d-patch .meta { color: var(--muted); font-weight: 600; }
+    @media (max-width: 900px) { .design, .diffview .d-split { grid-template-columns: 1fr; } }
+
     #tip { position: fixed; z-index: 100; pointer-events: none; max-width: 360px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 0.82rem; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); }
     #tip .cli { display: block; margin-top: 4px; font-family: var(--mono); font-size: 0.76rem; color: var(--muted); }
   </style>
@@ -198,6 +237,7 @@
         <div class="row where">
           <label><input type="radio" name="where" value="own" checked> In a folder of its own</label>
           <label><input type="radio" name="where" value="read"> Reading a folder of yours</label>
+          <label><input type="radio" name="where" value="copy"> Changing a copy of one (git)</label>
           <input type="text" id="folder" placeholder="~/projects/my-app" spellcheck="false" hidden>
         </div>
         <div class="row">

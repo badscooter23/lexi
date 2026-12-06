@@ -836,6 +836,52 @@ pub fn get_effort(repo: &str, name: Option<&str>) -> Result<Value, HostError> {
     Ok(view(&r, e))
 }
 
+/// What an attempt changed, file by file, for a diff viewer: against its
+/// base, or against another attempt (`against`: what `attempt` does
+/// differently). `attempt` defaults to the picked one, or the round's only
+/// one. `{effort, attempt, against, from, to, files: [{path, status,
+/// insertions, deletions, binary, patch, cut}], insertions, deletions}`.
+pub fn effort_diff(
+    repo: &str,
+    name: Option<&str>,
+    attempt: Option<&str>,
+    against: Option<&str>,
+) -> Result<Value, HostError> {
+    let r = open_repo(repo)?;
+    let e = find_effort(&r, name)?;
+    let head_of = |i: usize| -> Result<String, HostError> {
+        let a = &e["attempts"][i];
+        let branch = a["branch"].as_str().unwrap_or_default();
+        rev(&r.top, &format!("refs/heads/{branch}")).ok_or_else(|| {
+            invalid(format!(
+                "{}'s branch {branch} isn't there (closed, or not started)",
+                aid(a)
+            ))
+        })
+    };
+    let i = attempt_index(&e, attempt)?;
+    let to = head_of(i)?;
+    let (from, other) = match against.filter(|x| !x.is_empty()) {
+        Some(o) => {
+            let j = attempt_index(&e, Some(o))?;
+            (head_of(j)?, Value::from(aid(&e["attempts"][j])))
+        }
+        None => (attempt_base(&e, &e["attempts"][i]), Value::Null),
+    };
+    let (files, ins, del) =
+        git::file_diffs(&r.top, &from, &to, git::FILE_PATCH_CHARS).map_err(invalid)?;
+    Ok(json!({
+        "effort": e["name"],
+        "attempt": aid(&e["attempts"][i]),
+        "against": other,
+        "from": from,
+        "to": to,
+        "files": files,
+        "insertions": ins,
+        "deletions": del,
+    }))
+}
+
 /// Every agent with an attempt, once each, in order.
 fn agent_names(e: &Value) -> Vec<Value> {
     let mut seen: Vec<Value> = Vec::new();

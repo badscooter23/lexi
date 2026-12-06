@@ -225,6 +225,21 @@ def pick(
     return call("efforts.pick", repo=repo, name=name, agent=agent)
 
 
+def diff(
+    attempt: Optional[str] = None,
+    name: Optional[str] = None,
+    *,
+    repo: str = ".",
+    against: Optional[str] = None,
+) -> Dict[str, Any]:
+    """What an attempt changed, file by file: against the effort's base, or,
+    with ``against``, against another attempt. ``attempt`` defaults to the
+    picked one, or the round's only one. ``{effort, attempt, against, from,
+    to, files: [{path, status, insertions, deletions, binary, patch, cut}],
+    insertions, deletions}``."""
+    return call("efforts.diff", repo=repo, name=name, attempt=attempt, against=against)
+
+
 def review(
     name: Optional[str] = None,
     *,

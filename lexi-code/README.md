@@ -12,10 +12,15 @@ repository of yours, and start an effort in it — one change, which ends as
 one pull request. An agent can size it first and recommend a shape (one
 agent, one and a reviewer, or several competing); each agent works in a
 worktree of its own, on its own branch, so your working copy isn't touched.
-Follow the attempts live, continue them, pick one, then **Prepare the pull
-request** and **Push and open PR**. Each step has its `lexi effort …`
-command; checks, reviews, the judge, synthesis and the design discussion
-are in the CLI for now.
+Follow the attempts live and continue them; discuss a design with the
+agents and approve it; check the attempts, have them review each other,
+have a model judge them, and read any attempt's changes file by file (or
+one against another); pick one, synthesize them, or use a branch of your
+own; then **Prepare the pull request** and **Push and open PR**, and
+after review, start the next round. Each step has its `lexi effort …`
+command. A task can also change a copy of a folder of yours: see its
+changes, **Apply…** them, or **Open** the copy in your editor
+(`code_editor` in config.json, default VS Code).
 
 ```bash
 cargo install tauri-cli --version '^2'   # once

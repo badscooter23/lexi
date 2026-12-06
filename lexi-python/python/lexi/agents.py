@@ -162,6 +162,14 @@ def apply(task: Optional[str] = None, turn: Optional[int] = None, *, dry_run: bo
     return call("agents.tasks.apply", id=task, turn=turn, dry_run=dry_run)
 
 
+def diff(task: Optional[str] = None, turn: Optional[int] = None) -> Dict[str, Any]:
+    """What a copy task changed, file by file: the whole task, or one
+    ``turn``. ``{task, agent, turn, from, to, files: [{path, status,
+    insertions, deletions, binary, patch, cut}], insertions, deletions,
+    applied}``."""
+    return call("agents.tasks.diff", id=task, turn=turn)
+
+
 def compare(
     agents: Iterable[str],
     prompt: str,

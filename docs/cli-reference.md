@@ -627,6 +627,17 @@ lexi agents tasks apply [OPTIONS] [ID]
 - `--turn` — Up to this turn
 - `--dry-run` — Only check that they'd apply cleanly
 
+#### `agents tasks diff`
+
+What a copy task changed, file by file (the whole task, or one --turn), as a patch
+
+```
+lexi agents tasks diff [OPTIONS] [ID]
+```
+
+- `<ID>` — The task (default: the latest)
+- `--turn` — Only this turn's changes
+
 #### `agents tasks rm`
 
 Delete tasks: the ones named, and/or every one last used before --older-than
@@ -878,6 +889,18 @@ lexi effort pick [OPTIONS] [AGENT]
 
 - `<AGENT>` — The attempt: its agent, or `synth`
 - `--branch` — Use a branch of yours instead (you combined the attempts by hand); Lexi never changes or deletes it
+- `-e, --effort` — The effort (default: the most recently used open one)
+
+#### `effort diff`
+
+What an attempt changed, file by file, as a patch: against the effort's base, or against another attempt (--against)
+
+```
+lexi effort diff [OPTIONS] [ATTEMPT]
+```
+
+- `<ATTEMPT>` — The attempt: its agent, `synth` or `yours` (default: the one picked, or the only one)
+- `--against` — Show what ATTEMPT does differently from this attempt
 - `-e, --effort` — The effort (default: the most recently used open one)
 
 #### `effort round`

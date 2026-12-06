@@ -472,6 +472,9 @@ def test_agents_trust_copy_and_apply(home, tmp_path):
     task = lexi.agents.run("claude-code", "Add it\nWRITE notes.txt hi", folder=str(ws), copy=True)
     assert task["turns"][-1]["diff"]["paths"] == ["notes.txt"]
     assert not (ws / "notes.txt").exists()
+    d = lexi.agents.diff()
+    assert [(f["path"], f["status"]) for f in d["files"]] == [("notes.txt", "added")]
+    assert "+hi (claude)" in d["files"][0]["patch"]
     assert lexi.agents.apply(dry_run=True)["applied"] is False
     assert lexi.agents.apply()["applied"] is True
     assert (ws / "notes.txt").read_text().replace("\r", "") == "hi (claude)\n"
@@ -571,6 +574,9 @@ def test_efforts_compete_check_pick(home, tmp_path):
     cmd = f"\"{py}\" -c \"import sys; sys.exit(0 if 'codex' in open('a.txt').read() else 1)\""
     r = lexi.efforts.check(repo=str(repo), command=cmd)
     assert {c["agent"]: c["status"] for c in r["checks"]} == {"claude-code": "fail", "codex": "pass"}
+    d = lexi.efforts.diff("codex", repo=str(repo), against="claude-code")
+    assert d["against"] == "claude-code" and d["files"][0]["path"] == "a.txt"
+    assert lexi.efforts.diff("codex", repo=str(repo))["files"][0]["status"] == "added"
     e = lexi.efforts.review(repo=str(repo))
     assert sorted(rv["reviewer"] for rv in e["reviews"]) == ["claude-code", "codex"]
     e = lexi.efforts.synthesize(repo=str(repo), from_="codex", by="claude-code")

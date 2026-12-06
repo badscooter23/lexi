@@ -193,6 +193,79 @@ pub(crate) fn numstat(text: &str) -> (Vec<String>, u64, u64) {
     (files, ins, del)
 }
 
+/// The longest patch [`file_diffs`] returns for one file, in characters.
+pub(crate) const FILE_PATCH_CHARS: usize = 200_000;
+
+/// What changed from `from` to `to`, file by file, for a diff viewer:
+/// `[{path, status: added|deleted|modified, insertions, deletions, binary,
+/// patch, cut}]` (in path order; a patch past `max` characters is cut, with
+/// `cut: true`), and the totals `(insertions, deletions)`.
+pub(crate) fn file_diffs(
+    dir: &Path,
+    from: &str,
+    to: &str,
+    max: usize,
+) -> Result<(Vec<serde_json::Value>, u64, u64), String> {
+    let q = ["-c", "core.quotePath=false"];
+    let with = |rest: &[&str]| -> Result<String, String> {
+        let mut args: Vec<&str> = q.to_vec();
+        args.extend_from_slice(rest);
+        run(dir, &args)
+    };
+    let stat = with(&["diff", "--numstat", "--no-renames", from, to])?;
+    let names = with(&["diff", "--name-status", "--no-renames", from, to])?;
+    let patch = with(&["diff", "--no-renames", "--no-color", from, to])?;
+    let status: Vec<&str> = names.lines().filter_map(|l| l.split('\t').next()).collect();
+    // The patch, one section per file, in the same order as --numstat.
+    let mut sections: Vec<String> = Vec::new();
+    for line in patch.split_inclusive('\n') {
+        if line.starts_with("diff --git ") || sections.is_empty() {
+            sections.push(String::new());
+        }
+        if let Some(last) = sections.last_mut() {
+            last.push_str(line);
+        }
+    }
+    let lines: Vec<&str> = stat.lines().filter(|l| !l.is_empty()).collect();
+    let in_order = sections.len() == lines.len();
+    let (mut ins, mut del) = (0, 0);
+    let mut files = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let mut it = line.splitn(3, '\t');
+        let (Some(a), Some(d), Some(path)) = (it.next(), it.next(), it.next()) else {
+            continue;
+        };
+        let binary = a == "-";
+        let (a, d) = (a.parse::<u64>().unwrap_or(0), d.parse::<u64>().unwrap_or(0));
+        ins += a;
+        del += d;
+        let mut text = if in_order {
+            sections[i].clone()
+        } else {
+            with(&["diff", "--no-renames", "--no-color", from, to, "--", path]).unwrap_or_default()
+        };
+        let cut = text.chars().count() > max;
+        if cut {
+            text = text.chars().take(max).collect();
+        }
+        let kind = match status.get(i).map(|s| s.chars().next().unwrap_or('M')) {
+            Some('A') => "added",
+            Some('D') => "deleted",
+            _ => "modified",
+        };
+        files.push(serde_json::json!({
+            "path": path,
+            "status": kind,
+            "insertions": a,
+            "deletions": d,
+            "binary": binary,
+            "patch": text,
+            "cut": cut,
+        }));
+    }
+    Ok((files, ins, del))
+}
+
 /// Commit everything changed in a worktree as `message`: the new commit
 /// and its parent, or None when nothing changed.
 pub(crate) fn commit_all(
