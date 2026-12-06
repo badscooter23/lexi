@@ -32,7 +32,7 @@ pub use tasks::{
     DEFAULT_AGENT_TASKS_KEEP,
 };
 pub(crate) use tasks::{
-    expand_home, forget_task, real_path, set_task_round, start_task, EffortCopy,
+    expand_home, forget_task, real_path, set_task_round, start_task, tag_task, EffortCopy,
 };
 
 /// The shipped drivers (always win over a driver file of the same name).

@@ -13,8 +13,10 @@ Competing::
 
     lexi.efforts.start("…", repo=r, compete=["claude-code", "codex"], trust=True)
     lexi.efforts.check(repo=r, command="cargo test")
+    lexi.efforts.review(repo=r)                          # they review each other
     best = lexi.efforts.judge(repo=r, judge="anthropic")["best"]
-    lexi.efforts.pick(best, repo=r)
+    lexi.efforts.synthesize(repo=r)                      # best + what's better elsewhere
+    lexi.efforts.pick("synth", repo=r)                   # or best, or branch="mine"
     lexi.efforts.ship(repo=r)
     lexi.efforts.next_round(repo=r)                      # the PR's review comments
 
@@ -117,9 +119,56 @@ def judge(name: Optional[str] = None, *, repo: str = ".", judge: Optional[str] =
     return call("efforts.judge", repo=repo, name=name, judge=judge)
 
 
-def pick(agent: str, name: Optional[str] = None, *, repo: str = ".") -> Dict[str, Any]:
-    """Pick the attempt (``agent``'s, this round) that becomes the pull request."""
+def pick(
+    agent: Optional[str] = None,
+    name: Optional[str] = None,
+    *,
+    repo: str = ".",
+    branch: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Pick what becomes the pull request: this round's attempt ``agent``
+    names (an agent, or ``"synth"``), or ``branch``, a branch of yours where
+    you combined the attempts by hand (Lexi never changes or deletes it)."""
+    if branch is not None:
+        return call("efforts.use_branch", repo=repo, name=name, branch=branch)
+    if agent is None:
+        raise ValueError("name the attempt (an agent, or 'synth'), or branch=")
     return call("efforts.pick", repo=repo, name=name, agent=agent)
+
+
+def review(
+    name: Optional[str] = None,
+    *,
+    repo: str = ".",
+    agents: Optional[Iterable[str]] = None,
+    timeout: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Have this round's agents review each other's attempts, reading only
+    (``agents``: only these reviewers). The reviews are the effort's
+    ``reviews``; the judge and a synthesis read them. Returns the effort."""
+    spec: Dict[str, Any] = {"agents": [str(a) for a in agents or []]}
+    return call("efforts.review", repo=repo, name=name, spec=spec, timeout=timeout)
+
+
+def synthesize(
+    name: Optional[str] = None,
+    *,
+    repo: str = ".",
+    by: Optional[str] = None,
+    from_: Optional[str] = None,
+    timeout: Optional[int] = None,
+) -> Dict[str, Any]:
+    """A synthesis: an agent (``by``, else the best attempt's) starts from
+    the best attempt (``from_``, else the judge's best, else the one picked)
+    and folds in what's better in the others, on its own branch. It's the
+    attempt ``"synth"``: check, judge or pick it like the others. Returns
+    the effort."""
+    spec: Dict[str, Any] = {}
+    if by is not None:
+        spec["by"] = by
+    if from_ is not None:
+        spec["from"] = from_
+    return call("efforts.synthesize", repo=repo, name=name, spec=spec, timeout=timeout)
 
 
 def next_round(

@@ -1,6 +1,6 @@
 # Efforts: Several Agents on One Change, with Git — Design
 
-**Status:** accepted · 2026-12-05 · E1–E2 built (§10): `lexi_host::efforts`, `lexi effort …`, `lexi.efforts`
+**Status:** accepted · 2026-12-05 · E1–E3 built (§10): `lexi_host::efforts`, `lexi effort …`, `lexi.efforts`
 **Builds on:**
 - [agent-abstraction.md](agent-abstraction.md): agents, drivers, tasks, git worktree copies, Apply, comparisons with a judge, trust;
 - [coding-app-design.md](coding-app-design.md): Lexi Code;
@@ -286,6 +286,17 @@ E1 alone is already a usable "one agent → PR" flow. Each later step adds to it
   - **Alone:** the result's agent continues its own conversation, with `Lexi-Round: N` on its commits.
   - **Competing:** each agent gets a new attempt on `lexi/<effort>/r<N>/<agent>`, starting from the result's commit. The goal is quoted in its prompt, and a new pick is needed.
   - Each round is recorded in `rounds`.
+
+**E3 as built:**
+- **Ids and letters.** Every attempt has an `id`: its agent's name, `synth`, or `yours`. Each round's attempts get letters (`letters: {round: {A: id}}`), assigned in a shuffled order the first time they're needed. The reviews and the judge use the same letters, so a review's "B" is the judge's "B"; the judge still sees the answers in a shuffled order.
+- **Cross-review** (`effort review [--agents a,b]`): each attempt's agent reads, in its own worktree (read access: Claude Code's plan mode, Codex's read-only sandbox), the others' last messages and diffs under their letters. It's told its own letter, and it writes `## <letter>` sections: what's good, what's wrong or risky, what it would take.
+  - The reviews run at once, as agent tasks tagged with the effort, kept and forgotten with it.
+  - Each is kept in `reviews: [{round, reviewer, letter, task, status, text}]`; a reviewer's earlier review in the round is replaced.
+  - The judge gets the reviews as `<review by="B">` blocks. Its instructions say to weigh them by what the diffs show.
+- **Synthesis** (`effort synthesize [--by AGENT] [--from ATTEMPT]`): one per round, the attempt `synth`, on `lexi/<effort>/synth` (`…/r<N>/synth`). It starts from the judge's best this round (else the picked attempt, else `--from`), and it's written by that attempt's agent unless `--by` names another.
+  - The prompt holds the goal (quoted), the other attempts' messages and diffs, the reviews and the judge's ranking with reasons.
+  - It's checked, judged and picked like any attempt. Picked, its commit's co-authors are every agent of the round.
+- **By hand** (`effort pick --branch BRANCH`, `use_branch`): a branch of yours that carries on from where shipping starts (the base, or the last ship) joins the round as `yours` and is picked. Lexi never changes or deletes it (`close` leaves it). Its co-authors are the round's agents. A round from it must compete, since it has no agent to carry on.
 
 ## 11. Decisions (proposed answers)
 

@@ -86,6 +86,9 @@ not enforced). The wheel's engine functions (`lexi.compose_request_body`, …) w
 | Give an effort's agent more to do (its own conversation, in its worktree) | `continue_attempt` | `effort continue` | `lexi.efforts.continue_attempt` | — |
 | List / show a repository's efforts | `list_efforts`, `get_effort` | `effort list`, `effort show` | `lexi.efforts.list`, `lexi.efforts.show` | — |
 | Check an effort's attempts: the repository's check in each worktree, and whether each merges cleanly | `check_attempts` | `effort check` | `lexi.efforts.check` | — |
+| Have an effort's agents review each other's attempts (reading only) | `cross_review` | `effort review` | `lexi.efforts.review` | — |
+| A synthesis: an agent starts from the best attempt and folds in what's better in the others | `synthesize` | `effort synthesize` | `lexi.efforts.synthesize` | — |
+| Use a branch of yours (combined by hand) as an effort's result | `use_branch` | `effort pick` (with --branch) | `lexi.efforts.pick` | — |
 | Have a model rank an effort's competing attempts, blind; pick the result | `judge_effort`, `pick` | `effort judge`, `effort pick` | `lexi.efforts.judge`, `lexi.efforts.pick` | — |
 | An effort's next round, from the pull request's review comments (one agent, or competing again) | `next_round` | `effort round` | `lexi.efforts.next_round` | — |
 | Ship an effort: push its result as a pull request's branch and open the pull request | `ship` | `effort ship` | `lexi.efforts.ship` | — |

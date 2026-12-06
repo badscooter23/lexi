@@ -119,8 +119,8 @@ pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -
             };
             let waiting: Vec<String> = this_round(&e)
                 .into_iter()
-                .filter(|a| a["task"].is_null())
-                .filter_map(|a| a["agent"].as_str().map(String::from))
+                .filter(|a| a["task"].is_null() && a["by_hand"] != true)
+                .filter_map(|a| a["id"].as_str().map(String::from))
                 .collect();
             let name = e["name"].as_str().map(String::from);
             if waiting.len() == 1 {
@@ -152,7 +152,7 @@ pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -
             let started: Vec<String> = this_round(&e)
                 .into_iter()
                 .filter(|a| a["task"].is_string())
-                .filter_map(|a| a["agent"].as_str().map(String::from))
+                .filter_map(|a| a["id"].as_str().map(String::from))
                 .collect();
             let name = e["name"].as_str().map(String::from);
             if agent.is_some() || started.len() == 1 {
@@ -196,12 +196,16 @@ pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -
             if compete.is_some() {
                 timed(timeout, run_many(io, repo, name, Many::Round(spec))).await
             } else {
-                let agent = e["result"]["agent"].as_str().map(String::from).or_else(|| {
-                    let now = this_round(&e);
-                    (now.len() == 1)
-                        .then(|| now[0]["agent"].as_str().map(String::from))
-                        .flatten()
-                });
+                let agent = e["result"]["attempt"]
+                    .as_str()
+                    .or(e["result"]["agent"].as_str())
+                    .map(String::from)
+                    .or_else(|| {
+                        let now = this_round(&e);
+                        (now.len() == 1)
+                            .then(|| now[0]["id"].as_str().map(String::from))
+                            .flatten()
+                    });
                 let turn = Turn::Effort {
                     repo,
                     name,
@@ -280,17 +284,76 @@ pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -
                 Err(e) => io.fail(e),
             }
         }
-        EffortCmd::Pick { agent, effort } => {
-            match efforts::pick(&repo, effort.as_deref(), &agent) {
-                Ok(e) => io.result(
-                    format!(
-                    "Picked {agent}'s attempt ({}): lexi effort ship makes it the pull request.",
-                    scalar(e["result"].get("branch"))
-                ),
-                    e,
-                ),
+        EffortCmd::Pick {
+            agent,
+            branch,
+            effort,
+        } => {
+            let r = match (&agent, &branch) {
+                (_, Some(b)) => efforts::use_branch(&repo, effort.as_deref(), b),
+                (Some(a), None) => efforts::pick(&repo, effort.as_deref(), a),
+                (None, None) => {
+                    return io.fail("name the attempt (an agent, or synth), or --branch")
+                }
+            };
+            match r {
+                Ok(e) => {
+                    let what = match (&agent, &branch) {
+                        (_, Some(b)) => format!("your branch {b}"),
+                        (Some(a), _) if a == "synth" => "the synthesis".to_string(),
+                        (Some(a), _) => format!("{a}'s attempt"),
+                        _ => String::new(),
+                    };
+                    io.result(
+                        format!(
+                            "Picked {what} ({}): lexi effort ship makes it the pull request.",
+                            scalar(e["result"].get("branch"))
+                        ),
+                        e,
+                    )
+                }
                 Err(e) => io.fail(e),
             }
+        }
+        EffortCmd::Review {
+            effort,
+            agents,
+            timeout,
+        } => {
+            let spec = json!({ "agents": agents.as_deref().map(agent_list).unwrap_or_default() });
+            let e = match efforts::get_effort(&repo, effort.as_deref()) {
+                Ok(e) => e,
+                Err(err) => return io.fail(err),
+            };
+            let name = e["name"].as_str().map(String::from);
+            timed(timeout, run_many(io, repo, name, Many::Review(spec))).await
+        }
+        EffortCmd::Synthesize {
+            effort,
+            by,
+            from,
+            timeout,
+        } => {
+            let e = match efforts::get_effort(&repo, effort.as_deref()) {
+                Ok(e) => e,
+                Err(err) => return io.fail(err),
+            };
+            if !io.json {
+                let _ = writeln!(
+                    io.err,
+                    "A synthesis for {}: from {}, by {}.",
+                    scalar(e.get("name")),
+                    from.as_deref().unwrap_or("the best attempt"),
+                    by.as_deref().unwrap_or("its agent")
+                );
+            }
+            let turn = Turn::Effort {
+                repo,
+                name: e["name"].as_str().map(String::from),
+                agent: Some("synth".into()),
+                kind: EffortTurn::Synthesize(json!({ "by": by, "from": from })),
+            };
+            timed(timeout, run_turn(io, turn)).await
         }
         EffortCmd::List => match efforts::list_efforts(&repo) {
             Ok(list) => {
@@ -468,6 +531,7 @@ enum Many {
     Implement,
     Continue(String),
     Round(Value),
+    Review(Value),
 }
 
 /// Run several attempts at once: each one's steps on stderr as they come
@@ -491,6 +555,10 @@ async fn run_many(io: &mut Io<'_>, repo: String, name: Option<String>, what: Man
                 efforts::continue_attempt(&repo, name.as_deref(), None, &p, on_event).await
             }
             Many::Round(spec) => efforts::next_round(&repo, name.as_deref(), &spec, on_event).await,
+            Many::Review(spec) => {
+                let r = efforts::cross_review(&repo, name.as_deref(), &spec, on_event).await;
+                return review_done(io, r);
+            }
         }
     };
     let e = match result {
@@ -503,7 +571,10 @@ async fn run_many(io: &mut Io<'_>, repo: String, name: Option<String>, what: Man
         io.json_line(&e);
     } else {
         for a in &now {
-            let agent = scalar(a.get("agent"));
+            if a["by_hand"] == true {
+                continue;
+            }
+            let agent = scalar(a.get("id"));
             let _ = writeln!(io.out, "── {agent} ──");
             let task = a["task"]
                 .as_str()
@@ -534,7 +605,7 @@ async fn run_many(io: &mut Io<'_>, repo: String, name: Option<String>, what: Man
             "{}",
             dim(
                 &format!(
-                    "effort {} · round {} · next: lexi effort check, effort judge, effort pick AGENT",
+                    "effort {} · round {} · next: lexi effort check, review, judge, synthesize, pick ATTEMPT",
                     scalar(e.get("name")),
                     e["round"].as_u64().unwrap_or(1)
                 ),
@@ -546,6 +617,58 @@ async fn run_many(io: &mut Io<'_>, repo: String, name: Option<String>, what: Man
         EXIT_OK
     } else {
         EXIT_FAILURE
+    }
+}
+
+/// After `effort review`: each review, under who wrote it.
+fn review_done(io: &mut Io<'_>, r: Result<Value, lexi_host::HostError>) -> u8 {
+    let e = match r {
+        Ok(e) => e,
+        Err(err) => return io.fail(err),
+    };
+    let round = e["round"].as_u64().unwrap_or(1);
+    let reviews: Vec<Value> = e["reviews"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|rv| rv["round"].as_u64() == Some(round))
+        .cloned()
+        .collect();
+    let ok = reviews.iter().any(|rv| rv["status"] == "done");
+    let mut human = String::new();
+    for rv in &reviews {
+        human.push_str(&format!(
+            "── {} (attempt {}) reviews the others ──\n{}\n\n",
+            scalar(rv.get("reviewer")),
+            scalar(rv.get("letter")),
+            match rv["status"].as_str() {
+                Some("done") => scalar(rv.get("text")).trim().to_string(),
+                _ => format!("error: {}", scalar(rv.get("error"))),
+            }
+        ));
+    }
+    human.push_str(&letters_line(&e));
+    let code = io.result(human.trim_end().to_string(), e);
+    if ok {
+        code
+    } else {
+        EXIT_FAILURE
+    }
+}
+
+/// `Letters: A = codex, B = claude-code`, for this round.
+fn letters_line(e: &Value) -> String {
+    let round = e["round"].as_u64().unwrap_or(1).to_string();
+    let pairs: Vec<String> = e["letters"][&round]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(l, id)| format!("{l} = {}", scalar(Some(id))))
+        .collect();
+    if pairs.is_empty() {
+        String::new()
+    } else {
+        format!("Letters: {}.", pairs.join(", "))
     }
 }
 
@@ -585,7 +708,7 @@ fn checks_text(r: &Value) -> String {
     for c in r["checks"].as_array().into_iter().flatten() {
         out.push_str(&format!(
             "  {}: {}\n",
-            scalar(c.get("agent")),
+            scalar(c.get("attempt")),
             check_line(c)
         ));
         if c["status"] != "pass" {
@@ -638,9 +761,19 @@ fn effort_text(e: &Value) -> String {
     );
     let picked = e["result"]["branch"].as_str();
     for a in this_round(e) {
+        let what = if a["by_hand"] == true {
+            "yours (your branch)".to_string()
+        } else if a["id"] == "synth" {
+            format!(
+                "synth (a synthesis by {}, from {})",
+                scalar(a.get("agent")),
+                scalar(a.get("from"))
+            )
+        } else {
+            scalar(a.get("id"))
+        };
         let mut line = format!(
-            "Attempt: {}{} on {}{}",
-            scalar(a.get("agent")),
+            "Attempt: {what}{} on {}{}",
             a["model"]
                 .as_str()
                 .map(|m| format!(" ({m})"))
@@ -654,6 +787,12 @@ fn effort_text(e: &Value) -> String {
         );
         if let Some(err) = a["error"].as_str() {
             line.push_str(&format!(" — couldn't start: {err}"));
+        } else if a["by_hand"] == true {
+            line.push_str(&format!(
+                " — {} commit(s), {}",
+                a["commits"].as_u64().unwrap_or(0),
+                diffstat(&a)
+            ));
         } else if a["task"].is_null() {
             line.push_str(" — not started (lexi effort implement)");
         } else {
@@ -685,8 +824,29 @@ fn effort_text(e: &Value) -> String {
         out.push_str(&line);
         out.push('\n');
     }
+    let round = e["round"].as_u64().unwrap_or(1);
+    let reviewers: Vec<String> = e["reviews"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|rv| rv["round"].as_u64() == Some(round) && rv["status"] == "done")
+        .map(|rv| {
+            format!(
+                "{} ({})",
+                scalar(rv.get("reviewer")),
+                scalar(rv.get("letter"))
+            )
+        })
+        .collect();
+    if !reviewers.is_empty() {
+        out.push_str(&format!(
+            "Reviews by {} (their text: --json, or lexi effort review again). {}\n",
+            reviewers.join(", "),
+            letters_line(e)
+        ));
+    }
     let j = &e["judgement"];
-    if j["status"] == "done" && j["round"] == e["round"].as_u64().unwrap_or(1) {
+    if j["status"] == "done" && j["round"] == round {
         out.push_str(&judgement_text(j));
         out.push('\n');
     }

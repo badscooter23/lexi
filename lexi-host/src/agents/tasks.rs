@@ -689,6 +689,14 @@ pub(crate) fn set_task_round(id: &str, n: u64) -> Result<(), HostError> {
     Ok(())
 }
 
+/// Mark a task as part of effort `name` (a review): kept as long as the
+/// effort is, like its attempts.
+pub(crate) fn tag_task(id: &str, name: &str, round: u64, role: &str) -> Result<(), HostError> {
+    let mut t = read_task(id)?;
+    t["effort"] = json!({ "name": name, "round": round, "role": role });
+    write_task(&t)
+}
+
 /// Delete a task's record only (an effort's attempt, whose worktree and
 /// branch the effort looks after).
 pub(crate) fn forget_task(id: &str) -> Result<(), HostError> {
