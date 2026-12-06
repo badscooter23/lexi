@@ -54,6 +54,14 @@
 //! C5: `POST /api/open-url` `{url}` — a web link from an answer, in your
 //! browser (`ui-common/links.rs`; the shared UI marks such links).
 //!
+//! Finding repositories (the Open dialog's browser):
+//! - `POST /api/folders` `{path?, hidden?}` — a folder's subfolders, each
+//!   marked when it's a git repository: `{path, parent, home, repo,
+//!   entries: [{name, path, repo}], truncated}` (default: your home folder);
+//! - `GET /api/repos/found` — git repositories in the usual places (your home
+//!   folder, ~/src, ~/code, ~/projects, ~/Developer, …, two levels down),
+//!   `[{name, path, opened}]`.
+//!
 //! Tasks run through [`task_run`] / [`task_continue`], and an effort's
 //! agents through [`effort_run`] (streamed).
 
@@ -105,6 +113,8 @@ pub async fn handle(method: &str, path: &str, body: Option<Value>) -> Result<Val
             recent_repos().iter().map(|p| repo_entry(p)).collect(),
         )),
         ("POST", "/api/repos/open") => open_repo(text(&b, "path")?),
+        ("POST", "/api/folders") => folders(b["path"].as_str(), b["hidden"] == true),
+        ("GET", "/api/repos/found") => Ok(found_repos()),
         ("POST", "/api/repos/forget") => {
             let gone = text(&b, "path")?;
             let left: Vec<String> = recent_repos().into_iter().filter(|p| p != gone).collect();
@@ -213,6 +223,11 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 /// `~/…` from your home folder.
 fn expand(p: &str) -> PathBuf {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    if p == "~" {
+        if let Some(h) = home {
+            return PathBuf::from(h);
+        }
+    }
     match (p.strip_prefix("~/").or(p.strip_prefix("~\\")), home) {
         (Some(rest), Some(h)) => PathBuf::from(h).join(rest),
         _ => PathBuf::from(p),
@@ -236,6 +251,147 @@ fn save_repos(list: &[String]) -> Result<(), String> {
     lexi_host::config::set_config(&m)
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// Your home folder.
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
+/// Whether `dir` is the top of a git repository (or a worktree's: `.git` is
+/// then a file).
+fn is_repo(dir: &Path) -> bool {
+    dir.join(".git").exists()
+}
+
+/// At most this many subfolders are listed.
+const FOLDERS_MAX: usize = 1000;
+
+/// A folder's subfolders, for browsing to a repository: `{path, parent,
+/// home, repo, entries: [{name, path, repo}], truncated}`, sorted by name;
+/// hidden ones (`.name`) only with `hidden`.
+fn folders(path: Option<&str>, hidden: bool) -> Result<Value, String> {
+    let home = home_dir();
+    let dir = match path.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => expand(p),
+        None => home.clone().ok_or("there's no home folder")?,
+    };
+    let dir = std::fs::canonicalize(&dir).map_err(|_| format!("{} isn't there", dir.display()))?;
+    if !dir.is_dir() {
+        return Err(format!("{} isn't a folder", dir.display()));
+    }
+    let shown = |p: &Path| p.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+    let mut entries: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
+        .map_err(|e| format!("couldn't read {}: {e}", dir.display()))?
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| (e.file_name().to_string_lossy().to_string(), e.path()))
+        .filter(|(name, _)| hidden || !name.starts_with('.'))
+        .collect();
+    entries.sort_by_key(|(name, _)| name.to_lowercase());
+    let truncated = entries.len() > FOLDERS_MAX;
+    entries.truncate(FOLDERS_MAX);
+    Ok(json!({
+        "path": shown(&dir),
+        "parent": dir.parent().map(shown),
+        "home": home.as_deref().map(shown),
+        "repo": is_repo(&dir),
+        "entries": entries
+            .iter()
+            .map(|(name, p)| json!({ "name": name, "path": shown(p), "repo": is_repo(p) }))
+            .collect::<Vec<_>>(),
+        "truncated": truncated,
+    }))
+}
+
+/// Where repositories usually are, under your home folder.
+const REPO_PLACES: &[&str] = &[
+    "",
+    "src",
+    "code",
+    "projects",
+    "Projects",
+    "dev",
+    "Developer",
+    "git",
+    "repos",
+    "work",
+    "workspace",
+    "GitHub",
+    "Documents/GitHub",
+    "Documents/Projects",
+    "Documents/code",
+];
+/// At most this many repositories are found.
+const FOUND_MAX: usize = 60;
+
+/// Git repositories in the usual places: each place's subfolders that are
+/// repositories, and theirs one level further down (an organisation's
+/// folder); `{name, path, opened}`, sorted by name.
+fn found_repos() -> Value {
+    let Some(home) = home_dir() else {
+        return json!([]);
+    };
+    let opened = recent_repos();
+    let mut found: Vec<PathBuf> = Vec::new();
+    let subdirs = |d: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(d)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.is_dir()
+                            && !p
+                                .file_name()
+                                .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    'places: for place in REPO_PLACES {
+        let base = if place.is_empty() {
+            home.clone()
+        } else {
+            home.join(place)
+        };
+        if !base.is_dir() {
+            continue;
+        }
+        for d in subdirs(&base) {
+            if found.len() >= FOUND_MAX {
+                break 'places;
+            }
+            if is_repo(&d) {
+                found.push(d);
+            } else if !place.is_empty() {
+                // One more level, under a place made for code (not ~ itself).
+                for dd in subdirs(&d) {
+                    if is_repo(&dd) && found.len() < FOUND_MAX {
+                        found.push(dd);
+                    }
+                }
+            }
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut list: Vec<Value> = found
+        .into_iter()
+        .filter_map(|p| std::fs::canonicalize(&p).ok())
+        .filter(|p| seen.insert(p.clone()))
+        .map(|p| {
+            let path = p.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+            json!({
+                "name": p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                "path": path,
+                "opened": opened.contains(&path),
+            })
+        })
+        .collect();
+    list.sort_by_key(|v| v["name"].as_str().unwrap_or_default().to_lowercase());
+    Value::Array(list)
 }
 
 /// Open a folder in a git repository: its top is put first in the recent
@@ -1152,6 +1308,81 @@ pub(crate) mod tests {
         .unwrap();
         let t = super::handle("GET", "/api/themes", None).await.unwrap();
         assert_eq!(t["selected"], "nvidia-light");
+    }
+
+    /// The Open dialog's browser: a folder's subfolders, repositories
+    /// marked, hidden ones on request; and repositories found in the usual
+    /// places (two levels down under ~/src), the opened ones marked.
+    #[tokio::test]
+    async fn folders_are_browsed_and_repositories_found() {
+        let _env = ENV_LOCK.lock().await;
+        let _home = home();
+        let me = tempfile::tempdir().unwrap();
+        let h = me.path();
+        for d in ["src/app", "src/org/lib", "notes", ".hidden", "loose"] {
+            std::fs::create_dir_all(h.join(d)).unwrap();
+        }
+        for repo in ["src/app", "src/org/lib", "loose"] {
+            git(&h.join(repo), &["init", "-q"]);
+        }
+        let old_home = std::env::var_os("HOME");
+        std::env::set_var("HOME", h);
+
+        let d = super::handle("POST", "/api/folders", Some(json!({})))
+            .await
+            .unwrap();
+        let names: Vec<&str> = d["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["loose", "notes", "src"], "{d}");
+        assert_eq!(d["entries"][0]["repo"], true);
+        assert_eq!(d["entries"][1]["repo"], false);
+        let src = d["entries"][2]["path"].as_str().unwrap().to_string();
+        let d = call("/api/folders", json!({ "path": src })).await.unwrap();
+        assert_eq!(
+            (&d["entries"][0]["name"], &d["entries"][0]["repo"]),
+            (&json!("app"), &json!(true))
+        );
+        assert!(d["parent"].is_string());
+        let d = call("/api/folders", json!({ "path": "~", "hidden": true }))
+            .await
+            .unwrap();
+        assert_eq!(d["entries"][0]["name"], ".hidden", "{d}");
+        assert!(call(
+            "/api/folders",
+            json!({ "path": h.join("nope").to_string_lossy() })
+        )
+        .await
+        .is_err());
+
+        // Found: ~/loose (a place's own repository), ~/src/app, and
+        // ~/src/org/lib one level further down.
+        let app = h.join("src/app").to_string_lossy().to_string();
+        super::handle("POST", "/api/repos/open", Some(json!({ "path": app })))
+            .await
+            .unwrap();
+        let found = super::handle("GET", "/api/repos/found", None)
+            .await
+            .unwrap();
+        let got: Vec<(&str, bool)> = found
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["name"].as_str().unwrap(), r["opened"] == true))
+            .collect();
+        assert_eq!(
+            got,
+            [("app", true), ("lib", false), ("loose", false)],
+            "{found}"
+        );
+
+        match old_home {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
     }
 
     /// Every local file the page loads (scripts, stylesheets, images) is in

@@ -8,7 +8,8 @@ with it. Set agents up (install, sign-in, model, settings, billing) under
 action has a `lexi agents …` command (hover a button for its ">_").
 
 **Repositories and efforts** (`docs/efforts-design.md` §8): **Open…** a git
-repository of yours, and start an effort in it — one change, which ends as
+repository of yours (browse to it, or pick one it found in the usual
+places), and start an effort in it — one change, which ends as
 one pull request. An agent can size it first and recommend a shape (one
 agent, one and a reviewer, or several competing); each agent works in a
 worktree of its own, on its own branch, so your working copy isn't touched.
