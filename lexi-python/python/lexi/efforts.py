@@ -119,6 +119,38 @@ def shape(
     return call("efforts.shape", repo=repo, name=name, spec=spec)
 
 
+def design(
+    message: Optional[str] = None,
+    name: Optional[str] = None,
+    *,
+    repo: str = ".",
+    agents: Optional[Iterable[str]] = None,
+    editor: Optional[str] = None,
+    edit: bool = True,
+    timeout: Optional[int] = None,
+) -> Dict[str, Any]:
+    """One turn of the design discussion, before anything's implemented:
+    ``message`` (yours) joins the thread; each agent in turn reads the code
+    and the doc and replies; then ``editor`` (default: the first agent)
+    updates the design doc on the effort's design branch (``edit=False``:
+    discuss only). Returns the effort; its ``design`` has the ``thread`` and
+    the doc's ``text``."""
+    spec: Dict[str, Any] = {"edit": edit}
+    if message is not None:
+        spec["message"] = message
+    if agents is not None:
+        spec["agents"] = [str(a) for a in agents]
+    if editor is not None:
+        spec["editor"] = editor
+    return call("efforts.design", repo=repo, name=name, spec=spec, timeout=timeout)
+
+
+def approve_design(name: Optional[str] = None, *, repo: str = ".") -> Dict[str, Any]:
+    """Approve the design doc: the attempts start from its commit, and the
+    pull request carries it."""
+    return call("efforts.approve_design", repo=repo, name=name)
+
+
 def budget(usd: Optional[float], name: Optional[str] = None, *, repo: str = ".") -> Dict[str, Any]:
     """Set (``usd``: dollars) or clear (``None``) an effort's budget: a step
     that would pass it is refused until it's raised. The effort's ``cost``

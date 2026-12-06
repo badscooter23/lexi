@@ -802,6 +802,23 @@ lexi effort triage [OPTIONS]
 - `--agent` — Who sizes it (default: .lexi.yaml's triage, else its first agent, else claude-code)
 - `--timeout` — The longest the agent may go without printing anything, in seconds (0 = no limit)
 
+#### `effort design`
+
+The design discussion, before anything's implemented: your message (if any) to the agents, who each reply in turn (reading the code and the doc); then the editor updates the design doc on the effort's design branch. --approve makes it what the attempts start from
+
+```
+lexi effort design [OPTIONS] [MESSAGE]...
+```
+
+- `<TEXT>` — Your message (`-` reads it from stdin)
+- `-e, --effort` — The effort (default: the most recently used open one)
+- `--agents` — Who discusses it (`a,b`; default: the effort's agents)
+- `--editor` — Who writes the doc (default: the first of them)
+- `--no-edit` — Discuss only; leave the doc as it is
+- `--approve` — Approve the doc: the attempts start from it, and the pull request carries it
+- `--show` — Print the doc as it is
+- `--timeout` — The longest an agent may go without printing anything, in seconds (0 = no limit)
+
 #### `effort budget`
 
 What an effort has cost so far (the agents' own reports), and its budget; with a number, set it (`none` clears it)

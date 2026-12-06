@@ -3,7 +3,8 @@ the message on stdin, logs how it was called (to $FAKE_AGENT_LOG), and
 prints JSON Lines shaped like Claude Code's. Words in the message pick a
 behaviour: CRASH (stderr, exit 2), HANG (sleep), FAIL (an error result),
 DENY (a denied action). A triage ("Size this change") answers with a
-verdict: compete for BIG, solo_review for MEDIUM, else solo. With --permission-mode acceptEdits (write access),
+verdict: compete for BIG, solo_review for MEDIUM, else solo; a design is
+needed for DESIGN. With --permission-mode acceptEdits (write access),
 a line `WRITE PATH TEXT` writes TEXT (and " (claude)") to PATH in its folder,
 and a line `COMMIT MESSAGE` commits everything there (as an agent may)."""
 
@@ -86,6 +87,7 @@ if opt("--permission-mode") == "acceptEdits":
     for i, line in enumerate(message.splitlines()):
         if line.startswith("WRITE "):
             _, name, text = line.split(" ", 2)
+            os.makedirs(os.path.dirname(os.path.join(cwd, name)) or cwd, exist_ok=True)
             with open(os.path.join(cwd, name), "w", encoding="utf-8", newline="\n") as f:
                 f.write(text + " (claude)\n")
             out({"type": "assistant", "message": {"content": [
@@ -101,7 +103,8 @@ if "Size this change" in message:
     # A triage: the verdict a word in the goal asks for (BIG: compete,
     # MEDIUM: solo + review, else solo), as JSON at the end of the answer.
     shape = "compete" if "BIG" in message else "solo_review" if "MEDIUM" in message else "solo"
-    last = 'I looked. {"shape": "%s", "design": "optional", "reasons": "It touches the parser and its callers.", "areas": ["src/parse.rs"], "risks": ["old files"], "files": 4, "open": "medium"}' % shape
+    design = "needed" if "DESIGN" in message else "optional"
+    last = 'I looked. {"shape": "%s", "design": "%s", "reasons": "It touches the parser and its callers.", "areas": ["src/parse.rs"], "risks": ["old files"], "files": 4, "open": "medium"}' % (shape, design)
 for piece in ["Answer: ", last]:
     out({"type": "stream_event", "event": {"type": "content_block_delta",
          "delta": {"type": "text_delta", "text": piece}}})

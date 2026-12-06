@@ -1,6 +1,6 @@
 # Efforts: Several Agents on One Change, with Git — Design
 
-**Status:** accepted · 2026-12-05 · E1–E4 built (§10): `lexi_host::efforts`, `lexi effort …`, `lexi.efforts`
+**Status:** accepted · 2026-12-05 · E1–E5 built (§10): `lexi_host::efforts`, `lexi effort …`, `lexi.efforts`
 **Builds on:**
 - [agent-abstraction.md](agent-abstraction.md): agents, drivers, tasks, git worktree copies, Apply, comparisons with a judge, trust;
 - [coding-app-design.md](coding-app-design.md): Lexi Code;
@@ -314,6 +314,20 @@ E1 alone is already a usable "one agent → PR" flow. Each later step adds to it
   - `cost: {usd, turns, unreported}` is the sum of the agents' reported `cost_usd` over the effort's attempts, reviews and triage.
   - `budget_usd`, from `start --budget` or `set_budget` / `effort budget USD|none`, is checked before each step that runs agents: implement, continue, review and address, synthesize, round, and triage. The estimate is the average reported turn so far, times the turns to come.
   - When over, the refusal says how to raise the budget. The judge's provider tokens aren't counted yet.
+
+**E5 as built:**
+- **The discussion** (`design_turn`, `effort design ["…"] [--agents a,b] [--editor A] [--no-edit]`): only before any attempt has run.
+  - The first turn makes the design branch `lexi/<effort>/design` at the base, a worktree for it (`.git/lexi/worktrees/<effort>/design`), and the doc path `<design_dir>/<effort>.md`; `design_dir` comes from `.lexi.yaml`, default `docs/design`.
+  - **Who takes part:** `--agents`, else the last turn's, else the effort's attempts' agents, else the triage's recommendation (with its reviewer), else two from the pool.
+  - Your message (or, on a first turn without one, "How should we make this change?") joins the thread, kept in `efforts/<effort>/design-thread.json` as `[{n, at, from, kind: message|reply|edit, text, task}]`.
+  - **Turns are in order, not at once,** so each agent sees the replies before its own. Each reads the code and the doc in the design worktree, with read access. Each keeps its own conversation across turns, and is sent what's been said since it last spoke.
+- **The editor** (default: the first participant) runs with copy access in the design worktree: an effort task whose turns are commits on the design branch, with the usual trailers. It's sent the thread since its last edit, and told to change only the doc. Changing anything else is reported in `design.warnings`.
+- **Approval** (`approve_design`, `effort design --approve`) needs the doc committed on the design branch. Its commit (`design.approved.commit`) becomes every unstarted attempt's `base`, and `choose_shape` uses it later.
+  - `implement` refuses while a design is unapproved, and tells each agent to follow the doc.
+  - Attempts' diffs are against the design commit, so they're the code alone. A ship starts from the effort's base, so the PR carries the doc.
+  - The design worktree is removed on approval; the branch goes when the effort is closed.
+- **From triage:** a verdict of `design: needed`, taken with `start --yes`, chooses the shape and runs a first design turn, which leaves approval to you.
+- **Not built:** `design: local` (keeping the doc out of the PR), and the Studio-style synthesizer as the editor.
 
 ## 11. Decisions (proposed answers)
 

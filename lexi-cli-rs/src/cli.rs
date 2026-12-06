@@ -373,6 +373,38 @@ pub enum EffortCmd {
         #[arg(long, value_name = "SECS")]
         timeout: Option<u64>,
     },
+    /// The design discussion, before anything's implemented: your message
+    /// (if any) to the agents, who each reply in turn (reading the code and
+    /// the doc); then the editor updates the design doc on the effort's
+    /// design branch. --approve makes it what the attempts start from.
+    Design {
+        /// Your message (`-` reads it from stdin).
+        #[arg(value_name = "MESSAGE")]
+        text: Vec<String>,
+        /// The effort (default: the most recently used open one).
+        #[arg(long, short = 'e')]
+        effort: Option<String>,
+        /// Who discusses it (`a,b`; default: the effort's agents).
+        #[arg(long, value_name = "A,B")]
+        agents: Option<String>,
+        /// Who writes the doc (default: the first of them).
+        #[arg(long, value_name = "AGENT")]
+        editor: Option<String>,
+        /// Discuss only; leave the doc as it is.
+        #[arg(long)]
+        no_edit: bool,
+        /// Approve the doc: the attempts start from it, and the pull
+        /// request carries it.
+        #[arg(long, conflicts_with_all = ["text", "no_edit", "show"])]
+        approve: bool,
+        /// Print the doc as it is.
+        #[arg(long, conflicts_with = "text")]
+        show: bool,
+        /// The longest an agent may go without printing anything, in
+        /// seconds (0 = no limit).
+        #[arg(long, value_name = "SECS")]
+        timeout: Option<u64>,
+    },
     /// What an effort has cost so far (the agents' own reports), and its
     /// budget; with a number, set it (`none` clears it).
     Budget {

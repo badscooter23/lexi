@@ -626,3 +626,48 @@ def test_efforts_triage_shape_review_budget(home, tmp_path):
     with pytest.raises(lexi.LexiError, match="budget"):
         lexi.efforts.continue_attempt("More", repo=str(repo))
     assert lexi.efforts.budget(None, repo=str(repo))["budget_usd"] is None
+
+
+def test_efforts_design_discussed_written_approved(home, tmp_path):
+    # The agents discuss it, the editor writes the doc, you approve it, and
+    # the attempt starts from it.
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    fixtures = Path(__file__).resolve().parents[2] / "lexi-cli-rs" / "tests" / "fixtures"
+    py = Path(sys.executable).as_posix()
+    (home / "agents").mkdir()
+    (home / "agents" / "agents.yaml").write_text(
+        f"agents:\n  claude-code:\n    command: ['{py}', '{(fixtures / 'fake_claude.py').as_posix()}']\n"
+        f"  codex:\n    command: ['{py}', '{(fixtures / 'fake_codex.py').as_posix()}']\n"
+    )
+    repo = tmp_path / "app"
+    repo.mkdir()
+    (repo / "README.md").write_text("# App\n")
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("core.autocrlf", "false"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    git("add", "-A")
+    git("commit", "-q", "-m", "start")
+
+    e = lexi.efforts.start("Add b\nWRITE b.txt two", repo=str(repo), agent="codex", run=False, trust=True)
+    e = lexi.efforts.design(
+        "One file.\nWRITE docs/design/add-b.md Plan: one file",
+        repo=str(repo),
+        agents=["claude-code", "codex"],
+        editor="codex",
+    )
+    assert e["design"]["text"].strip() == "Plan: one file (codex)"
+    assert [m["from"] for m in e["design"]["thread"]] == ["you", "claude-code", "codex", "codex"]
+    with pytest.raises(lexi.LexiError, match="isn't approved"):
+        lexi.efforts.implement(repo=str(repo))
+    e = lexi.efforts.approve_design(repo=str(repo))
+    commit = e["design"]["approved"]["commit"]
+    e = lexi.efforts.implement(repo=str(repo))
+    a = e["attempts"][0]
+    assert a["base"] == commit and a["paths"] == ["b.txt"]
