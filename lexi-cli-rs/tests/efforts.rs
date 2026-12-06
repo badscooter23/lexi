@@ -1124,3 +1124,149 @@ async fn triage_recommends_a_shape_solo_review_is_reviewed_and_a_budget_stops_it
         (&json!("solo"), &json!("codex"))
     );
 }
+
+#[tokio::test]
+async fn a_design_is_discussed_written_approved_and_the_attempts_start_from_it() {
+    let env = setup();
+    let name = "rework-the-parser-big-design";
+    let doc = format!("docs/design/{name}.md");
+    let design = format!("lexi/{name}/design");
+
+    // Triage says it needs a design: --yes takes the shape, and the agents
+    // discuss it first.
+    let o = lexi_run(
+        &env,
+        &[
+            "effort",
+            "start",
+            "Rework the parser BIG DESIGN\nWRITE a.txt one",
+            "--yes",
+        ],
+        &[],
+    )
+    .await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("It needs a design first"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(
+        stdout(&o).contains("── claude-code ──") && stdout(&o).contains("── codex ──"),
+        "{}",
+        stdout(&o)
+    );
+    assert!(stdout(&o).contains("(not written yet)"), "{}", stdout(&o));
+    let e = ok(&env, &["effort", "show"]).await;
+    assert_eq!(e["design"]["participants"], json!(["claude-code", "codex"]));
+    assert_eq!(e["design"]["editor"], "claude-code");
+    for a in e["attempts"].as_array().unwrap() {
+        assert_eq!(a["task"], Value::Null, "nothing's implemented yet: {a}");
+    }
+    let err = fails(&env, &["effort", "implement"]).await;
+    assert!(err.contains("design isn't approved yet"), "{err}");
+    let err = fails(&env, &["effort", "design", "--approve"]).await;
+    assert!(err.contains(&format!("there's no {doc}")), "{err}");
+
+    // Your message: each agent sees it (and the replies before its own),
+    // only reading; then the editor writes the doc on the design branch.
+    let before = lines(&env.agent_log).len();
+    let msg = format!("Two passes, please.\nWRITE {doc} Plan: two passes");
+    let e = ok(&env, &["effort", "design", &msg]).await;
+    let calls = lines(&env.agent_log)[before..].to_vec();
+    assert_eq!(calls.len(), 3, "two replies and an edit");
+    let (claude, codex, editor) = (&calls[0], &calls[1], &calls[2]);
+    assert!(claude["argv"].to_string().contains("\"plan\""), "{claude}");
+    assert!(codex["argv"].to_string().contains("read-only"), "{codex}");
+    for c in [claude, codex] {
+        assert!(
+            c["stdin"].as_str().unwrap().contains("Two passes, please."),
+            "{c}"
+        );
+    }
+    assert!(
+        codex["stdin"]
+            .as_str()
+            .unwrap()
+            .contains("<message from=\"claude-code\">"),
+        "codex sees claude-code's reply: {codex}"
+    );
+    assert!(
+        editor["argv"].to_string().contains("acceptEdits"),
+        "{editor}"
+    );
+    assert_eq!(e["design"]["written"], true, "{}", e["design"]);
+    assert_eq!(
+        git(&env.repo, &["show", &format!("{design}:{doc}")]),
+        "Plan: two passes (claude)"
+    );
+    assert!(git(&env.repo, &["log", "-1", "--format=%B", &design])
+        .contains(&format!("Lexi-Effort: {name}")));
+    assert_eq!(
+        git(&env.repo, &["status", "--porcelain"]),
+        "",
+        "your working copy is untouched"
+    );
+    let o = lexi_run(&env, &["effort", "design", "--show"], &[]).await;
+    assert_eq!(stdout(&o).trim(), "Plan: two passes (claude)");
+    let kinds: Vec<&str> = e["design"]["thread"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["message", "reply", "reply", "edit", "message", "reply", "reply", "edit"]
+    );
+
+    // Approve: the attempts start from it.
+    let e = ok(&env, &["effort", "design", "--approve"]).await;
+    let approved = e["design"]["approved"]["commit"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(approved, git(&env.repo, &["rev-parse", &design]));
+    let err = fails(&env, &["effort", "design", "More"]).await;
+    assert!(err.contains("approved"), "{err}");
+    let before = lines(&env.agent_log).len();
+    let e = ok(&env, &["effort", "implement"]).await;
+    for a in e["attempts"].as_array().unwrap() {
+        assert_eq!(
+            (&a["base"], &a["paths"], &a["status"]),
+            (&json!(approved), &json!(["a.txt"]), &json!("done")),
+            "{a}"
+        );
+    }
+    for c in &lines(&env.agent_log)[before..] {
+        assert!(
+            c["stdin"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("The approved design for this change is {doc}")),
+            "{c}"
+        );
+    }
+
+    // The pull request carries the doc.
+    ok(&env, &["effort", "pick", "claude-code"]).await;
+    let r = ok(&env, &["effort", "ship", "--no-pr", "--yes"]).await;
+    let mut paths: Vec<String> = r["paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap().to_string())
+        .collect();
+    paths.sort();
+    assert_eq!(paths, ["a.txt".to_string(), doc.clone()]);
+    assert_eq!(
+        git(&env.remote, &["show", &format!("{name}:{doc}")]),
+        "Plan: two passes (claude)"
+    );
+
+    // Close and remove: the design branch and its tasks go too.
+    ok(&env, &["effort", "close"]).await;
+    assert_eq!(git(&env.repo, &["branch", "--list", "lexi/*"]), "");
+    ok(&env, &["effort", "rm", name]).await;
+    assert_eq!(ok(&env, &["agents", "tasks", "list"]).await, json!([]));
+}

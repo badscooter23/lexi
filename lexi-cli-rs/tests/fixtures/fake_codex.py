@@ -61,6 +61,7 @@ if "--sandbox" in args and args[args.index("--sandbox") + 1] == "workspace-write
     for i, line in enumerate(message.splitlines()):
         if line.startswith("WRITE "):
             _, name, text = line.split(" ", 2)
+            os.makedirs(os.path.dirname(os.path.join(os.getcwd(), name)), exist_ok=True)
             with open(os.path.join(os.getcwd(), name), "w", encoding="utf-8", newline="\n") as f:
                 f.write(text + " (codex)\n")
             out({"type": "item.completed", "item": {"id": f"w{i}", "type": "file_change",

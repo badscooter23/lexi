@@ -128,6 +128,14 @@ pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -
                 Ok(e) => e,
                 Err(err) => return io.fail(err),
             };
+            if e["triage"]["verdict"]["design"] == "needed" {
+                // A design first: the agents discuss it, and the editor
+                // writes the doc for you to approve.
+                if !io.json {
+                    let _ = writeln!(io.err, "It needs a design first: the agents discuss it.");
+                }
+                return timed(timeout, run_design(io, repo, Some(ename), json!({}))).await;
+            }
             implement_now(io, repo, e, timeout).await
         }
         EffortCmd::Implement {
@@ -191,6 +199,58 @@ pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -
                 }
             };
             timed(timeout, run).await
+        }
+        EffortCmd::Design {
+            text,
+            effort,
+            agents,
+            editor,
+            no_edit,
+            approve,
+            show,
+            timeout,
+        } => {
+            if approve {
+                return match efforts::approve_design(&repo, effort.as_deref()) {
+                    Ok(e) => {
+                        let d = &e["design"];
+                        io.result(
+                            format!(
+                                "Approved {} ({} on {}): lexi effort implement starts the attempts from it, and the pull request carries it.",
+                                scalar(d.get("doc")),
+                                short(d["approved"].get("commit")),
+                                scalar(d.get("branch"))
+                            ),
+                            e,
+                        )
+                    }
+                    Err(err) => io.fail(err),
+                };
+            }
+            if show {
+                return match efforts::get_effort(&repo, effort.as_deref()) {
+                    Ok(e) => match e["design"]["text"].as_str() {
+                        Some(t) => io.result(t.trim_end().to_string(), e["design"].clone()),
+                        None => io.fail("there's no design doc yet: lexi effort design \"…\""),
+                    },
+                    Err(err) => io.fail(err),
+                };
+            }
+            let message = if text.is_empty() {
+                None
+            } else {
+                match prompt_of(io, &text) {
+                    Ok(p) => Some(p),
+                    Err(code) => return code,
+                }
+            };
+            let spec = json!({
+                "message": message,
+                "agents": agents.as_deref().map(agent_list).unwrap_or_default(),
+                "editor": editor,
+                "edit": !no_edit,
+            });
+            timed(timeout, run_design(io, repo, effort, spec)).await
         }
         EffortCmd::Budget { usd, effort } => {
             let r = match usd.as_deref().map(str::trim) {
@@ -625,6 +685,56 @@ async fn implement_now(io: &mut Io<'_>, repo: String, e: Value, timeout: Option<
     }
 }
 
+/// One turn of the design discussion, its steps on stderr as they come;
+/// then each reply, and what the editor did.
+async fn run_design(io: &mut Io<'_>, repo: String, name: Option<String>, spec: Value) -> u8 {
+    let before = efforts::get_effort(&repo, name.as_deref())
+        .ok()
+        .and_then(|e| e["design"]["thread"].as_array().map(Vec::len))
+        .unwrap_or(0);
+    let json_mode = io.json;
+    let color = io.color;
+    let result = {
+        let err = &mut *io.err;
+        let on_event = |who: &str, ev: AgentEvent| {
+            if json_mode {
+                return;
+            }
+            if let Some(l) = step_line(&ev) {
+                let _ = writeln!(err, "{}", dim(&format!("› [{who}] {l}"), color));
+            }
+        };
+        efforts::design_turn(&repo, name.as_deref(), &spec, on_event).await
+    };
+    let e = match result {
+        Ok(e) => e,
+        Err(err) => return io.fail(err),
+    };
+    let d = e["design"].clone();
+    let mut human = String::new();
+    for m in d["thread"].as_array().into_iter().flatten().skip(before) {
+        if m["from"] == "you" {
+            continue;
+        }
+        human.push_str(&format!(
+            "── {}{} ──\n{}\n\n",
+            scalar(m.get("from")),
+            if m["kind"] == "edit" { " (editor)" } else { "" },
+            scalar(m.get("text")).trim()
+        ));
+    }
+    for w in d["warnings"].as_array().into_iter().flatten() {
+        human.push_str(&format!("warning: {}\n", scalar(Some(w))));
+    }
+    human.push_str(&format!(
+        "The doc: {} on {}{}. Next: lexi effort design \"…\" to discuss more, --show to read it, --approve when it's right.",
+        scalar(d.get("doc")),
+        scalar(d.get("branch")),
+        if d["written"] == true { "" } else { " (not written yet)" }
+    ));
+    io.result(human, e)
+}
+
 /// Size the effort, its steps on stderr as they come.
 async fn run_triage(
     io: &mut Io<'_>,
@@ -1016,6 +1126,33 @@ fn effort_text(e: &Value) -> String {
         out.push_str("No shape yet: lexi effort implement (the recommendation), or --solo | --review-by AGENT | --compete A,B\n");
     } else if e["shape"] == "solo_review" {
         out.push_str(&format!("Reviewer: {}\n", scalar(e.get("reviewer"))));
+    }
+    let d = &e["design"];
+    if d.is_object() {
+        out.push_str(&format!(
+            "Design: {} on {} — {}, {} message(s){}\n",
+            scalar(d.get("doc")),
+            scalar(d.get("branch")),
+            if d["approved"].is_object() {
+                "approved"
+            } else if d["written"] == true {
+                "written, not approved yet"
+            } else {
+                "being discussed"
+            },
+            d["thread"].as_array().map_or(0, Vec::len),
+            match d["participants"].as_array() {
+                Some(p) => format!(
+                    " ({}; editor {})",
+                    p.iter()
+                        .map(|x| scalar(Some(x)))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    scalar(d.get("editor"))
+                ),
+                None => String::new(),
+            }
+        ));
     }
     out.push_str(&format!(
         "Cost: {}\n",
