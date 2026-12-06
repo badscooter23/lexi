@@ -830,23 +830,8 @@ async fn provider_check(body: Value) -> Result<Value, String> {
 /// `POST /api/open-url` `{url}` — open a web page in the default browser
 /// (http and https only).
 fn open_url(body: Value) -> Result<Value, String> {
-    use std::process::Command;
-    let url = body
-        .get("url")
-        .and_then(Value::as_str)
-        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-        .filter(|u| !u.chars().any(|c| c.is_whitespace() || c.is_control()))
-        .ok_or_else(|| "only http(s) links can be opened".to_string())?;
-    let status = if cfg!(target_os = "macos") {
-        Command::new("open").arg(url).status()
-    } else if cfg!(target_os = "windows") {
-        Command::new("rundll32")
-            .args(["url.dll,FileProtocolHandler", url])
-            .status()
-    } else {
-        Command::new("xdg-open").arg(url).status()
-    };
-    status.map_err(|e| e.to_string())?;
+    let url = body.get("url").and_then(Value::as_str).unwrap_or_default();
+    crate::links::open_url(url)?;
     Ok(json!({}))
 }
 
@@ -2069,6 +2054,15 @@ pub(crate) mod tests {
         let html = include_str!("../frontend/index.html");
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("frontend");
         let mut missing = Vec::new();
+        let stylesheets = html
+            .split("<link rel=\"stylesheet\" href=\"")
+            .skip(1)
+            .map(|p| &p[..p.find('"').unwrap_or(0)]);
+        for src in stylesheets {
+            if !dir.join(src).is_file() {
+                missing.push(src.to_string());
+            }
+        }
         for part in html.split("src=\"").skip(1) {
             let src = &part[..part.find('"').unwrap_or(0)];
             let dynamic = src.contains("${") || src.contains(':') || src.is_empty();

@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Lexi Code</title>
+  <link rel="stylesheet" href="common/lexi-ui.css">
   <style>
     /* The Studio's Dark Cyan, and a light scheme that follows the OS. */
     :root {
@@ -13,6 +14,8 @@
       --input-bg: #0c1a2e;
       --muted: #8badc4;
       --accent: #06b6d4;
+      --accent-2: #22d3ee;
+      --on-accent: #ffffff;
       --text: #e0f2fe;
       --border: #164e63;
       --success: #22c55e;
@@ -29,6 +32,7 @@
         --input-bg: #f8fafc;
         --muted: #52677d;
         --accent: #0e7490;
+        --accent-2: #0e7490;
         --text: #0f172a;
         --border: #cbd5e1;
       }
@@ -40,9 +44,9 @@
     .btn { border: 1px solid var(--border); background: var(--card); border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 0.9rem; }
     .btn:hover { border-color: var(--accent); }
     .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent, #fff); font-weight: 600; }
+    .btn-ghost { background: none; }
     .btn-danger { border-color: var(--danger); color: var(--danger); }
     .btn[disabled] { opacity: 0.5; cursor: default; }
-    .link-btn { background: none; border: none; color: var(--accent); cursor: pointer; padding: 0; font-size: 0.85rem; }
     input, textarea, select { font: inherit; color: var(--text); background: var(--input-bg); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; }
     textarea { width: 100%; resize: vertical; min-height: 70px; }
     .muted { color: var(--muted); }
@@ -52,10 +56,8 @@
     header .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; }
     header .brand img { height: 28px; }
     header .spacer { flex: 1; }
-    .status { font-size: 0.9rem; color: var(--muted); max-width: 50vw; text-align: right; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .status[data-tone="success"] { color: var(--success); }
-    .status[data-tone="error"] { color: var(--danger); }
-    .status[data-tone="warn"] { color: var(--warning); }
+    header .msg-area { min-width: 200px; max-width: min(520px, 50vw); }
+    header .status { font-size: 0.9rem; }
 
     main { flex: 1; display: grid; grid-template-columns: 280px 1fr; min-height: 0; }
     .rail { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
@@ -106,15 +108,11 @@
     .turn-foot { font-size: 0.8rem; color: var(--muted); margin-top: 6px; }
     .continue { margin-top: 12px; }
 
-    dialog { border: 1px solid var(--border); border-radius: 12px; background: var(--card); color: var(--text); padding: 0; min-width: 420px; max-width: min(900px, 92vw); }
-    dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
-    dialog .d-head { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); }
-    dialog .d-head h3 { margin: 0; font-size: 1rem; }
-    dialog .d-body { padding: 14px 16px; max-height: 70vh; overflow: auto; }
-    dialog .d-error { color: var(--danger); padding: 0 16px; font-size: 0.9rem; }
-    dialog .d-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); }
-    dialog label { display: block; font-size: 0.88rem; margin: 10px 0 4px; }
-    dialog .hint { font-size: 0.82rem; color: var(--muted); }
+    /* Dialogs are the shared ones (common/lexi-ui.css); these are Lexi Code's. */
+    dialog.lexi-dialog.medium { width: min(880px, calc(100vw - 32px)); }
+    .lexi-dialog-body { padding-top: 10px; }
+    .lexi-dialog-body label { display: block; font-size: 0.88rem; margin: 10px 0 4px; }
+    .lexi-dialog-body .hint { font-size: 0.82rem; color: var(--muted); }
     table.data { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
     table.data th, table.data td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
     .warn-text { color: var(--warning); }
@@ -178,8 +176,7 @@
     .ranking li { margin-bottom: 6px; }
     .ranking li.best > strong { color: var(--accent); }
     .turn-changes { font-size: 0.82rem; color: var(--muted); margin-top: 6px; }
-    dialog.wide { width: 94vw; max-width: 1300px; }
-    dialog.wide .d-body { max-height: 78vh; }
+    dialog.lexi-dialog.wide { width: min(1300px, 94vw); }
     .diffview .d-split { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 10px; margin-top: 10px; min-height: 0; }
     .diffview .d-files { display: flex; flex-direction: column; gap: 2px; max-height: 66vh; overflow: auto; }
     .d-file { display: flex; gap: 6px; align-items: baseline; text-align: left; background: none; border: 1px solid transparent; border-radius: 6px; padding: 4px 6px; cursor: pointer; font-size: 0.8rem; }
@@ -210,15 +207,16 @@
     .theme-swatch { height: 34px; border-radius: 6px; margin-bottom: 4px; }
     .theme-card .theme-label { font-size: 0.8rem; }
 
-    #tip { position: fixed; z-index: 100; pointer-events: none; max-width: 360px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 0.82rem; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); }
-    #tip .cli { display: block; margin-top: 4px; font-family: var(--mono); font-size: 0.76rem; color: var(--muted); }
   </style>
 </head>
 <body>
   <header>
     <div class="brand"><img src="lexi-mark.png" alt=""><span>Lexi Code</span></div>
     <div class="spacer"></div>
-    <div class="status" id="status" data-tone="muted">Ready</div>
+    <div class="msg-area">
+      <button type="button" class="status" id="status" data-cmd="none" data-tone="muted" aria-live="polite" data-tip="Lexi Code's messages: what it just did. Click to see the recent ones.">Ready</button>
+      <div class="msg-log" id="msgLog" hidden></div>
+    </div>
     <button type="button" class="btn" id="settingsBtn" data-cmd="settings" data-tip="Settings: how many agents run at once, what's kept, your editor, the folders agents may work in, and the theme">Settings</button>
     <button type="button" class="btn" id="agentsBtn" data-cmd="agents-list" data-tip="The coding agents: whether each is installed and signed in, and how it's set up">⚙ Agents</button>
   </header>
@@ -287,9 +285,9 @@
       <div id="effortView" hidden></div>
     </section>
   </main>
-  <div id="tip" hidden></div>
-  <script src="vendor/marked.umd.js"></script>
-  <script src="vendor/purify.min.js"></script>
+  <script src="common/vendor/marked.umd.js"></script>
+  <script src="common/vendor/purify.min.js"></script>
+  <script src="common/lexi-ui.js"></script>
   <script type="module" src="app.js"></script>
 </body>
 </html>

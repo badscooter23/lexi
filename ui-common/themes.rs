@@ -1,12 +1,12 @@
-//! The GUI themes, shared by the Studio and Lexi Code (which includes this
+//! The GUI themes, shared by the Studio and Lexi Code (each includes this
 //! file with `#[path]`): `themes.json` in the Lexi home, seeded from the
-//! shipped `lexi-desktop/themes.json`; the choice is `theme` in config.json.
+//! shipped `ui-common/themes.json`; the choice is `theme` in config.json.
 
 use serde_json::{json, Value};
 
 /// The shipped GUI themes; copied to `themes.json` in the Lexi home on first
 /// use, where the user can edit them.
-const SHIPPED_THEMES: &str = include_str!("../themes.json");
+const SHIPPED_THEMES: &str = include_str!("themes.json");
 
 /// The themes shipped before `themes.json` recorded `offered`.
 const THEMES_BEFORE_OFFERED: &[&str] = &["dark-cyan", "dark-purple", "nvidia-dark", "nvidia-light"];
