@@ -795,15 +795,41 @@ lexi effort judge [OPTIONS]
 - `-e, --effort` — The effort (default: the most recently used open one)
 - `--judge` — The judge: a model, PROVIDER[#KEY][:MODEL] (default: .lexi.yaml's judge, else the last one)
 
+#### `effort review`
+
+Have this round's agents review each other's attempts (reading only); the judge and a synthesis read the reviews
+
+```
+lexi effort review [OPTIONS]
+```
+
+- `-e, --effort` — The effort (default: the most recently used open one)
+- `--agents` — Only these reviewers (`a,b`; default: every attempt's agent)
+- `--timeout` — The longest an agent may go without printing anything, in seconds (0 = no limit)
+
+#### `effort synthesize`
+
+A synthesis: an agent starts from the best attempt and folds in what's better in the others (an attempt like the rest, `synth`)
+
+```
+lexi effort synthesize [OPTIONS]
+```
+
+- `-e, --effort` — The effort (default: the most recently used open one)
+- `--by` — Who writes it (default: the best attempt's agent)
+- `--from` — The attempt it starts from (default: the judge's best, else the one picked)
+- `--timeout` — The longest the agent may go without printing anything, in seconds (0 = no limit)
+
 #### `effort pick`
 
-Pick the attempt that becomes the pull request
+Pick the attempt that becomes the pull request (an agent, or `synth`), or a branch of yours
 
 ```
-lexi effort pick [OPTIONS] <AGENT>
+lexi effort pick [OPTIONS] [AGENT]
 ```
 
-- `<AGENT>` — Its agent
+- `<AGENT>` — The attempt: its agent, or `synth`
+- `--branch` — Use a branch of yours instead (you combined the attempts by hand); Lexi never changes or deletes it
 - `-e, --effort` — The effort (default: the most recently used open one)
 
 #### `effort round`

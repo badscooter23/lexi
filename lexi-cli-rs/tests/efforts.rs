@@ -772,3 +772,178 @@ async fn agents_compete_are_checked_judged_picked_shipped_and_go_another_round()
     assert_eq!(git(&env.repo, &["branch", "--list", "lexi/*"]), "");
     assert!(!env.repo.join(".git/lexi/worktrees/add-a").exists());
 }
+
+#[tokio::test]
+async fn agents_review_each_other_a_synthesis_competes_and_your_branch_can_win() {
+    let env = setup();
+    let server = MockServer::start().await;
+    let verdict = r#"{"ranking": ["A", "B"], "best": "A", "reasons": {"A": "solid", "B": "weaker"}, "scores": {"A": 8, "B": 6}}"#;
+    Mock::given(method("POST"))
+        .and(path("/j/messages"))
+        .respond_with(messages_sse(verdict))
+        .mount(&server)
+        .await;
+    std::fs::write(
+        env.home.path().join("providers/providers-config.yaml"),
+        format!(
+            "providers:\n  j:\n    url: {}/j\n    api: messages\n    api_key: k\n    default_model: j-model\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    ok(
+        &env,
+        &[
+            "effort",
+            "start",
+            "Add a\nWRITE a.txt one",
+            "--compete",
+            "claude-code,codex",
+            "--yes",
+        ],
+    )
+    .await;
+    let before = lines(&env.agent_log).len();
+
+    // Cross-review: each agent reads the other's work (only reading), under
+    // the round's letters.
+    let o = lexi_run(&env, &["effort", "review"], &[]).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("reviews the others"), "{}", stdout(&o));
+    let e = ok(&env, &["effort", "show"]).await;
+    let letters = e["letters"]["1"].as_object().unwrap().clone();
+    assert_eq!(letters.len(), 2);
+    let letter_of = |id: &str| {
+        letters
+            .iter()
+            .find(|(_, v)| *v == id)
+            .map(|(k, _)| k.clone())
+            .unwrap()
+    };
+    let reviews = e["reviews"].as_array().unwrap();
+    assert_eq!(reviews.len(), 2);
+    for rv in reviews {
+        assert_eq!(rv["status"], "done", "{rv}");
+        assert_eq!(
+            rv["letter"],
+            json!(letter_of(rv["reviewer"].as_str().unwrap()))
+        );
+    }
+    let calls: Vec<Value> = lines(&env.agent_log)[before..].to_vec();
+    assert_eq!(calls.len(), 2);
+    for c in &calls {
+        let argv = c["argv"].to_string();
+        assert!(
+            argv.contains("\"plan\"") || argv.contains("read-only"),
+            "only reading: {argv}"
+        );
+        let told = c["stdin"].as_str().unwrap_or_default();
+        let (mine, theirs) = if argv.contains("\"plan\"") {
+            ("+one (claude)", "+one (codex)")
+        } else {
+            ("+one (codex)", "+one (claude)")
+        };
+        assert!(told.contains(theirs) && !told.contains(mine), "{told}");
+        assert!(told.contains("Your own attempt is"), "{told}");
+    }
+    // A review's task stays with the effort.
+    let rtask = reviews[0]["task"].as_str().unwrap().to_string();
+    assert!(fails(&env, &["agents", "tasks", "rm", &rtask])
+        .await
+        .contains("attempt of the effort"));
+
+    // The judge reads the reviews; its letters are the reviews' letters.
+    let j = ok(&env, &["effort", "judge", "--judge", "j"]).await;
+    assert_eq!(j["labels"], json!(letters));
+    let sent =
+        String::from_utf8_lossy(&server.received_requests().await.unwrap()[0].body).to_string();
+    assert!(sent.contains("<review by="), "{sent}");
+    let best = j["best"].as_str().unwrap().to_string();
+
+    // A synthesis starts from the judge's best, by its agent, and gets the
+    // others' work, the reviews and the judge's notes.
+    let o = lexi_run(&env, &["effort", "synthesize"], &[]).await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    let e = ok(&env, &["effort", "show"]).await;
+    let synth = e["attempts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "synth")
+        .cloned()
+        .unwrap();
+    let best_head = git(&env.repo, &["rev-parse", &format!("lexi/add-a/{best}")]);
+    assert_eq!(
+        (
+            &synth["agent"],
+            &synth["from"],
+            &synth["branch"],
+            &synth["base"],
+            &synth["status"]
+        ),
+        (
+            &json!(best),
+            &json!(best),
+            &json!("lexi/add-a/synth"),
+            &json!(best_head),
+            &json!("done")
+        ),
+        "{synth}"
+    );
+    let told = lines(&env.agent_log).last().unwrap()["stdin"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let start = format!("This branch starts from attempt {}", letter_of(&best));
+    for w in [start.as_str(), "<review by=", "<judge>", "> Add a"] {
+        assert!(told.contains(w), "{w}: {told}");
+    }
+    let e2 = fails(&env, &["effort", "synthesize"]).await;
+    assert!(e2.contains("has a synthesis already"), "{e2}");
+    // It's an attempt like the others: it gets a letter, and can be picked.
+    let e = ok(&env, &["effort", "pick", "synth"]).await;
+    assert_eq!(e["result"]["branch"], "lexi/add-a/synth");
+    assert_eq!(
+        e["letters"]["1"].as_object().map(|m| m.len()),
+        Some(2),
+        "letters come when needed"
+    );
+
+    // Or a branch of yours, combined by hand.
+    let e2 = fails(&env, &["effort", "pick", "--branch", "lexi/add-a/codex"]).await;
+    assert!(e2.contains("one of the effort's own branches"), "{e2}");
+    let tree = git(&env.repo, &["rev-parse", "main^{tree}"]);
+    let lone = git(&env.repo, &["commit-tree", &tree, "-m", "unrelated"]);
+    git(&env.repo, &["branch", "elsewhere", &lone]);
+    let e2 = fails(&env, &["effort", "pick", "--branch", "elsewhere"]).await;
+    assert!(e2.contains("doesn't carry on from"), "{e2}");
+    git(&env.repo, &["branch", "mine", "lexi/add-a/codex"]);
+    let e = ok(&env, &["effort", "pick", "--branch", "mine"]).await;
+    assert_eq!(
+        (&e["result"]["attempt"], &e["result"]["branch"]),
+        (&json!("yours"), &json!("mine"))
+    );
+    let r = ok(&env, &["effort", "ship", "--yes"]).await;
+    assert_eq!(r["agent"], "yours");
+    let body = lines(&env.gh_log)[0]["body"].as_str().unwrap().to_string();
+    assert!(
+        body.contains("your branch (picked)") && body.contains("a synthesis by"),
+        "{body}"
+    );
+    let shipped = git(&env.remote, &["log", "-1", "--format=%B", "add-a"]);
+    assert!(
+        shipped.contains("Co-authored-by: Claude <noreply@anthropic.com>"),
+        "the agents' work is in it: {shipped}"
+    );
+
+    // Closing never touches your branch; removing forgets the reviews' tasks.
+    ok(&env, &["effort", "close"]).await;
+    assert_eq!(git(&env.repo, &["branch", "--list", "lexi/*"]), "");
+    assert!(
+        !git(&env.repo, &["branch", "--list", "mine"]).is_empty(),
+        "your branch stays"
+    );
+    ok(&env, &["effort", "rm", "add-a"]).await;
+    let left = ok(&env, &["agents", "tasks", "list"]).await;
+    assert_eq!(left, json!([]), "{left}");
+}

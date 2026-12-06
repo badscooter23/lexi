@@ -571,6 +571,13 @@ def test_efforts_compete_check_pick(home, tmp_path):
     cmd = f"\"{py}\" -c \"import sys; sys.exit(0 if 'codex' in open('a.txt').read() else 1)\""
     r = lexi.efforts.check(repo=str(repo), command=cmd)
     assert {c["agent"]: c["status"] for c in r["checks"]} == {"claude-code": "fail", "codex": "pass"}
+    e = lexi.efforts.review(repo=str(repo))
+    assert sorted(rv["reviewer"] for rv in e["reviews"]) == ["claude-code", "codex"]
+    e = lexi.efforts.synthesize(repo=str(repo), from_="codex", by="claude-code")
+    synth = [a for a in e["attempts"] if a["id"] == "synth"][0]
+    assert synth["from"] == "codex" and synth["branch"] == "lexi/add-a/synth"
+    with pytest.raises(ValueError):
+        lexi.efforts.pick(repo=str(repo))
     lexi.efforts.pick("codex", repo=str(repo))
     r = lexi.efforts.ship(repo=str(repo), pr=False)
     assert r["agent"] == "codex"

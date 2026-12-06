@@ -716,6 +716,7 @@ pub(crate) enum EffortTurn {
     Implement,
     Continue(String),
     Round(Value),
+    Synthesize(Value),
 }
 
 /// Run a turn, its steps on stderr and its answer on stdout as they come;
@@ -783,6 +784,9 @@ pub(crate) async fn run_turn(io: &mut Io<'_>, turn: Turn) -> u8 {
                     EffortTurn::Round(spec) => {
                         efforts::next_round(&repo, name.as_deref(), &spec, one).await
                     }
+                    EffortTurn::Synthesize(spec) => {
+                        efforts::synthesize(&repo, name.as_deref(), &spec, one).await
+                    }
                 };
                 e.and_then(|e| {
                     let a = e["attempts"]
@@ -790,7 +794,12 @@ pub(crate) async fn run_turn(io: &mut Io<'_>, turn: Turn) -> u8 {
                         .and_then(|list| {
                             list.iter()
                                 .rev()
-                                .find(|a| agent.as_deref().is_some_and(|n| a["agent"] == n))
+                                .find(|a| agent.as_deref().is_some_and(|n| a["id"] == n))
+                                .or_else(|| {
+                                    list.iter()
+                                        .rev()
+                                        .find(|a| agent.as_deref().is_some_and(|n| a["agent"] == n))
+                                })
                                 .or(list.first())
                         })
                         .cloned()

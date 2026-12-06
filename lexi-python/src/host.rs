@@ -1184,6 +1184,38 @@ fn _admin<'py>(py: Python<'py>, op: &str, args: &Bound<'py, PyAny>) -> PyResult<
                 .await
             })?
         }
+        "efforts.review" => {
+            let repo = a.opt_str("repo").unwrap_or(".").to_string();
+            let name = a.opt_str("name").map(String::from);
+            let spec = Value::Object(a.map("spec"));
+            let timeout = a.0.get("timeout").and_then(Value::as_u64);
+            block_on(py, async move {
+                timed(
+                    timeout,
+                    lexi_host::efforts::cross_review(&repo, name.as_deref(), &spec, |_, _| {}),
+                )
+                .await
+            })?
+        }
+        "efforts.synthesize" => {
+            let repo = a.opt_str("repo").unwrap_or(".").to_string();
+            let name = a.opt_str("name").map(String::from);
+            let spec = Value::Object(a.map("spec"));
+            let timeout = a.0.get("timeout").and_then(Value::as_u64);
+            block_on(py, async move {
+                timed(
+                    timeout,
+                    lexi_host::efforts::synthesize(&repo, name.as_deref(), &spec, |_, _| {}),
+                )
+                .await
+            })?
+        }
+        "efforts.use_branch" => lexi_host::efforts::use_branch(
+            a.opt_str("repo").unwrap_or("."),
+            a.opt_str("name"),
+            a.str("branch")?,
+        )
+        .map_err(e)?,
         "efforts.list" => {
             json!(lexi_host::efforts::list_efforts(a.opt_str("repo").unwrap_or(".")).map_err(e)?)
         }

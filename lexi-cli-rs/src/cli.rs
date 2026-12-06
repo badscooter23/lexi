@@ -346,10 +346,48 @@ pub enum EffortCmd {
         #[arg(long)]
         judge: Option<String>,
     },
-    /// Pick the attempt that becomes the pull request.
+    /// Have this round's agents review each other's attempts (reading only);
+    /// the judge and a synthesis read the reviews.
+    Review {
+        /// The effort (default: the most recently used open one).
+        #[arg(long, short = 'e')]
+        effort: Option<String>,
+        /// Only these reviewers (`a,b`; default: every attempt's agent).
+        #[arg(long, value_name = "A,B")]
+        agents: Option<String>,
+        /// The longest an agent may go without printing anything, in
+        /// seconds (0 = no limit).
+        #[arg(long, value_name = "SECS")]
+        timeout: Option<u64>,
+    },
+    /// A synthesis: an agent starts from the best attempt and folds in
+    /// what's better in the others (an attempt like the rest, `synth`).
+    Synthesize {
+        /// The effort (default: the most recently used open one).
+        #[arg(long, short = 'e')]
+        effort: Option<String>,
+        /// Who writes it (default: the best attempt's agent).
+        #[arg(long, value_name = "AGENT")]
+        by: Option<String>,
+        /// The attempt it starts from (default: the judge's best, else the
+        /// one picked).
+        #[arg(long, value_name = "ATTEMPT")]
+        from: Option<String>,
+        /// The longest the agent may go without printing anything, in
+        /// seconds (0 = no limit).
+        #[arg(long, value_name = "SECS")]
+        timeout: Option<u64>,
+    },
+    /// Pick the attempt that becomes the pull request (an agent, or
+    /// `synth`), or a branch of yours.
     Pick {
-        /// Its agent.
-        agent: String,
+        /// The attempt: its agent, or `synth`.
+        #[arg(required_unless_present = "branch")]
+        agent: Option<String>,
+        /// Use a branch of yours instead (you combined the attempts by
+        /// hand); Lexi never changes or deletes it.
+        #[arg(long, conflicts_with = "agent")]
+        branch: Option<String>,
         /// The effort (default: the most recently used open one).
         #[arg(long, short = 'e')]
         effort: Option<String>,
