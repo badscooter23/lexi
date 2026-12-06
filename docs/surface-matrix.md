@@ -79,6 +79,7 @@ not enforced). The wheel's engine functions (`lexi.compose_request_body`, …) w
 | List / show agent tasks | `list_tasks`, `get_task`, `latest_task_id` | `agents tasks list`, `agents tasks show` | `lexi.agents.tasks`, `lexi.agents.task` | — |
 | Delete agent tasks (named, or older than a date) | `remove_tasks` | `agents tasks rm` | `lexi.agents.remove_tasks` | — |
 | Put a copy task's changes into your folder (git apply, uncommitted) | `apply_task` | `agents tasks apply` | `lexi.agents.apply` | — |
+| A copy task's changes, file by file (the whole task or one turn) | `task_diff` | `agents tasks diff` | `lexi.agents.diff` | — |
 | Give the same task to several agents, and have a model judge them | `compare_agents`, `judge_comparison` | `agents compare`, `agents judge` | `lexi.agents.compare`, `lexi.agents.judge` | — |
 | List / show / delete comparisons | `list_comparisons`, `get_comparison`, `latest_comparison_id`, `remove_comparisons` | `agents comparisons list`, `agents comparisons show`, `agents comparisons rm` | `lexi.agents.comparisons`, `lexi.agents.comparison`, `lexi.agents.remove_comparisons` | — |
 | The folders of yours agents may work in | `trusted_folders`, `is_trusted`, `trust_folder`, `untrust_folder` | `agents trusted`, `agents trust`, `agents untrust` | `lexi.agents.trusted`, `lexi.agents.is_trusted`, `lexi.agents.trust`, `lexi.agents.untrust` | — |
@@ -89,6 +90,7 @@ not enforced). The wheel's engine functions (`lexi.compose_request_body`, …) w
 | Give an effort's agent more to do (its own conversation, in its worktree) | `continue_attempt` | `effort continue` | `lexi.efforts.continue_attempt` | — |
 | List / show a repository's efforts | `list_efforts`, `get_effort` | `effort list`, `effort show` | `lexi.efforts.list`, `lexi.efforts.show` | — |
 | Check an effort's attempts: the repository's check in each worktree, and whether each merges cleanly | `check_attempts` | `effort check` | `lexi.efforts.check` | — |
+| An attempt's changes, file by file (against the base, or against another attempt) | `effort_diff` | `effort diff` | `lexi.efforts.diff` | — |
 | Have an effort's agents review each other's attempts (reading only) | `cross_review` | `effort review` | `lexi.efforts.review` | — |
 | A synthesis: an agent starts from the best attempt and folds in what's better in the others | `synthesize` | `effort synthesize` | `lexi.efforts.synthesize` | — |
 | Use a branch of yours (combined by hand) as an effort's result | `use_branch` | `effort pick` (with --branch) | `lexi.efforts.pick` | — |

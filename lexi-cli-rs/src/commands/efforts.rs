@@ -415,6 +415,25 @@ pub(crate) async fn run(io: &mut Io<'_>, repo: Option<String>, cmd: EffortCmd) -
                 Err(e) => io.fail(e),
             }
         }
+        EffortCmd::Diff {
+            attempt,
+            against,
+            effort,
+        } => match efforts::effort_diff(
+            &repo,
+            effort.as_deref(),
+            attempt.as_deref(),
+            against.as_deref(),
+        ) {
+            Ok(d) => {
+                let head = match d["against"].as_str() {
+                    Some(o) => format!("{} against {o}", scalar(d.get("attempt"))),
+                    None => format!("{}'s changes", scalar(d.get("attempt"))),
+                };
+                io.result(super::agents::diff_text(&head, &d), d)
+            }
+            Err(e) => io.fail(e),
+        },
         EffortCmd::Pick {
             agent,
             branch,

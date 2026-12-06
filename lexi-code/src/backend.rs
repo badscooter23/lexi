@@ -27,6 +27,21 @@
 //!   `/api/efforts/budget` `{repo, name, usd}`, `/api/efforts/close` `{repo,
 //!   name, keep}`, `/api/efforts/rm` `{repo, name}`.
 //!
+//! C3 (the rest of the effort view, and copy tasks):
+//! - `POST /api/efforts/diff` `{repo, name, attempt?, against?}` — an
+//!   attempt's changes file by file (`efforts::effort_diff`);
+//! - `POST /api/efforts/check` `{repo, name}` — which check would run (a dry
+//!   run; the check itself runs through [`effort_run`]);
+//! - `POST /api/efforts/approve` `{repo, name}` — approve the design;
+//! - `POST /api/efforts/use-branch` `{repo, name, branch}` — your branch is
+//!   the result;
+//! - `POST /api/tasks/diff` `{id, turn?}`, `POST /api/tasks/apply` `{id,
+//!   turn?, dry_run}` — a copy task's changes, and putting them in your
+//!   folder;
+//! - `POST /api/open` `{path, with: files | editor}` — a worktree, a task's
+//!   folder or a repository in your file manager or editor (`code_editor` in
+//!   config.json: a command, default VS Code).
+//!
 //! Tasks run through [`task_run`] / [`task_continue`], and an effort's
 //! agents through [`effort_run`] (streamed).
 
@@ -112,6 +127,39 @@ pub async fn handle(method: &str, path: &str, body: Option<Value>) -> Result<Val
         ("POST", "/api/efforts/rm") => {
             efforts::remove_efforts(text(&b, "repo")?, &[text(&b, "name")?.to_string()]).map_err(e)
         }
+        ("POST", "/api/efforts/diff") => efforts::effort_diff(
+            text(&b, "repo")?,
+            b["name"].as_str(),
+            b["attempt"].as_str(),
+            b["against"].as_str(),
+        )
+        .map_err(e),
+        ("POST", "/api/efforts/check") => efforts::check_attempts(
+            text(&b, "repo")?,
+            b["name"].as_str(),
+            &json!({ "dry_run": true }),
+        )
+        .await
+        .map_err(e),
+        ("POST", "/api/efforts/approve") => {
+            efforts::approve_design(text(&b, "repo")?, b["name"].as_str()).map_err(e)
+        }
+        ("POST", "/api/efforts/use-branch") => {
+            efforts::use_branch(text(&b, "repo")?, b["name"].as_str(), text(&b, "branch")?)
+                .map_err(e)
+        }
+        ("POST", "/api/tasks/diff") => agents::task_diff(
+            Some(text(&b, "id")?),
+            b["turn"].as_u64().map(|n| n as usize),
+        )
+        .map_err(e),
+        ("POST", "/api/tasks/apply") => agents::apply_task(
+            Some(text(&b, "id")?),
+            b["turn"].as_u64().map(|n| n as usize),
+            b["dry_run"] == true,
+        )
+        .map_err(e),
+        ("POST", "/api/open") => open_path(text(&b, "path")?, b["with"].as_str() == Some("editor")),
         _ => Err(format!("no such call: {method} {path}")),
     }
 }
@@ -213,11 +261,15 @@ fn repo_entry(top: &str) -> Value {
     out
 }
 
-/// Run an effort's agents, each event sent as JSON (with `who`: the
+/// Run a step of an effort, each agent event sent as JSON (with `who`: the
 /// attempt or role, e.g. `codex`, `claude-code triaging`) through `emit`:
-/// `req` is `{repo, name, what: triage | implement | continue, prompt?
-/// (continue), agent? (continue: one attempt; triage: who sizes it)}`.
-/// Returns the effort.
+/// `req` is `{repo, name, what, prompt?, agent?, spec?}` — `what` is
+/// `triage` (`agent`: who sizes it), `implement`, `continue` (`prompt`;
+/// `agent`: one attempt, else all), `design` (`spec`: `{message, agents,
+/// editor, edit}`), `check` (`spec`: `{command?, agent?}`), `review`
+/// (`spec`: `{agents?, reviewer?, address?}`), `judge` (`spec`: `{judge}`),
+/// `synthesize` (`spec`: `{by?, from?}`) or `round` (`spec`: `{prompt?,
+/// comments?, compete?, agents?}`). Returns the effort.
 pub async fn effort_run(req: Value, emit: impl Fn(Value)) -> Result<Value, String> {
     let repo = req["repo"].as_str().unwrap_or(".").to_string();
     let name = req["name"].as_str().map(String::from);
@@ -237,9 +289,123 @@ pub async fn effort_run(req: Value, emit: impl Fn(Value)) -> Result<Value, Strin
             let prompt = req["prompt"].as_str().unwrap_or_default();
             efforts::continue_attempt(&repo, name.as_deref(), agent.as_deref(), prompt, on).await
         }
+        "design" => efforts::design_turn(&repo, name.as_deref(), &req["spec"], on).await,
+        "review" => efforts::cross_review(&repo, name.as_deref(), &req["spec"], on).await,
+        "synthesize" => efforts::synthesize(&repo, name.as_deref(), &req["spec"], on).await,
+        "round" => efforts::next_round(&repo, name.as_deref(), &req["spec"], on).await,
+        "check" => match efforts::check_attempts(&repo, name.as_deref(), &req["spec"]).await {
+            Ok(_) => efforts::get_effort(&repo, name.as_deref()),
+            Err(e) => Err(e),
+        },
+        "judge" => {
+            let judge = req["spec"]["judge"]
+                .as_str()
+                .filter(|j| !j.trim().is_empty());
+            match efforts::judge_effort(&repo, name.as_deref(), judge).await {
+                Ok(_) => efforts::get_effort(&repo, name.as_deref()),
+                Err(e) => Err(e),
+            }
+        }
         other => return Err(format!("no such step: {other:?}")),
     };
     r.map_err(|e| e.to_string())
+}
+
+/// Whether `path` is one Lexi Code may open: in a repository you've opened
+/// (its worktrees are inside its `.git`), a folder agents may work in, or a
+/// task's own folder.
+fn may_open(path: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    let Some(p) = real(path) else {
+        return false;
+    };
+    let tasks = lexi_host::config::lexi_home().join("agents").join("tasks");
+    recent_repos()
+        .iter()
+        .map(PathBuf::from)
+        .chain(
+            agents::trusted_folders()
+                .unwrap_or_default()
+                .iter()
+                .map(PathBuf::from),
+        )
+        .chain(std::iter::once(tasks))
+        .filter_map(|r| real(&r))
+        .any(|r| p.starts_with(r))
+}
+
+/// Open a folder or file in your file manager (`with_editor` false) or
+/// your editor: `code_editor` in config.json (a command, a string or a
+/// list, given the path last), else VS Code.
+fn open_path(path: &str, with_editor: bool) -> Result<Value, String> {
+    let p = expand(path);
+    if !p.exists() {
+        return Err(format!("{} isn't there any more", p.display()));
+    }
+    if !may_open(&p) {
+        return Err(format!(
+            "{} isn't in a repository you've opened or a task's folder",
+            p.display()
+        ));
+    }
+    let mut argv: Vec<String> = if with_editor {
+        match lexi_host::config::load_config()
+            .ok()
+            .and_then(|c| c.get("code_editor").cloned())
+        {
+            Some(Value::String(s)) if !s.trim().is_empty() => {
+                s.split_whitespace().map(String::from).collect()
+            }
+            Some(Value::Array(a)) if !a.is_empty() => a
+                .iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect(),
+            _ if cfg!(target_os = "macos") => {
+                vec!["open".into(), "-b".into(), "com.microsoft.VSCode".into()]
+            }
+            _ => vec!["code".into()],
+        }
+    } else if cfg!(target_os = "macos") {
+        if p.is_dir() {
+            vec!["open".into()]
+        } else {
+            vec!["open".into(), "-R".into()]
+        }
+    } else if cfg!(windows) {
+        vec!["explorer".into()]
+    } else {
+        vec!["xdg-open".into()]
+    };
+    argv.push(p.to_string_lossy().to_string());
+    let mut cmd = std::process::Command::new(&argv[0]);
+    cmd.args(&argv[1..]).stdin(std::process::Stdio::null());
+    // macOS's `open` returns at once, and says when there's no such app.
+    if argv[0] == "open" {
+        let out = cmd.output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if with_editor {
+                format!("couldn't open your editor ({why}). Set code_editor in config.json, e.g. \"cursor\" or [\"open\", \"-a\", \"Zed\"]")
+            } else {
+                format!("couldn't open {}: {why}", p.display())
+            });
+        }
+        return Ok(json!({ "opened": p.to_string_lossy(), "editor": with_editor }));
+    }
+    cmd.stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            if with_editor {
+                format!(
+                    "couldn't start your editor ({}): {e}. Set code_editor in config.json, e.g. \"cursor\" or [\"open\", \"-a\", \"Zed\"]",
+                    argv[0]
+                )
+            } else {
+                format!("couldn't open {}: {e}", p.display())
+            }
+        })?;
+    Ok(json!({ "opened": p.to_string_lossy(), "editor": with_editor }))
 }
 
 /// A file of task `id` (one it made, in its folder of files): only files
@@ -334,9 +500,10 @@ pub(crate) mod tests {
         std::fs::write(
             home.path().join("agents/agents.yaml"),
             format!(
-                "agents:\n  claude-code:\n    command: ['{py}', '{}']\n  claude-code-acp:\n    command: ['{py}', '{}']\n",
+                "agents:\n  claude-code:\n    command: ['{py}', '{}']\n  claude-code-acp:\n    command: ['{py}', '{}']\n  codex:\n    command: ['{py}', '{}']\n",
                 fixture("fake_claude.py"),
-                fixture("fake_acp.py")
+                fixture("fake_acp.py"),
+                fixture("fake_codex.py")
             ),
         )
         .unwrap();
@@ -602,6 +769,236 @@ pub(crate) mod tests {
         )
         .await
         .is_err());
+    }
+
+    /// A repository of yours with one commit, opened and trusted: its top.
+    async fn opened_repo(dir: &Path) -> String {
+        let repo = dir.join("app");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("README.md"), "# App\n").unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        for (k, v) in [
+            ("user.name", "You"),
+            ("user.email", "you@example.com"),
+            ("core.autocrlf", "false"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(&repo, &["config", k, v]);
+        }
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "start"]);
+        let r = super::handle(
+            "POST",
+            "/api/repos/open",
+            Some(json!({ "path": repo.to_string_lossy() })),
+        )
+        .await
+        .unwrap();
+        let top = r["path"].as_str().unwrap().to_string();
+        super::handle("POST", "/api/trust", Some(json!({ "path": top })))
+            .await
+            .unwrap();
+        top
+    }
+
+    async fn call(path: &str, body: Value) -> Result<Value, String> {
+        super::handle("POST", path, Some(body)).await
+    }
+
+    async fn step(top: &str, name: &str, what: &str, spec: Value) -> Result<Value, String> {
+        super::effort_run(
+            json!({ "repo": top, "name": name, "what": what, "spec": spec }),
+            |_| {},
+        )
+        .await
+    }
+
+    /// C3: competing attempts' diffs (against the base, against each
+    /// other), the check, reviews, a synthesis and your own branch; a
+    /// design discussed and approved; a copy task's changes and Apply; and
+    /// Open refuses folders that aren't yours to show.
+    #[tokio::test]
+    async fn attempts_are_compared_and_converged_and_a_design_approved() {
+        let _env = ENV_LOCK.lock().await;
+        let _home = home();
+        let dir = tempfile::tempdir().unwrap();
+        let top = opened_repo(dir.path()).await;
+        let repo = Path::new(&top);
+
+        let e = call(
+            "/api/efforts/start",
+            json!({ "repo": top, "goal": "Add a\nWRITE a.txt one", "agents": ["claude-code", "codex"] }),
+        )
+        .await
+        .unwrap();
+        let name = e["name"].as_str().unwrap().to_string();
+        step(&top, &name, "implement", json!({})).await.unwrap();
+
+        // Diffs, file by file.
+        let d = call(
+            "/api/efforts/diff",
+            json!({ "repo": top, "name": name, "attempt": "claude-code" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (&d["files"][0]["path"], &d["files"][0]["status"]),
+            (&json!("a.txt"), &json!("added")),
+            "{d}"
+        );
+        let d = call(
+            "/api/efforts/diff",
+            json!({ "repo": top, "name": name, "attempt": "codex", "against": "claude-code" }),
+        )
+        .await
+        .unwrap();
+        let patch = d["files"][0]["patch"].as_str().unwrap();
+        assert!(
+            patch.contains("-one (claude)") && patch.contains("+one (codex)"),
+            "{d}"
+        );
+
+        // The check: nothing to find, so the dry run says so; given, it runs.
+        let err = call("/api/efforts/check", json!({ "repo": top, "name": name }))
+            .await
+            .unwrap_err();
+        assert!(err.contains("there's no check"), "{err}");
+        let py = if cfg!(windows) { "python" } else { "python3" };
+        let e = step(
+            &top,
+            &name,
+            "check",
+            json!({ "command": format!("{py} -c \"print('ok')\"") }),
+        )
+        .await
+        .unwrap();
+        for a in e["attempts"].as_array().unwrap() {
+            assert_eq!(a["check"]["status"], "pass", "{a}");
+        }
+        let plan = call("/api/efforts/check", json!({ "repo": top, "name": name }))
+            .await
+            .unwrap();
+        assert_eq!(plan["source"], "remembered");
+
+        // Reviews, each of the other; the judge needs a model named.
+        let e = step(&top, &name, "review", json!({})).await.unwrap();
+        assert_eq!(
+            e["reviews"].as_array().unwrap().len(),
+            2,
+            "{}",
+            e["reviews"]
+        );
+        let err = step(&top, &name, "judge", json!({ "judge": "" }))
+            .await
+            .unwrap_err();
+        assert!(err.contains("name a judge"), "{err}");
+
+        // A synthesis is another attempt; your branch can be the result.
+        let e = step(
+            &top,
+            &name,
+            "synthesize",
+            json!({ "from": "claude-code", "by": "claude-code" }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            e["attempts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["id"] == "synth"),
+            "{e}"
+        );
+        git(repo, &["branch", "mine", &format!("lexi/{name}/codex")]);
+        let e = call(
+            "/api/efforts/use-branch",
+            json!({ "repo": top, "name": name, "branch": "mine" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(e["result"]["branch"], "mine", "{}", e["result"]);
+
+        // A design: triage says it needs one; the agents discuss it, the
+        // editor writes the doc, and it's approved.
+        let t = call(
+            "/api/efforts/start",
+            json!({ "repo": top, "goal": "Rework BIG DESIGN\nWRITE b.txt two", "triage": true }),
+        )
+        .await
+        .unwrap();
+        let tname = t["name"].as_str().unwrap().to_string();
+        let t = step(&top, &tname, "triage", json!({})).await.unwrap();
+        assert_eq!(
+            t["triage"]["verdict"]["design"], "needed",
+            "{}",
+            t["triage"]
+        );
+        call(
+            "/api/efforts/shape",
+            json!({ "repo": top, "name": tname, "spec": {} }),
+        )
+        .await
+        .unwrap();
+        let doc = format!("docs/design/{tname}.md");
+        let t = step(
+            &top,
+            &tname,
+            "design",
+            json!({ "message": format!("Two passes.\nWRITE {doc} Plan: two passes") }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(t["design"]["written"], true, "{}", t["design"]);
+        assert!(t["design"]["thread"].as_array().unwrap().len() >= 3);
+        let t = call(
+            "/api/efforts/approve",
+            json!({ "repo": top, "name": tname }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            t["design"]["approved"]["commit"].is_string(),
+            "{}",
+            t["design"]
+        );
+
+        // A copy task: its changes, file by file, and Apply's dry run.
+        let task = super::task_run(
+            json!({ "agent": "claude-code", "prompt": "Notes\nWRITE notes.txt hi", "folder": top, "access": "copy" }),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let id = task["id"].as_str().unwrap();
+        let d = call("/api/tasks/diff", json!({ "id": id })).await.unwrap();
+        assert_eq!(d["files"][0]["path"], "notes.txt", "{d}");
+        let d = call("/api/tasks/diff", json!({ "id": id, "turn": 1 }))
+            .await
+            .unwrap();
+        assert_eq!(d["turn"], 1);
+        let plan = call("/api/tasks/apply", json!({ "id": id, "dry_run": true }))
+            .await
+            .unwrap();
+        assert_eq!(
+            (&plan["applied"], &plan["files"]),
+            (&json!(false), &json!(1))
+        );
+        assert!(!repo.join("notes.txt").exists());
+
+        // Open shows only what's yours to show (nothing is opened here).
+        let elsewhere = tempfile::tempdir().unwrap();
+        let err = call(
+            "/api/open",
+            json!({ "path": elsewhere.path().to_string_lossy(), "with": "files" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("isn't in a repository you've opened"), "{err}");
+        assert!(super::may_open(repo));
+        assert!(super::may_open(Path::new(
+            task["folder"]["worktree"].as_str().unwrap()
+        )));
     }
 
     /// Every button with hover help names its command (`data-cmd`, a key of

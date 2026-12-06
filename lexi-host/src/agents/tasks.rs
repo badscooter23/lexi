@@ -851,6 +851,71 @@ pub fn apply_task(
     }))
 }
 
+/// What a copy task changed, file by file (`docs/coding-app-design.md`
+/// §5.5): the whole task — from where its first change started to its last
+/// turn's commit — or one turn (`turn`). `{task, agent, turn (null: all),
+/// from, to, files: [{path, status, insertions, deletions, binary, patch,
+/// cut}], insertions, deletions, applied}` (`applied`: how far it's been
+/// put into your folder, as in [`apply_task`]).
+pub fn task_diff(id: Option<&str>, turn: Option<usize>) -> Result<Value, HostError> {
+    let id = match id {
+        Some(i) => i.to_string(),
+        None => {
+            latest_task_id()?.ok_or_else(|| HostError::Invalid("there's no task yet".into()))?
+        }
+    };
+    let task = read_task(&id)?;
+    if task["folder"]["kind"] != "copy" {
+        return Err(HostError::Invalid(format!(
+            "task {id} didn't work in a copy of a folder of yours (--copy): it has no changes"
+        )));
+    }
+    let agent = task["agent"].as_str().unwrap_or_default().to_string();
+    let turns = task["turns"].as_array().cloned().unwrap_or_default();
+    let changed: Vec<&Value> = turns
+        .iter()
+        .filter(|t| t["diff"]["commit"].is_string())
+        .filter(|t| turn.is_none_or(|n| t["n"].as_u64() == Some(n as u64)))
+        .collect();
+    if let Some(n) = turn {
+        if n == 0 || n > turns.len() {
+            return Err(HostError::Invalid(format!("task {id} has no turn {n}")));
+        }
+    }
+    let (Some(first), Some(last)) = (changed.first(), changed.last()) else {
+        return Err(HostError::Invalid(match turn {
+            Some(n) => format!("{agent} changed nothing in turn {n}"),
+            None => format!("{agent} hasn't changed anything"),
+        }));
+    };
+    let from = first["diff"]["parent"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let to = last["diff"]["commit"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let repo = PathBuf::from(task["folder"]["repo"].as_str().unwrap_or_default());
+    let (files, ins, del) = crate::git::file_diffs(&repo, &from, &to, crate::git::FILE_PATCH_CHARS)
+        .map_err(|e| {
+            HostError::Invalid(format!(
+                "{agent}'s changes aren't in the repository any more: {e}"
+            ))
+        })?;
+    Ok(json!({
+        "task": id,
+        "agent": agent,
+        "turn": turn,
+        "from": from,
+        "to": to,
+        "files": files,
+        "insertions": ins,
+        "deletions": del,
+        "applied": task["applied"],
+    }))
+}
+
 /// Starting a task: keep the last `agent_tasks_keep` (default 50; 0 keeps
 /// them all), removing the least recently used past it (not `except`).
 fn apply_retention(except: &str) {

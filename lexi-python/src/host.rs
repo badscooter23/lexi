@@ -1038,6 +1038,11 @@ fn _admin<'py>(py: Python<'py>, op: &str, args: &Bound<'py, PyAny>) -> PyResult<
             })?
         }
         "agents.tasks.list" => json!(lexi_host::agents::list_tasks().map_err(e)?),
+        "agents.tasks.diff" => lexi_host::agents::task_diff(
+            a.opt_str("id"),
+            a.0.get("turn").and_then(Value::as_u64).map(|n| n as usize),
+        )
+        .map_err(e)?,
         "agents.tasks.apply" => lexi_host::agents::apply_task(
             a.opt_str("id"),
             a.0.get("turn").and_then(Value::as_u64).map(|n| n as usize),
@@ -1165,6 +1170,13 @@ fn _admin<'py>(py: Python<'py>, op: &str, args: &Bound<'py, PyAny>) -> PyResult<
                 lexi_host::efforts::judge_effort(&repo, name.as_deref(), judge.as_deref()).await
             })?
         }
+        "efforts.diff" => lexi_host::efforts::effort_diff(
+            a.opt_str("repo").unwrap_or("."),
+            a.opt_str("name"),
+            a.opt_str("attempt"),
+            a.opt_str("against"),
+        )
+        .map_err(e)?,
         "efforts.pick" => lexi_host::efforts::pick(
             a.opt_str("repo").unwrap_or("."),
             a.opt_str("name"),

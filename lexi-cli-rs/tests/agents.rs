@@ -921,6 +921,22 @@ async fn a_task_in_a_copy_changes_the_copy_and_apply_brings_it_over() {
     let wt = PathBuf::from(task["folder"]["worktree"].as_str().unwrap());
     assert!(same_dir(c["cwd"].as_str().unwrap(), &wt), "{c}");
 
+    // Its changes, file by file.
+    let d = ok(&env, &["agents", "tasks", "diff"]).await;
+    let f = &d["files"][0];
+    assert_eq!(
+        (&f["path"], &f["status"]),
+        (&json!("notes.txt"), &json!("added")),
+        "{d}"
+    );
+    assert!(
+        f["patch"].as_str().unwrap().contains("+hello (claude)"),
+        "{d}"
+    );
+    assert!(fails(&env, &["agents", "tasks", "diff", "--turn", "9"])
+        .await
+        .contains("no turn 9"));
+
     // Apply: a dry run changes nothing; then it's in your folder, uncommitted.
     let r = ok(&env, &["agents", "tasks", "apply", "--dry-run"]).await;
     assert_eq!(r["applied"], false);

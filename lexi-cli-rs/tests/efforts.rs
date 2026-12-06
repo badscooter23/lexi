@@ -689,6 +689,32 @@ async fn agents_compete_are_checked_judged_picked_shipped_and_go_another_round()
     }
     assert!(!sent.contains("claude-code"), "blind: {sent}");
 
+    // Diffs, file by file: against the base, and attempt against attempt.
+    let e = fails(&env, &["effort", "diff"]).await;
+    assert!(e.contains("pick one first"), "{e}");
+    let d = ok(&env, &["effort", "diff", "claude-code"]).await;
+    let f = &d["files"][0];
+    assert_eq!(
+        (&f["path"], &f["status"], &d["against"]),
+        (&json!("a.txt"), &json!("added"), &Value::Null),
+        "{d}"
+    );
+    assert!(
+        f["patch"].as_str().unwrap().contains("+one (claude)"),
+        "{d}"
+    );
+    let d = ok(
+        &env,
+        &["effort", "diff", "codex", "--against", "claude-code"],
+    )
+    .await;
+    let patch = d["files"][0]["patch"].as_str().unwrap();
+    assert!(
+        patch.contains("-one (claude)") && patch.contains("+one (codex)"),
+        "{d}"
+    );
+    assert_eq!((&d["insertions"], &d["deletions"]), (&json!(1), &json!(1)));
+
     // Pick, and ship: the PR says how it was chosen.
     let e = ok(&env, &["effort", "pick", "claude-code"]).await;
     assert_eq!(e["result"]["branch"], "lexi/add-a/claude-code");
