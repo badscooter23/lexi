@@ -40,6 +40,9 @@ def start(
     base: Optional[str] = None,
     agent: Optional[str] = None,
     compete: Any = None,
+    review_by: Optional[str] = None,
+    triage: bool = False,
+    budget: Optional[float] = None,
     model: Optional[str] = None,
     key: Optional[str] = None,
     settings: Optional[Mapping[str, Any]] = None,
@@ -53,7 +56,10 @@ def start(
     branch, else main or master); ``agent`` defaults to the first in
     ``.lexi.yaml``'s ``agents``, else claude-code. ``compete`` is a list of
     agents that each make the change at once (``True``: the ones in
-    ``.lexi.yaml``). ``trust=True`` lets agents
+    ``.lexi.yaml``). ``review_by`` makes it solo + review (that agent
+    reviews it: :func:`review`). ``triage=True`` names no shape: nothing
+    runs; :func:`triage` sizes it, :func:`shape` sets it. ``budget`` is in
+    dollars (:func:`budget`). ``trust=True`` lets agents
     work in the repository (remembered). Returns the effort, as
     :func:`show` gives it. Running an agent uses its account."""
     spec: Dict[str, Any] = {"repo": repo, "goal": goal, "trust": trust}
@@ -66,7 +72,58 @@ def start(
         spec["compete"] = True
     elif compete:
         spec["agents"] = [str(a) for a in compete]
-    return call("efforts.start", spec=spec, run=run, timeout=timeout)
+    if review_by is not None:
+        spec["review_by"] = review_by
+    if budget is not None:
+        spec["budget_usd"] = float(budget)
+    if triage:
+        spec["triage"] = True
+    return call("efforts.start", spec=spec, run=run and not triage, timeout=timeout)
+
+
+def triage(
+    name: Optional[str] = None,
+    *,
+    repo: str = ".",
+    agent: Optional[str] = None,
+    timeout: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Size the change: an agent reads the code (only reading) and gives a
+    verdict, ``triage: {verdict: {shape, design, reasons, areas, risks,
+    files, open}, recommendation: {shape, agents, reviewer?}, costs}``.
+    Returns the effort."""
+    spec: Dict[str, Any] = {}
+    if agent is not None:
+        spec["agent"] = agent
+    return call("efforts.triage", repo=repo, name=name, spec=spec, timeout=timeout)
+
+
+def shape(
+    name: Optional[str] = None,
+    *,
+    repo: str = ".",
+    shape: Optional[str] = None,
+    agents: Optional[Iterable[str]] = None,
+    reviewer: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Choose the shape of an effort that has none yet: ``shape`` is
+    ``"solo"``, ``"solo_review"`` or ``"compete"`` (default: the triage's
+    recommendation). Makes its attempts; :func:`implement` runs them."""
+    spec: Dict[str, Any] = {}
+    if shape is not None:
+        spec["shape"] = shape
+    if agents is not None:
+        spec["agents"] = [str(a) for a in agents]
+    if reviewer is not None:
+        spec["reviewer"] = reviewer
+    return call("efforts.shape", repo=repo, name=name, spec=spec)
+
+
+def budget(usd: Optional[float], name: Optional[str] = None, *, repo: str = ".") -> Dict[str, Any]:
+    """Set (``usd``: dollars) or clear (``None``) an effort's budget: a step
+    that would pass it is refused until it's raised. The effort's ``cost``
+    says what it's spent (Codex reports no cost)."""
+    return call("efforts.budget", repo=repo, name=name, usd=None if usd is None else float(usd))
 
 
 def implement(name: Optional[str] = None, *, repo: str = ".", timeout: Optional[int] = None) -> Dict[str, Any]:
@@ -141,12 +198,18 @@ def review(
     *,
     repo: str = ".",
     agents: Optional[Iterable[str]] = None,
+    reviewer: Optional[str] = None,
+    address: bool = False,
     timeout: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Have this round's agents review each other's attempts, reading only
-    (``agents``: only these reviewers). The reviews are the effort's
+    (``agents``: only these reviewers), or ``reviewer`` (default: the
+    effort's) review its one attempt. With ``address=True`` each attempt's
+    agent then acts on the reviews of its work. The reviews are the effort's
     ``reviews``; the judge and a synthesis read them. Returns the effort."""
-    spec: Dict[str, Any] = {"agents": [str(a) for a in agents or []]}
+    spec: Dict[str, Any] = {"agents": [str(a) for a in agents or []], "address": address}
+    if reviewer is not None:
+        spec["reviewer"] = reviewer
     return call("efforts.review", repo=repo, name=name, spec=spec, timeout=timeout)
 
 

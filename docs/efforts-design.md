@@ -1,6 +1,6 @@
 # Efforts: Several Agents on One Change, with Git — Design
 
-**Status:** accepted · 2026-12-05 · E1–E3 built (§10): `lexi_host::efforts`, `lexi effort …`, `lexi.efforts`
+**Status:** accepted · 2026-12-05 · E1–E4 built (§10): `lexi_host::efforts`, `lexi effort …`, `lexi.efforts`
 **Builds on:**
 - [agent-abstraction.md](agent-abstraction.md): agents, drivers, tasks, git worktree copies, Apply, comparisons with a judge, trust;
 - [coding-app-design.md](coding-app-design.md): Lexi Code;
@@ -297,6 +297,23 @@ E1 alone is already a usable "one agent → PR" flow. Each later step adds to it
   - The prompt holds the goal (quoted), the other attempts' messages and diffs, the reviews and the judge's ranking with reasons.
   - It's checked, judged and picked like any attempt. Picked, its commit's co-authors are every agent of the round.
 - **By hand** (`effort pick --branch BRANCH`, `use_branch`): a branch of yours that carries on from where shipping starts (the base, or the last ship) joins the round as `yours` and is picked. Lexi never changes or deletes it (`close` leaves it). Its co-authors are the round's agents. A round from it must compete, since it has no agent to carry on.
+
+**E4 as built:**
+- **Triage** (`triage`, `effort triage [--agent A]`). The CLI's `effort start` triages unless `--agent`, `--compete`, `--review-by` or `--no-triage` is given. The library's `start_effort` triages only with `triage: true`, which makes no attempts (shape `triage`).
+  - **The agent:** `--agent`, else `.lexi.yaml`'s `triage`, else its first agent, else claude-code.
+  - **How it runs:** with read access in a detached worktree at the base (`.git/lexi/worktrees/<effort>/triage`, removed afterwards), and `max_turns: 20` where the driver has that setting. Its task is tagged with the effort.
+  - **The verdict:** the JSON object at the end of its answer, `{shape, design, reasons, areas, risks, files, open}`. The shape is normalized (`solo + review` → `solo_review`).
+  - **The recommendation:** `{shape, agents, reviewer?}`, drawn from `.lexi.yaml`'s agents (else claude-code and codex), keeping those configured. Compete with fewer than two falls back to solo, with a note.
+  - **Costs:** the average first-turn cost of attempts in this repository's efforts, times 1, 1.5 or 3 by shape.
+  - The CLI asks "Go with …?" (`--yes` takes it). Unanswered, the effort waits.
+- **Choosing a shape** (`choose_shape`, `effort implement [--solo [A]] [--review-by B] [--compete [A,B]]`): only for an effort with no attempts yet. It defaults to the recommendation, and the start's model, key, settings and system (`defaults`) carry over.
+- **Solo + review** (`shape: solo_review`, `reviewer`). With one attempt in the round, `cross_review` runs the reviewer (`--reviewer` or the effort's), read-only in the attempt's worktree. Its review has no letter.
+  - `address: true` (`effort review --address`) then continues each reviewed attempt with the reviews of its work: its `## <letter>` section (`review_section`), or the whole review when there are at most two.
+  - The pull request's description says "Reviewed by …".
+- **Cost and budget.**
+  - `cost: {usd, turns, unreported}` is the sum of the agents' reported `cost_usd` over the effort's attempts, reviews and triage.
+  - `budget_usd`, from `start --budget` or `set_budget` / `effort budget USD|none`, is checked before each step that runs agents: implement, continue, review and address, synthesize, round, and triage. The estimate is the average reported turn so far, times the turns to come.
+  - When over, the refusal says how to raise the budget. The judge's provider tokens aren't counted yet.
 
 ## 11. Decisions (proposed answers)
 

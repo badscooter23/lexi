@@ -728,7 +728,7 @@ Efforts: one change in a git repository of yours, made by a coding agent in its 
 
 #### `effort start`
 
-Start an effort, and run its agent on the goal in a worktree of its own, on its own branch (lexi/NAME/AGENT). Your working copy isn't touched
+Start an effort. Without --agent or --compete, an agent first sizes the change and recommends a shape (solo, solo + review, or compete); then the agents work, each in a worktree of its own on its own branch (lexi/NAME/AGENT). Your working copy isn't touched
 
 ```
 lexi effort start [OPTIONS] <GOAL>...
@@ -738,23 +738,29 @@ lexi effort start [OPTIONS] <GOAL>...
 - `--base` — The branch it starts from, and the pull request goes into (default: the remote's default branch, else main or master)
 - `--agent` — The agent (default: the first in .lexi.yaml's agents, else claude-code)
 - `--compete` — Agents that compete, each in its own worktree and branch (`claude-code,codex`; alone: the agents in .lexi.yaml)
+- `--review-by` — Solo + review: this agent reviews the attempt (lexi effort review)
+- `--no-triage` — Don't size it first: one agent (the default one) makes it
+- `--budget` — A budget in dollars: a step that would pass it is refused until it's raised (lexi effort budget)
 - `--model` — The model, instead of the agent's
 - `--key` — A provider key to bill instead of the agent's billing (`anthropic#work`)
 - `--set` — A setting for the agent (`--set effort=high`)
 - `--system` — Instructions added to the agent's own
-- `-y, --yes` — Let agents work in the repository without asking (once; it's remembered: lexi agents trusted)
+- `-y, --yes` — Let agents work in the repository without asking (once; it's remembered: lexi agents trusted), and take the triage's recommendation
 - `--no-run` — Only make the effort: run it later with `effort implement`
 - `--timeout` — The longest the agent may go without printing anything, in seconds (0 = no limit)
 
 #### `effort implement`
 
-Run an effort's attempt that hasn't started (after `start --no-run`)
+Run an effort's attempts that haven't started; an effort with no shape yet gets the one named here, else the triage's recommendation
 
 ```
 lexi effort implement [OPTIONS]
 ```
 
 - `-e, --effort` — The effort (default: the most recently used open one)
+- `--solo` — One agent (default: the recommended one)
+- `--review-by` — Solo + review: this agent reviews it
+- `--compete` — Agents that compete (`a,b`; alone: the recommended ones)
 - `--timeout` — The longest the agent may go without printing anything, in seconds (0 = no limit)
 
 #### `effort continue`
@@ -784,6 +790,29 @@ lexi effort check [OPTIONS]
 - `--dry-run` — Only say which command it would run
 - `-y, --yes` — Don't ask before running a check found from the repository's files
 
+#### `effort triage`
+
+Size the change: an agent reads the code (only reading) and recommends a shape — solo, solo + review, or compete — with reasons and a rough cost
+
+```
+lexi effort triage [OPTIONS]
+```
+
+- `-e, --effort` — The effort (default: the most recently used open one)
+- `--agent` — Who sizes it (default: .lexi.yaml's triage, else its first agent, else claude-code)
+- `--timeout` — The longest the agent may go without printing anything, in seconds (0 = no limit)
+
+#### `effort budget`
+
+What an effort has cost so far (the agents' own reports), and its budget; with a number, set it (`none` clears it)
+
+```
+lexi effort budget [OPTIONS] [USD]
+```
+
+- `<USD>` — Dollars, or `none`
+- `-e, --effort` — The effort (default: the most recently used open one)
+
 #### `effort judge`
 
 Have a model rank this round's attempts, blind, from their changes, last messages and checks
@@ -797,7 +826,7 @@ lexi effort judge [OPTIONS]
 
 #### `effort review`
 
-Have this round's agents review each other's attempts (reading only); the judge and a synthesis read the reviews
+Have this round's agents review each other's attempts (reading only), or a reviewer review the one attempt (solo + review); the judge and a synthesis read the reviews
 
 ```
 lexi effort review [OPTIONS]
@@ -805,6 +834,8 @@ lexi effort review [OPTIONS]
 
 - `-e, --effort` — The effort (default: the most recently used open one)
 - `--agents` — Only these reviewers (`a,b`; default: every attempt's agent)
+- `--reviewer` — Who reviews a round's one attempt (default: the effort's reviewer)
+- `--address` — Then each attempt's agent acts on the reviews of its work
 - `--timeout` — The longest an agent may go without printing anything, in seconds (0 = no limit)
 
 #### `effort synthesize`

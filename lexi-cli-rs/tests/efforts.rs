@@ -204,6 +204,8 @@ async fn an_effort_runs_an_agent_on_its_own_branch_and_ships_one_pull_request() 
             "effort",
             "start",
             "Add notes\nWRITE notes.txt hello",
+            "--agent",
+            "claude-code",
             "--yes",
         ],
         &[],
@@ -426,7 +428,18 @@ async fn shipping_keeps_commits_retries_the_pull_request_and_stops_safely() {
     let goal = "Add a\nWRITE a.txt one";
 
     // Nothing to ship until the agent has changed something.
-    ok(&env, &["effort", "start", "Just look", "--yes"]).await;
+    ok(
+        &env,
+        &[
+            "effort",
+            "start",
+            "Just look",
+            "--agent",
+            "claude-code",
+            "--yes",
+        ],
+    )
+    .await;
     let e = fails(&env, &["effort", "ship", "--yes"]).await;
     assert!(e.contains("hasn't changed anything"), "{e}");
     let e = fails(&env, &["effort", "start", "x", "--base", "nope"]).await;
@@ -452,7 +465,11 @@ async fn shipping_keeps_commits_retries_the_pull_request_and_stops_safely() {
     .is_empty());
 
     // Its commits as they are, pushed without a PR.
-    let e = ok(&env, &["effort", "start", goal, "--yes"]).await;
+    let e = ok(
+        &env,
+        &["effort", "start", goal, "--agent", "claude-code", "--yes"],
+    )
+    .await;
     assert_eq!(e["name"], "add-a");
     let head = e["attempts"][0]["head"].as_str().unwrap().to_string();
     let r = ok(
@@ -476,7 +493,14 @@ async fn shipping_keeps_commits_retries_the_pull_request_and_stops_safely() {
     // and shipping again opens it.
     ok(
         &env,
-        &["effort", "start", "Add c\nWRITE c.txt three", "--yes"],
+        &[
+            "effort",
+            "start",
+            "Add c\nWRITE c.txt three",
+            "--agent",
+            "claude-code",
+            "--yes",
+        ],
     )
     .await;
     let (good, r) = any_with(&env, &["effort", "ship", "--yes"], &[("FAKE_GH_FAIL", "1")]).await;
@@ -497,7 +521,14 @@ async fn shipping_keeps_commits_retries_the_pull_request_and_stops_safely() {
     git(&env.repo, &["branch", "add-d"]);
     ok(
         &env,
-        &["effort", "start", "Add d\nWRITE d.txt four", "--yes"],
+        &[
+            "effort",
+            "start",
+            "Add d\nWRITE d.txt four",
+            "--agent",
+            "claude-code",
+            "--yes",
+        ],
     )
     .await;
     let e = ok(&env, &["effort", "show"]).await;
@@ -946,4 +977,150 @@ async fn agents_review_each_other_a_synthesis_competes_and_your_branch_can_win()
     ok(&env, &["effort", "rm", "add-a"]).await;
     let left = ok(&env, &["agents", "tasks", "list"]).await;
     assert_eq!(left, json!([]), "{left}");
+}
+
+#[tokio::test]
+async fn triage_recommends_a_shape_solo_review_is_reviewed_and_a_budget_stops_it() {
+    let env = setup();
+
+    // Nothing named: an agent sizes it first (only reading, a short turn
+    // limit, in a worktree at the base), and --yes takes its advice.
+    let o = lexi_run(
+        &env,
+        &[
+            "effort",
+            "start",
+            "Rework the parser BIG\nWRITE a.txt one",
+            "--yes",
+        ],
+        &[],
+    )
+    .await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stdout(&o).contains("Recommended: compete: claude-code, codex"),
+        "{}",
+        stdout(&o)
+    );
+    let e = ok(&env, &["effort", "show"]).await;
+    assert_eq!(
+        e["triage"]["verdict"]["shape"], "compete",
+        "{}",
+        e["triage"]
+    );
+    assert_eq!(e["shape"], "compete");
+    assert_eq!(e["attempts"].as_array().unwrap().len(), 2);
+    for a in e["attempts"].as_array().unwrap() {
+        assert_eq!(a["status"], "done", "{a}");
+    }
+    let calls = lines(&env.agent_log);
+    let t = &calls[0];
+    let argv = t["argv"].to_string();
+    assert!(
+        argv.contains("\"plan\"") && argv.contains("\"--max-turns\",\"20\""),
+        "{argv}"
+    );
+    assert!(t["cwd"].as_str().unwrap().contains("triage"), "{t}");
+    assert!(!env
+        .repo
+        .join(".git/lexi/worktrees/rework-the-parser-big/triage")
+        .exists());
+    let ttask = e["triage"]["task"].as_str().unwrap().to_string();
+    assert!(fails(&env, &["agents", "tasks", "rm", &ttask])
+        .await
+        .contains("attempt of the effort"));
+    ok(&env, &["effort", "close", "--yes"]).await;
+
+    // No answer (no terminal, no --yes): it waits for its shape.
+    let o = lexi_run(
+        &env,
+        &["effort", "start", "Tweak MEDIUM\nWRITE m.txt x"],
+        &[],
+    )
+    .await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("waits for its shape"), "{}", stdout(&o));
+    let e = ok(&env, &["effort", "show"]).await;
+    assert_eq!(
+        (&e["shape"], &e["attempts"]),
+        (&json!("triage"), &json!([]))
+    );
+    // implement takes the recommendation: solo + review.
+    let e = ok(&env, &["effort", "implement"]).await;
+    assert_eq!(
+        (&e["shape"], &e["reviewer"]),
+        (&json!("solo_review"), &json!("codex"))
+    );
+    assert_eq!(e["attempts"][0]["agent"], "claude-code");
+
+    // The reviewer reads it (only reading); then the agent acts on it.
+    let before = lines(&env.agent_log).len();
+    let e = ok(&env, &["effort", "review", "--address"]).await;
+    let rv = &e["reviews"][0];
+    assert_eq!(
+        (
+            &rv["reviewer"],
+            &rv["letter"],
+            &rv["status"],
+            &rv["addressed"]
+        ),
+        (&json!("codex"), &Value::Null, &json!("done"), &json!(true)),
+        "{rv}"
+    );
+    let calls = lines(&env.agent_log)[before..].to_vec();
+    assert_eq!(calls.len(), 2, "a review, then the attempt's next turn");
+    let review_call = calls
+        .iter()
+        .find(|c| c["argv"].to_string().contains("read-only"))
+        .expect("codex reviewed, read-only");
+    assert!(review_call["stdin"]
+        .as_str()
+        .unwrap()
+        .contains("+x (claude)"));
+    let addressed = calls
+        .iter()
+        .find(|c| c["argv"].to_string().contains("acceptEdits"))
+        .expect("claude-code acted on it");
+    assert!(
+        addressed["stdin"]
+            .as_str()
+            .unwrap()
+            .contains("Reviews of your work"),
+        "{addressed}"
+    );
+    let plan = ok(&env, &["effort", "ship", "--dry-run"]).await;
+    assert!(
+        plan["body"].as_str().unwrap().contains("Reviewed by codex"),
+        "{plan}"
+    );
+
+    // What it's cost (Codex reports nothing), and a budget that stops it.
+    let e = ok(&env, &["effort", "budget"]).await;
+    assert_eq!(
+        e["cost"]["usd"], 0.35,
+        "triage 0.10 + turn 0.10 + turn 0.15: {}",
+        e["cost"]
+    );
+    assert_eq!(e["cost"]["unreported"], 1, "{}", e["cost"]);
+    ok(&env, &["effort", "budget", "0.30"]).await;
+    let err = fails(&env, &["effort", "continue", "More"]).await;
+    assert!(err.contains("go over the effort's budget ($0.30)"), "{err}");
+    assert!(err.contains("lexi effort budget"), "{err}");
+    let e = ok(&env, &["effort", "budget", "none"]).await;
+    assert_eq!(e["budget_usd"], Value::Null);
+
+    // Name a shape after a triage-free start.
+    let e = ok(&env, &["effort", "start", "Small", "--no-run", "--yes"]).await;
+    assert_eq!(e["shape"], "triage");
+    let err = fails(&env, &["effort", "implement", "-e", "small"]).await;
+    assert!(err.contains("triage the effort first"), "{err}");
+    let e = ok(
+        &env,
+        &["effort", "implement", "-e", "small", "--solo", "codex"],
+    )
+    .await;
+    assert_eq!(
+        (&e["shape"], &e["attempts"][0]["agent"]),
+        (&json!("solo"), &json!("codex"))
+    );
 }

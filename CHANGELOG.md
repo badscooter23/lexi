@@ -33,6 +33,15 @@ go under **Unreleased**; at release time that heading becomes the version
   - `lexi effort synthesize` starts a new attempt from the best one, the judge's pick or `--from AGENT`. Its agent (`--by AGENT`) gets the others' changes, the reviews and the judge's notes, and folds in what's better without regressions. The synthesis is an attempt like the others: check it, judge it, `lexi effort pick synth`.
   - Combined the attempts yourself? `lexi effort pick --branch mine` ships your branch; Lexi never changes or deletes it.
   - Python: `lexi.efforts.review`, `synthesize`, `pick(branch=…)`.
+- **Lexi sizes a change first.** `lexi effort start "…"` without `--agent` or `--compete` now has an agent read the code it would touch, only reading, with a short turn limit. It recommends a shape, with its reasons, the areas and risks, and a rough cost from what runs in this repository have cost:
+  - **Solo** (one agent);
+  - **Solo + review** (one agent, and another reviews it);
+  - **Compete** (two agents, then a judge or a synthesis).
+
+  `--yes` takes the recommendation. Otherwise you're asked, or `lexi effort implement` takes it later, and `--solo`, `--review-by AGENT` or `--compete A,B` choose another. `--no-triage` skips the sizing.
+  - **Solo + review:** `--review-by codex` has a second agent review the attempt (`lexi effort review`), and `lexi effort review --address` has the attempt's agent act on the review. Competing agents can act on each other's reviews the same way.
+  - **Costs and a budget:** `lexi effort budget` shows what an effort has cost so far, from the agents' own reports (Codex reports none). `lexi effort budget 5` (or `start --budget 5`) refuses a step that would go past it until you raise it.
+  - Python: `lexi.efforts.start(..., triage=True, review_by=…, budget=…)`, `triage`, `shape`, `budget`, `review(address=True)`.
 ### Conversations
 - **Send a conversation, not just one prompt.** `lexi respond anthropic "Name a colour." --thread thread.yaml` sends the earlier turns in the file (a system prompt and user and assistant messages, JSON or YAML) with your new message, each provider getting it in its API's own shape. Python: `lexi.respond("openai", "And now?", messages=[…], system="Be brief.")`. This is the groundwork for chat sessions, coming to the desktop's Chat tab.
 - **Chat sessions, from the command line and Python.** `lexi session new --with anthropic --with openai` starts a conversation with several models; `lexi session send "…"` sends each message to all of them at once, printing each reply as it finishes with its time to the first token, total time, tokens and tokens per second. Everyone sees the same conversation; `lexi session continue --turn 1 --with p2` chooses which reply carries on. `session list`, `show`, `edit` and `rm` manage them; Python: `lexi.sessions`. Sessions are kept in your Lexi home, without your keys.

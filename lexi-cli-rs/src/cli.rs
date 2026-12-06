@@ -242,9 +242,10 @@ pub struct AgentFlags {
 /// `lexi effort …`.
 #[derive(Debug, Subcommand)]
 pub enum EffortCmd {
-    /// Start an effort, and run its agent on the goal in a worktree of its
-    /// own, on its own branch (lexi/NAME/AGENT). Your working copy isn't
-    /// touched.
+    /// Start an effort. Without --agent or --compete, an agent first sizes
+    /// the change and recommends a shape (solo, solo + review, or compete);
+    /// then the agents work, each in a worktree of its own on its own
+    /// branch (lexi/NAME/AGENT). Your working copy isn't touched.
     Start {
         /// The change you want (`-` reads it from stdin).
         #[arg(value_name = "GOAL", required = true)]
@@ -261,6 +262,16 @@ pub enum EffortCmd {
         /// (`claude-code,codex`; alone: the agents in .lexi.yaml).
         #[arg(long, value_name = "A,B", num_args = 0..=1, default_missing_value = "")]
         compete: Option<String>,
+        /// Solo + review: this agent reviews the attempt (lexi effort review).
+        #[arg(long, value_name = "AGENT", conflicts_with = "compete")]
+        review_by: Option<String>,
+        /// Don't size it first: one agent (the default one) makes it.
+        #[arg(long, conflicts_with_all = ["agent", "compete", "review_by"])]
+        no_triage: bool,
+        /// A budget in dollars: a step that would pass it is refused until
+        /// it's raised (lexi effort budget).
+        #[arg(long, value_name = "USD")]
+        budget: Option<f64>,
         /// The model, instead of the agent's.
         #[arg(long)]
         model: Option<String>,
@@ -275,7 +286,8 @@ pub enum EffortCmd {
         #[arg(long)]
         system: Option<String>,
         /// Let agents work in the repository without asking (once; it's
-        /// remembered: lexi agents trusted).
+        /// remembered: lexi agents trusted), and take the triage's
+        /// recommendation.
         #[arg(long, short = 'y')]
         yes: bool,
         /// Only make the effort: run it later with `effort implement`.
@@ -286,11 +298,21 @@ pub enum EffortCmd {
         #[arg(long, value_name = "SECS")]
         timeout: Option<u64>,
     },
-    /// Run an effort's attempt that hasn't started (after `start --no-run`).
+    /// Run an effort's attempts that haven't started; an effort with no
+    /// shape yet gets the one named here, else the triage's recommendation.
     Implement {
         /// The effort (default: the most recently used open one).
         #[arg(long, short = 'e')]
         effort: Option<String>,
+        /// One agent (default: the recommended one).
+        #[arg(long, value_name = "AGENT", num_args = 0..=1, default_missing_value = "", conflicts_with = "compete")]
+        solo: Option<String>,
+        /// Solo + review: this agent reviews it.
+        #[arg(long, value_name = "AGENT", conflicts_with = "compete")]
+        review_by: Option<String>,
+        /// Agents that compete (`a,b`; alone: the recommended ones).
+        #[arg(long, value_name = "A,B", num_args = 0..=1, default_missing_value = "")]
+        compete: Option<String>,
         /// The longest the agent may go without printing anything, in
         /// seconds (0 = no limit).
         #[arg(long, value_name = "SECS")]
@@ -335,6 +357,31 @@ pub enum EffortCmd {
         #[arg(long, short = 'y')]
         yes: bool,
     },
+    /// Size the change: an agent reads the code (only reading) and
+    /// recommends a shape — solo, solo + review, or compete — with reasons
+    /// and a rough cost.
+    Triage {
+        /// The effort (default: the most recently used open one).
+        #[arg(long, short = 'e')]
+        effort: Option<String>,
+        /// Who sizes it (default: .lexi.yaml's triage, else its first
+        /// agent, else claude-code).
+        #[arg(long)]
+        agent: Option<String>,
+        /// The longest the agent may go without printing anything, in
+        /// seconds (0 = no limit).
+        #[arg(long, value_name = "SECS")]
+        timeout: Option<u64>,
+    },
+    /// What an effort has cost so far (the agents' own reports), and its
+    /// budget; with a number, set it (`none` clears it).
+    Budget {
+        /// Dollars, or `none`.
+        usd: Option<String>,
+        /// The effort (default: the most recently used open one).
+        #[arg(long, short = 'e')]
+        effort: Option<String>,
+    },
     /// Have a model rank this round's attempts, blind, from their changes,
     /// last messages and checks.
     Judge {
@@ -346,8 +393,9 @@ pub enum EffortCmd {
         #[arg(long)]
         judge: Option<String>,
     },
-    /// Have this round's agents review each other's attempts (reading only);
-    /// the judge and a synthesis read the reviews.
+    /// Have this round's agents review each other's attempts (reading only),
+    /// or a reviewer review the one attempt (solo + review); the judge and a
+    /// synthesis read the reviews.
     Review {
         /// The effort (default: the most recently used open one).
         #[arg(long, short = 'e')]
@@ -355,6 +403,13 @@ pub enum EffortCmd {
         /// Only these reviewers (`a,b`; default: every attempt's agent).
         #[arg(long, value_name = "A,B")]
         agents: Option<String>,
+        /// Who reviews a round's one attempt (default: the effort's
+        /// reviewer).
+        #[arg(long, value_name = "AGENT")]
+        reviewer: Option<String>,
+        /// Then each attempt's agent acts on the reviews of its work.
+        #[arg(long)]
+        address: bool,
         /// The longest an agent may go without printing anything, in
         /// seconds (0 = no limit).
         #[arg(long, value_name = "SECS")]
