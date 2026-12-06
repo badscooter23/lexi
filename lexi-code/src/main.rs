@@ -6,6 +6,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backend;
+// The GUI themes, shared with the Studio.
+#[path = "../../lexi-desktop/src/themes.rs"]
+mod themes;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -122,6 +125,28 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{cancel_request, cancellable};
+
+    /// Both apps are released from one tag: Lexi Code's version (Cargo and
+    /// tauri.conf.json) is the Studio's, and the CHANGELOG has a section for
+    /// it (`## Unreleased` until the release).
+    #[test]
+    fn its_version_is_the_studios() {
+        let version = |file: &str| -> String {
+            let v: serde_json::Value = serde_json::from_str(file).unwrap();
+            v["version"].as_str().unwrap().to_string()
+        };
+        let mine = version(include_str!("../tauri.conf.json"));
+        assert_eq!(
+            mine,
+            env!("CARGO_PKG_VERSION"),
+            "lexi-code: tauri.conf.json and Cargo.toml"
+        );
+        assert_eq!(
+            mine,
+            version(include_str!("../../lexi-desktop/tauri.conf.json")),
+            "Lexi Code and the Studio have one version (bump both)"
+        );
+    }
 
     #[tokio::test]
     async fn stop_ends_a_run_that_never_finishes() {

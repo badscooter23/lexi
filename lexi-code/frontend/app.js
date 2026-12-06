@@ -30,6 +30,10 @@ const CLI_COMMANDS = {
   'task-diff': (el) => `lexi agents tasks diff ${current?.id || 'ID'}${el?.dataset.turn ? ` --turn ${el.dataset.turn}` : ''}`,
   'task-apply': () => `lexi agents tasks apply ${current?.id || 'ID'}`,
   'trust': () => `lexi agents trust ${shq($('folder').value.trim() || 'PATH')}`,
+  'settings': () => 'lexi config list',
+  'settings-save': () => 'lexi config set agents_parallel N   (agent_tasks_keep, agent_diff_chars, effort_check_timeout, code_editor; lexi config rm NAME for the default)',
+  'untrust': (el) => `lexi agents untrust ${shq(el?.dataset.path || 'PATH')}`,
+  'theme': (el) => `lexi config set theme ${el?.dataset.theme || 'ID'}`,
   'repo-open': () => 'lexi effort list --repo PATH',
   'effort-start': () => {
     const shape = $('shape').value;
@@ -1209,8 +1213,118 @@ async function runEffort(what, { prompt, agent, spec } = {}) {
   loadRepos();
 }
 
+// --- themes (themes.json in the Lexi home, shared with the Studio) -------
+let THEMES = {};
+let THEME_ORDER = [];
+let THEME_VARS = [];
+let currentTheme = '';
+const systemDark = matchMedia('(prefers-color-scheme: dark)');
+// A theme value is a CSS value or a list of them: the first this web engine
+// supports is used (a macOS system colour, then a fallback).
+function themeValue(v, prop = 'color') {
+  if (!Array.isArray(v)) return v == null ? '' : String(v);
+  const ok = v.find((x) => typeof x === 'string' && CSS.supports(prop, x));
+  return ok !== undefined ? ok : String(v[v.length - 1] ?? '');
+}
+const themeScheme = (t) => (t.scheme === 'auto' ? (systemDark.matches ? 'dark' : 'light') : t.scheme === 'light' ? 'light' : 'dark');
+systemDark.addEventListener('change', () => {
+  const t = THEMES[currentTheme];
+  if (t && t.scheme === 'auto') document.documentElement.dataset.scheme = themeScheme(t);
+});
+function applyTheme(id) {
+  const t = THEMES[id];
+  if (!t) return;
+  currentTheme = id;
+  const root = document.documentElement;
+  THEME_VARS.forEach((k) => { if (!(k in t.vars)) root.style.removeProperty(k); });
+  Object.entries(t.vars).forEach(([k, v]) => { if (k.startsWith('--')) root.style.setProperty(k, themeValue(v)); });
+  root.dataset.theme = id;
+  root.dataset.scheme = themeScheme(t);
+  root.style.colorScheme = t.scheme === 'auto' ? 'light dark' : themeScheme(t);
+  document.body.style.background = themeValue(t.background, 'background') || themeValue(t.vars['--bg']);
+}
+async function loadThemes() {
+  try {
+    const data = await api('GET', '/api/themes');
+    THEMES = {};
+    THEME_ORDER = [];
+    (data.themes || []).forEach((t) => { if (t && typeof t.id === 'string' && t.vars) { THEMES[t.id] = t; THEME_ORDER.push(t.id); } });
+    THEME_VARS = [...new Set(Object.values(THEMES).flatMap((t) => Object.keys(t.vars)))];
+    if (data.selected) applyTheme(data.selected);
+    if (data.warning) setStatus(data.warning, 'warn');
+  } catch (err) {
+    setStatus(`Couldn't load the themes: ${err}`, 'error');
+  }
+}
+
+// --- settings -------------------------------------------------------------
+const NUMBER_SETTINGS = [
+  ['agents_parallel', 'Agents at once', 'how many agents run at the same time (an effort\'s attempts, reviews); from 1', 1],
+  ['agent_tasks_keep', 'Tasks kept', 'the most recent tasks kept (an effort\'s are kept with it); 0 keeps them all', 0],
+  ['agent_diff_chars', 'Diff a judge reads', 'how much of each attempt\'s changes a judge or reviewer reads, in characters', 0],
+  ['effort_check_timeout', 'Check time limit', 'seconds a check may run in each attempt; 0 = no limit', 0],
+];
+async function showSettings() {
+  let data;
+  try { data = await api('GET', '/api/settings'); } catch (err) { setStatus(String(err), 'error'); return; }
+  const s = data.settings;
+  const d = data.defaults || {};
+  const body = document.createElement('div');
+  const editor = Array.isArray(s.code_editor) ? s.code_editor.join(' ') : (s.code_editor || '');
+  const trustedHtml = (list) => (list.length
+    ? `<ul class="trusted-list">${list.map((p) => `<li><span title="${esc(p)}">${esc(p)}</span><button type="button" class="link-btn" data-untrust="${esc(p)}" data-path="${esc(p)}" data-cmd="untrust" data-tip="Agents may no longer work in this folder (you're asked again next time)">Remove</button></li>`).join('')}</ul>`
+    : '<p class="hint">None yet: you\'re asked the first time agents work in a folder.</p>');
+  body.innerHTML = `<div class="settings-grid">${NUMBER_SETTINGS.map(([k, label, hint, min]) => `<label for="set-${k}">${esc(label)}</label><input type="number" id="set-${k}" data-setting="${k}" min="${min}" step="1" value="${esc(s[k] ?? '')}" placeholder="${esc(d[k] ?? '')}"><p class="hint">${esc(hint)}${d[k] != null ? ` (default ${esc(d[k])})` : ''}</p>`).join('')}
+      <label for="set-code_editor">Your editor</label><input type="text" id="set-code_editor" data-setting="code_editor" value="${esc(editor)}" placeholder="VS Code" spellcheck="false"><p class="hint">the command Open uses (the folder goes last): <code>cursor</code>, <code>zed</code>, <code>open -a Xcode</code>; empty: VS Code</p>
+    </div>
+    <label>Theme <span class="muted">— shared with the Lexi app (themes.json in your Lexi folder)</span></label>
+    <div class="theme-grid">${THEME_ORDER.map((id) => `<button type="button" class="theme-card${id === currentTheme ? ' selected' : ''}" data-theme="${esc(id)}" data-cmd="theme" data-tip="Use the ${esc(THEMES[id].name || id)} theme"><div class="theme-swatch" style="background:${esc(themeValue(THEMES[id].swatch, 'background') || themeValue(THEMES[id].vars['--accent']))}"></div><div class="theme-label">${esc(THEMES[id].name || id)}</div></button>`).join('')}</div>
+    <label>Folders agents may work in</label><div id="trustedBox">${trustedHtml(data.trusted || [])}</div>`;
+  let theme = currentTheme;
+  const before = currentTheme;
+  body.addEventListener('click', async (e) => {
+    const card = e.target.closest('.theme-card');
+    if (card) {
+      theme = card.dataset.theme;
+      applyTheme(theme);
+      body.querySelectorAll('.theme-card').forEach((c) => c.classList.toggle('selected', c === card));
+      return;
+    }
+    const un = e.target.closest('[data-untrust]');
+    if (un) {
+      try {
+        const left = await api('POST', '/api/untrust', { path: un.dataset.untrust });
+        body.querySelector('#trustedBox').innerHTML = trustedHtml(left);
+        setStatus(`Agents may no longer work in ${un.dataset.untrust}.`, 'success');
+        loadRepos();
+      } catch (err) { setStatus(String(err), 'error'); }
+    }
+  });
+  const saved = await openDialog({
+    title: 'Settings', body, okLabel: 'Save',
+    onOk: async (dlg) => {
+      const patch = {};
+      dlg.querySelectorAll('[data-setting]').forEach((el) => {
+        const k = el.dataset.setting;
+        const raw = el.value.trim();
+        const was = k === 'code_editor' ? editor : String(s[k] ?? '');
+        if (raw === was) return;
+        patch[k] = raw === '' ? null : k === 'code_editor' ? raw : Number(raw);
+      });
+      if (theme !== before) patch.theme = theme;
+      if (!Object.keys(patch).length) return true;
+      await api('POST', '/api/settings', { patch });
+      return true;
+    },
+  });
+  if (saved) setStatus('Saved the settings.', 'success');
+  else if (currentTheme !== before) applyTheme(before);
+}
+$('settingsBtn').addEventListener('click', showSettings);
+
 // --- start ------------------------------------------------------------------
 (async () => {
+  loadThemes();
   loadRepos();
   loadRecent();
   try {

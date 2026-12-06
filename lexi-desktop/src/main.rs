@@ -9,6 +9,7 @@
 
 mod backend;
 mod console;
+mod themes;
 
 use std::collections::HashMap;
 use std::future::Future;

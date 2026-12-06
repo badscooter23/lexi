@@ -27,6 +27,11 @@ pub async fn handle(method: &str, path: &str, body: Option<Value>) -> Result<Val
         ("POST", "/api/providers/keys") => provider_keys(body.unwrap_or(Value::Null)),
         ("POST", "/api/providers/check") => provider_check(body.unwrap_or(Value::Null)).await,
         ("POST", "/api/open-url") => open_url(body.unwrap_or(Value::Null)),
+        ("GET", "/api/lexi-code") => Ok(match lexi_code_app() {
+            Some(p) => json!({ "installed": true, "path": p.to_string_lossy() }),
+            None => json!({ "installed": false }),
+        }),
+        ("POST", "/api/lexi-code/open") => open_lexi_code(),
         ("GET", "/api/prompts") => prompts_list(),
         ("GET", "/api/sessions") => lexi_host::sessions::list_sessions()
             .and_then(|s| {
@@ -369,10 +374,6 @@ fn config_get() -> Value {
     cfg
 }
 
-/// The shipped GUI themes; copied to `themes.json` in the Lexi home on first
-/// use, where the user can edit them.
-const SHIPPED_THEMES: &str = include_str!("../themes.json");
-
 /// `GET /api/themes` — the GUI themes from `themes.json` in the Lexi home, the
 /// default theme, and the selected one (`theme` in `config.json`).
 fn themes() -> Value {
@@ -380,158 +381,7 @@ fn themes() -> Value {
         .get("theme")
         .and_then(Value::as_str)
         .map(str::to_string);
-    themes_in(&config::lexi_home(), selected.as_deref())
-}
-
-/// The themes shipped before `themes.json` recorded `offered`.
-const THEMES_BEFORE_OFFERED: &[&str] = &["dark-cyan", "dark-purple", "nvidia-dark", "nvidia-light"];
-
-/// The ids of the themes in a themes file.
-fn theme_ids(file: &Value) -> Vec<String> {
-    file["themes"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|t| t["id"].as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// Adds to the user's file the shipped themes it has never offered (themes
-/// new in this version), recording every shipped id in `offered` so a shipped
-/// theme the user deleted stays deleted. A file without `offered` counts the
-/// themes it has as offered. Returns the names of the added themes, and
-/// whether the file changed.
-///
-/// A file without `offered` was written before it existed, by the version
-/// that shipped [`THEMES_BEFORE_OFFERED`]; those count as offered.
-fn add_new_shipped_themes(file: &mut Value, shipped: &Value) -> (Vec<String>, bool) {
-    let had_offered = file.get("offered").and_then(Value::as_array).is_some();
-    let mut offered: Vec<String> = match file.get("offered").and_then(Value::as_array) {
-        Some(a) => a
-            .iter()
-            .filter_map(|x| x.as_str().map(str::to_string))
-            .collect(),
-        None => THEMES_BEFORE_OFFERED
-            .iter()
-            .map(|s| s.to_string())
-            .chain(theme_ids(file))
-            .collect(),
-    };
-    let mut seen = std::collections::HashSet::new();
-    offered.retain(|id| seen.insert(id.clone()));
-    let present = theme_ids(file);
-    let mut added = Vec::new();
-    for t in shipped["themes"].as_array().into_iter().flatten() {
-        let Some(id) = t["id"].as_str() else { continue };
-        if offered.iter().any(|o| o == id) {
-            continue;
-        }
-        if !present.iter().any(|p| p == id) {
-            if let Some(list) = file["themes"].as_array_mut() {
-                list.push(t.clone());
-                added.push(t["name"].as_str().unwrap_or(id).to_string());
-            }
-        }
-        offered.push(id.to_string());
-    }
-    let changed = !added.is_empty() || !had_offered;
-    if changed {
-        file["offered"] = json!(offered);
-    }
-    (added, changed)
-}
-
-/// The themes in `<home>/themes.json`, writing the shipped file there first
-/// when there is none, and adding shipped themes it has never offered. An
-/// unreadable or empty file falls back to the shipped themes, with a
-/// `warning`. `selected` is used when it names a theme, else the file's
-/// `default`, else its first theme.
-fn themes_in(home: &std::path::Path, selected: Option<&str>) -> Value {
-    let path = home.join("themes.json");
-    let shipped: Value =
-        serde_json::from_str(SHIPPED_THEMES).expect("the shipped themes.json is valid JSON");
-    let mut warning: Option<String> = None;
-    let mut added: Vec<String> = Vec::new();
-    let write = |v: &Value| {
-        std::fs::create_dir_all(home).and_then(|_| {
-            std::fs::write(
-                &path,
-                serde_json::to_string_pretty(v).unwrap_or_default() + "\n",
-            )
-        })
-    };
-    let file = if path.exists() {
-        let parsed = std::fs::read_to_string(&path)
-            .map_err(|e| e.to_string())
-            .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()));
-        match parsed {
-            Ok(mut v)
-                if v.get("themes")
-                    .and_then(Value::as_array)
-                    .is_some_and(|t| !t.is_empty()) =>
-            {
-                let (new, changed) = add_new_shipped_themes(&mut v, &shipped);
-                if changed {
-                    if let Err(e) = write(&v) {
-                        warning = Some(format!("Couldn't update {} ({e}).", path.display()));
-                    }
-                }
-                added = new;
-                v
-            }
-            Ok(_) => {
-                warning = Some(format!(
-                    "{} lists no themes; using the built-in ones.",
-                    path.display()
-                ));
-                shipped.clone()
-            }
-            Err(e) => {
-                warning = Some(format!(
-                    "Couldn't read {} ({e}); using the built-in themes.",
-                    path.display()
-                ));
-                shipped.clone()
-            }
-        }
-    } else {
-        let mut seeded = shipped.clone();
-        seeded["offered"] = json!(theme_ids(&shipped));
-        if let Err(e) = write(&seeded) {
-            warning = Some(format!("Couldn't create {} ({e}).", path.display()));
-        }
-        shipped.clone()
-    };
-    let themes: Vec<Value> = file["themes"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|t| t.get("id").and_then(Value::as_str).is_some() && t["vars"].is_object())
-        .collect();
-    let has = |id: &str| themes.iter().any(|t| t["id"] == id);
-    let first = themes.first().and_then(|t| t["id"].as_str()).unwrap_or("");
-    let default = file
-        .get("default")
-        .and_then(Value::as_str)
-        .filter(|d| has(d))
-        .unwrap_or(first)
-        .to_string();
-    let selected = selected
-        .filter(|s| has(s))
-        .map(str::to_string)
-        .unwrap_or_else(|| default.clone());
-    json!({
-        "path": path.display().to_string(),
-        "default": default,
-        "selected": selected,
-        "themes": themes,
-        "elements": file.get("elements").cloned().unwrap_or(Value::Null),
-        "added": added,
-        "warning": warning,
-    })
+    crate::themes::themes_in(&config::lexi_home(), selected.as_deref())
 }
 
 /// `GET /api/prompts` — the saved prompt library. Flattens each prompt's body
@@ -998,6 +848,52 @@ fn open_url(body: Value) -> Result<Value, String> {
     };
     status.map_err(|e| e.to_string())?;
     Ok(json!({}))
+}
+
+/// Where Lexi Code (the coding-agents app, `docs/coding-app-design.md` §6)
+/// is installed: macOS `Lexi Code.app` in /Applications or
+/// ~/Applications; Windows `lexi-code.exe` where its installers put it;
+/// elsewhere `lexi-code` on the PATH.
+fn lexi_code_app() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if cfg!(target_os = "macos") {
+        candidates.push(PathBuf::from("/Applications/Lexi Code.app"));
+        if let Some(h) = &home {
+            candidates.push(h.join("Applications/Lexi Code.app"));
+        }
+    } else if cfg!(windows) {
+        for var in ["LOCALAPPDATA", "ProgramFiles"] {
+            if let Some(d) = std::env::var_os(var) {
+                candidates.push(PathBuf::from(d).join("Lexi Code").join("lexi-code.exe"));
+            }
+        }
+    } else {
+        for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+            candidates.push(dir.join("lexi-code"));
+        }
+    }
+    candidates.into_iter().find(|p| p.exists())
+}
+
+/// `POST /api/lexi-code/open` — start Lexi Code, or say it isn't installed.
+fn open_lexi_code() -> Result<Value, String> {
+    use std::process::{Command, Stdio};
+    let app = lexi_code_app().ok_or_else(|| "Lexi Code isn't installed".to_string())?;
+    let mut cmd = if cfg!(target_os = "macos") {
+        let mut c = Command::new("open");
+        c.arg(&app);
+        c
+    } else {
+        Command::new(&app)
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("couldn't start Lexi Code ({}): {e}", app.display()))?;
+    Ok(json!({ "opened": app.to_string_lossy() }))
 }
 
 /// `POST /api/prompts` — save a prompt (named, or the active `$$` slot when
@@ -1763,7 +1659,7 @@ pub(crate) mod tests {
 
     #[test]
     fn themes_are_seeded_and_the_selection_falls_back_to_the_default() {
-        use super::themes_in;
+        use crate::themes::themes_in;
         let home = tempfile::tempdir().unwrap();
         // First use writes the shipped file; an unknown theme falls back to the default.
         let t = themes_in(home.path(), Some("dark-green"));

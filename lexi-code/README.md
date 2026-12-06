@@ -22,6 +22,13 @@ command. A task can also change a copy of a folder of yours: see its
 changes, **Apply…** them, or **Open** the copy in your editor
 (`code_editor` in config.json, default VS Code).
 
+**Settings** has how many agents run at once, how many tasks are kept, how
+much of each attempt a judge reads, the check's time limit, your editor,
+the folders agents may work in (remove one), and the theme — the Lexi
+app's themes (`themes.json`), shared with it. Installers are built with
+each release, beside the Lexi app's; the Lexi app's header has a **Lexi
+Code** button that opens it.
+
 ```bash
 cargo install tauri-cli --version '^2'   # once
 cd lexi-code && cargo tauri dev          # run with devtools

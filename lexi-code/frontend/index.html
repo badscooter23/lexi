@@ -39,7 +39,7 @@
     button { font: inherit; color: inherit; }
     .btn { border: 1px solid var(--border); background: var(--card); border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 0.9rem; }
     .btn:hover { border-color: var(--accent); }
-    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent, #fff); font-weight: 600; }
     .btn-danger { border-color: var(--danger); color: var(--danger); }
     .btn[disabled] { opacity: 0.5; cursor: default; }
     .link-btn { background: none; border: none; color: var(--accent); cursor: pointer; padding: 0; font-size: 0.85rem; }
@@ -197,6 +197,19 @@
     .d-patch .meta { color: var(--muted); font-weight: 600; }
     @media (max-width: 900px) { .design, .diffview .d-split { grid-template-columns: 1fr; } }
 
+    /* C4: settings */
+    .settings-grid { display: grid; grid-template-columns: max-content 140px minmax(0, 1fr); gap: 8px 12px; align-items: center; }
+    .settings-grid label { margin: 0 !important; }
+    .settings-grid .hint { margin: 0; }
+    .trusted-list { list-style: none; padding: 0; margin: 6px 0 0; }
+    .trusted-list li { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: 0.82rem; }
+    .trusted-list li span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .theme-grid { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+    .theme-card { border: 1px solid var(--border); border-radius: 10px; padding: 6px; width: 108px; cursor: pointer; background: none; text-align: left; }
+    .theme-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .theme-swatch { height: 34px; border-radius: 6px; margin-bottom: 4px; }
+    .theme-card .theme-label { font-size: 0.8rem; }
+
     #tip { position: fixed; z-index: 100; pointer-events: none; max-width: 360px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 0.82rem; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); }
     #tip .cli { display: block; margin-top: 4px; font-family: var(--mono); font-size: 0.76rem; color: var(--muted); }
   </style>
@@ -206,6 +219,7 @@
     <div class="brand"><img src="lexi-mark.png" alt=""><span>Lexi Code</span></div>
     <div class="spacer"></div>
     <div class="status" id="status" data-tone="muted">Ready</div>
+    <button type="button" class="btn" id="settingsBtn" data-cmd="settings" data-tip="Settings: how many agents run at once, what's kept, your editor, the folders agents may work in, and the theme">Settings</button>
     <button type="button" class="btn" id="agentsBtn" data-cmd="agents-list" data-tip="The coding agents: whether each is installed and signed in, and how it's set up">⚙ Agents</button>
   </header>
   <main>

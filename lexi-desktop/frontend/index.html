@@ -81,6 +81,8 @@
       color: var(--muted);
       font-size: 0.95rem;
     }
+    .header-right { display: flex; align-items: flex-start; gap: 10px; }
+    .lexi-code-btn { white-space: nowrap; font-size: 0.85rem; padding: 4px 10px; }
     /* --- Message area (top right): every action reports here --- */
     .msg-area {
       position: relative;
@@ -2490,9 +2492,12 @@
         <h1 class="brand">
           <img class="brand-logo" id="brandLogo" src="lexi-mark.png" alt="Lexi" width="174" height="180" data-tip="About Lexi: what's new in this version, and your providers' keys">
         </h1>
+        <div class="header-right">
+        <button type="button" class="btn btn-ghost lexi-code-btn" id="lexiCodeBtn" data-cmd="none" data-tip="Lexi Code: the app for coding agents (Claude Code, Codex, Gemini CLI…) — tasks, and changes to your repositories that end as pull requests">&lt;/&gt; Lexi Code</button>
         <div class="msg-area">
           <button class="status" id="status" data-cmd="none" type="button" data-tone="muted" aria-live="polite" data-tip="Lexi's messages: what it just did. Click to see the recent ones.">Ready</button>
           <div class="msg-log" id="msgLog" hidden></div>
+        </div>
         </div>
       </header>
       <div class="tabs">
@@ -5024,6 +5029,30 @@
         renderSplash(await loadStartup(true), true);
       } catch (err) {
         setStatus(`Couldn't load the release notes: ${err.message}`, 'error');
+      }
+    });
+
+    // "Lexi Code" in the header: opens the coding-agents app when it's
+    // installed, else says what it is and where to get it.
+    document.getElementById('lexiCodeBtn').addEventListener('click', async () => {
+      try {
+        const app = await api('/api/lexi-code', { method: 'GET' });
+        if (app.installed) {
+          await api('/api/lexi-code/open', { method: 'POST', body: '{}' });
+          setStatus('Opened Lexi Code.', 'success');
+          return;
+        }
+        const releases = 'https://github.com/badscooter23/lexi/releases';
+        const go = await openDialog({
+          title: 'Lexi Code',
+          body: `<p>Lexi Code is Lexi's app for coding agents: give Claude Code, Codex, Gemini CLI or Antigravity a task, or have them make a change in a git repository of yours — one agent or several competing, compared and reviewed — that ends as a pull request.</p>
+            <p>It isn't installed. Its installer is with each release, next to this app's (<code>Lexi Code</code>). From the source: <code>cd lexi-code &amp;&amp; cargo tauri dev</code>.</p>
+            <p class="muted">Everything it does is in the CLI too: <code>lexi agents …</code> and <code>lexi effort …</code>, also in the CLI tab.</p>`,
+          okLabel: 'Open the releases page',
+        });
+        if (go) await openExternal(releases);
+      } catch (err) {
+        setStatus(`Couldn't open Lexi Code: ${err.message}`, 'error');
       }
     });
 
