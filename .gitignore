@@ -39,3 +39,7 @@ lexi-code/gen/
 # The Python extension maturin builds in place (`maturin develop`, `pip install -e`)
 lexi-python/python/lexi/_lexi*.so
 lexi-python/python/lexi/_lexi*.pyd
+
+# The shared UI, copied into each app by its build.rs (ui-common/web)
+lexi-desktop/frontend/common/
+lexi-code/frontend/common/

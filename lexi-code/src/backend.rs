@@ -51,6 +51,9 @@
 //! - `GET /api/themes` — the themes (`themes.json` in the Lexi home, shared
 //!   with the Studio) and the one chosen.
 //!
+//! C5: `POST /api/open-url` `{url}` — a web link from an answer, in your
+//! browser (`ui-common/links.rs`; the shared UI marks such links).
+//!
 //! Tasks run through [`task_run`] / [`task_continue`], and an effort's
 //! agents through [`effort_run`] (streamed).
 
@@ -185,6 +188,7 @@ pub async fn handle(method: &str, path: &str, body: Option<Value>) -> Result<Val
                 chosen.as_deref(),
             ))
         }
+        ("POST", "/api/open-url") => crate::links::open_url(text(&b, "url")?).map(|_| json!({})),
         ("POST", "/api/open") => open_path(text(&b, "path")?, b["with"].as_str() == Some("editor")),
         _ => Err(format!("no such call: {method} {path}")),
     }
@@ -1150,15 +1154,51 @@ pub(crate) mod tests {
         assert_eq!(t["selected"], "nvidia-light");
     }
 
+    /// Every local file the page loads (scripts, stylesheets, images) is in
+    /// the frontend folder — the shared ones (`common/`) copied there by
+    /// build.rs from ui-common/web.
+    #[test]
+    fn the_page_loads_only_files_that_are_there() {
+        let html = include_str!("../frontend/index.html");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("frontend");
+        let mut missing = Vec::new();
+        for pre in ["src=\"", "href=\""] {
+            for part in html.split(pre).skip(1) {
+                let src = &part[..part.find('"').unwrap_or(0)];
+                let dynamic = src.contains("${") || src.contains(':') || src.is_empty();
+                if !dynamic && !dir.join(src).is_file() {
+                    missing.push(src.to_string());
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "files the page loads but frontend/ lacks: {missing:?}"
+        );
+        assert!(html.contains("common/lexi-ui.js") && html.contains("common/lexi-ui.css"));
+    }
+
+    /// A link from an answer opens in the browser only when it's a web link.
+    #[tokio::test]
+    async fn only_web_links_are_opened() {
+        for url in ["file:///etc/passwd", "javascript:alert(1)", "https://a b"] {
+            let err = super::handle("POST", "/api/open-url", Some(json!({ "url": url })))
+                .await
+                .unwrap_err();
+            assert!(err.contains("only http(s)"), "{url}: {err}");
+        }
+    }
+
     /// Every button with hover help names its command (`data-cmd`, a key of
     /// `CLI_COMMANDS` in app.js, or "none"), and every name is defined.
     #[test]
     fn buttons_with_hover_help_name_their_commands() {
         let html = include_str!("../frontend/index.html");
         let js = include_str!("../frontend/app.js");
+        let common = include_str!("../../ui-common/web/lexi-ui.js");
         let mut missing = Vec::new();
         let mut used = std::collections::BTreeSet::new();
-        for src in [html, js] {
+        for src in [html, js, common] {
             let mut at = 0;
             while let Some(i) = src[at..].find("<button") {
                 let start = at + i;

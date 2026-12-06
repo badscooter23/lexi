@@ -9,7 +9,12 @@
 
 mod backend;
 mod console;
+// The GUI themes, shared with Lexi Code.
+#[path = "../../ui-common/themes.rs"]
 mod themes;
+// Opening web links in the browser, shared too.
+#[path = "../../ui-common/links.rs"]
+mod links;
 
 use std::collections::HashMap;
 use std::future::Future;

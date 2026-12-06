@@ -11,8 +11,13 @@
 const { invoke, Channel } = window.__TAURI__.core;
 const api = (method, path, body) => invoke('api', { method, path, body: body ?? null });
 const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const md = (text) => window.DOMPurify.sanitize(window.marked.parse(text || ''));
+// The UI both apps share (ui-common/web/lexi-ui.js): escaping, Markdown
+// (web links open in the browser), the message area, hover help, dialogs,
+// themes.
+const { esc, setStatus, openDialog, themeValue } = window.LexiUI;
+// Lexi Code's confirmations are plain unless they say they're dangerous.
+const confirmDialog = (title, text, okLabel, danger = false) => window.LexiUI.confirmDialog(title, text, okLabel, danger);
+const md = (text) => window.LexiUI.markdownHtml(text);
 const shq = (s) => (/^[\w./~#:@=-]+$/.test(s) ? s : `'${String(s).replace(/'/g, `'\\''`)}'`);
 
 // --- the command line for each action (the ">_" in a button's hover help) --
@@ -70,63 +75,7 @@ const CLI_COMMANDS = {
 const repoArg = () => (REPO ? ` --repo ${shq(REPO.path)}` : '');
 const effortArgs = () => `${EFFORT ? ` -e ${EFFORT.name}` : ''}${repoArg()}`;
 
-// --- the message area, and hover help -------------------------------------
-const recentMessages = [];
-function setStatus(text, tone = 'muted') {
-  const el = $('status');
-  el.textContent = text;
-  el.dataset.tone = tone;
-  if (tone !== 'busy') recentMessages.unshift({ text, tone, at: new Date().toLocaleTimeString() });
-  recentMessages.length = Math.min(recentMessages.length, 30);
-}
-$('status').addEventListener('click', () => {
-  const body = recentMessages.length
-    ? `<ul style="padding-left:18px;margin:0;">${recentMessages.map((m) => `<li><span class="muted">${esc(m.at)}</span> ${esc(m.text)}</li>`).join('')}</ul>`
-    : '<p class="muted">Nothing yet.</p>';
-  openDialog({ title: 'Recent messages', body, okLabel: 'Close', cancel: false });
-});
 
-const tipEl = $('tip');
-document.addEventListener('mouseover', (e) => {
-  const el = e.target.closest('[data-tip]');
-  if (!el) { tipEl.hidden = true; return; }
-  const cmd = el.dataset.cmd && el.dataset.cmd !== 'none' && CLI_COMMANDS[el.dataset.cmd];
-  tipEl.innerHTML = `${esc(el.dataset.tip)}${cmd ? `<span class="cli">&gt;_ ${esc(cmd(el))}</span>` : ''}`;
-  tipEl.hidden = false;
-  const r = el.getBoundingClientRect();
-  const w = tipEl.offsetWidth;
-  tipEl.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.left))}px`;
-  tipEl.style.top = `${r.bottom + 6 + tipEl.offsetHeight > window.innerHeight ? r.top - tipEl.offsetHeight - 6 : r.bottom + 6}px`;
-});
-
-// --- dialogs (never window.confirm) ---------------------------------------
-function openDialog({ title, body, okLabel = 'OK', danger = false, cancel = true, cancelLabel = 'Cancel', onOk, onOpen }) {
-  return new Promise((resolve) => {
-    const dlg = document.createElement('dialog');
-    dlg.innerHTML = `<form method="dialog">
-      <div class="d-head"><h3></h3><button type="button" class="link-btn d-x" aria-label="Close">✕</button></div>
-      <div class="d-body"></div><div class="d-error"></div>
-      <div class="d-actions">${cancel ? `<button type="button" class="btn d-cancel">${cancelLabel}</button>` : ''}<button type="submit" class="btn ${danger ? 'btn-danger' : 'btn-primary'} d-ok"></button></div>
-    </form>`;
-    dlg.querySelector('h3').textContent = title;
-    dlg.querySelector('.d-ok').textContent = okLabel;
-    const bodyEl = dlg.querySelector('.d-body');
-    if (typeof body === 'string') bodyEl.innerHTML = body; else if (body) bodyEl.appendChild(body);
-    let result = null;
-    const close = (v) => { result = v; dlg.close(); };
-    dlg.addEventListener('close', () => { dlg.remove(); resolve(result); });
-    dlg.querySelector('.d-x').addEventListener('click', () => close(null));
-    dlg.querySelector('.d-cancel')?.addEventListener('click', () => close(null));
-    dlg.querySelector('form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      try { close(onOk ? await onOk(dlg) : true); } catch (err) { dlg.querySelector('.d-error').textContent = err.message || String(err); }
-    });
-    document.body.appendChild(dlg);
-    dlg.showModal();
-    if (onOpen) onOpen(dlg);
-  });
-}
-const confirmDialog = (title, text, okLabel, danger = false) => openDialog({ title, body: `<p>${esc(text)}</p>`, okLabel, danger });
 
 // --- agents ---------------------------------------------------------------
 let AGENTS = null;
@@ -176,7 +125,7 @@ async function showAgents() {
     if (b.dataset.act === 'setup') await setupAgent(b.dataset.agent);
     if (b.dataset.act === 'edit' && await editAgent(b.dataset.agent)) render();
   });
-  const dlg = openDialog({ title: 'Agents', body, okLabel: 'Check again', cancelLabel: 'Close', onOk: async () => {
+  const dlg = openDialog({ title: 'Agents', body, okLabel: 'Check again', cancelLabel: 'Close', className: 'medium', onOk: async () => {
     body.innerHTML = '<p class="muted">Checking the agents…</p>';
     await loadAgents(true); render(); fillAgentPicker();
     throw new Error(''); // stay open
@@ -546,7 +495,7 @@ async function showDiff({ title, load, choices = [], choice = '' }) {
   body.addEventListener('click', (e) => { const b = e.target.closest('.d-file'); if (b) show(Number(b.dataset.i)); });
   body.querySelector('#diffChoice')?.addEventListener('change', (e) => render(e.target.value));
   render(choice);
-  await openDialog({ title, body, okLabel: 'Close', cancel: false, onOpen: (dlg) => dlg.classList.add('wide') });
+  await openDialog({ title, body, okLabel: 'Close', cancel: false, className: 'wide' });
 }
 
 // --- recent tasks -------------------------------------------------------------
@@ -1218,30 +1167,12 @@ let THEMES = {};
 let THEME_ORDER = [];
 let THEME_VARS = [];
 let currentTheme = '';
-const systemDark = matchMedia('(prefers-color-scheme: dark)');
-// A theme value is a CSS value or a list of them: the first this web engine
-// supports is used (a macOS system colour, then a fallback).
-function themeValue(v, prop = 'color') {
-  if (!Array.isArray(v)) return v == null ? '' : String(v);
-  const ok = v.find((x) => typeof x === 'string' && CSS.supports(prop, x));
-  return ok !== undefined ? ok : String(v[v.length - 1] ?? '');
-}
-const themeScheme = (t) => (t.scheme === 'auto' ? (systemDark.matches ? 'dark' : 'light') : t.scheme === 'light' ? 'light' : 'dark');
-systemDark.addEventListener('change', () => {
-  const t = THEMES[currentTheme];
-  if (t && t.scheme === 'auto') document.documentElement.dataset.scheme = themeScheme(t);
-});
+window.LexiUI.onSchemeChange(() => THEMES[currentTheme]);
 function applyTheme(id) {
   const t = THEMES[id];
   if (!t) return;
   currentTheme = id;
-  const root = document.documentElement;
-  THEME_VARS.forEach((k) => { if (!(k in t.vars)) root.style.removeProperty(k); });
-  Object.entries(t.vars).forEach(([k, v]) => { if (k.startsWith('--')) root.style.setProperty(k, themeValue(v)); });
-  root.dataset.theme = id;
-  root.dataset.scheme = themeScheme(t);
-  root.style.colorScheme = t.scheme === 'auto' ? 'light dark' : themeScheme(t);
-  document.body.style.background = themeValue(t.background, 'background') || themeValue(t.vars['--bg']);
+  window.LexiUI.applyThemeVars(id, t, THEME_VARS);
 }
 async function loadThemes() {
   try {
@@ -1301,7 +1232,7 @@ async function showSettings() {
     }
   });
   const saved = await openDialog({
-    title: 'Settings', body, okLabel: 'Save',
+    title: 'Settings', body, okLabel: 'Save', className: 'medium',
     onOk: async (dlg) => {
       const patch = {};
       dlg.querySelectorAll('[data-setting]').forEach((el) => {
@@ -1323,6 +1254,20 @@ async function showSettings() {
 $('settingsBtn').addEventListener('click', showSettings);
 
 // --- start ------------------------------------------------------------------
+window.LexiUI.initStatus();
+window.LexiUI.initExternalLinks((url) => api('POST', '/api/open-url', { url })
+  .then(() => setStatus(`Opened ${new URL(url).host} in your browser.`, 'muted'))
+  .catch((err) => setStatus(String(err), 'error')));
+// Hover help; a `data-cmd` action's ">_" is its `lexi` command line.
+window.LexiUI.initHoverHelp({
+  commands: (el) => {
+    const make = el.dataset.cmd && el.dataset.cmd !== 'none' && CLI_COMMANDS[el.dataset.cmd];
+    if (!make) return null;
+    const v = make(el);
+    return typeof v === 'string' ? { cli: [v] } : v;
+  },
+});
+
 (async () => {
   loadThemes();
   loadRepos();
