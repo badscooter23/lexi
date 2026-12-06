@@ -1,6 +1,8 @@
 // Lexi Code (docs/coding-app-design.md, step C1): tasks for coding agents —
 // one agent, in a folder of its own or reading one of yours — with live
 // steps, the answer, Stop and Continue; the agents and their setup.
+// C2 (docs/efforts-design.md §8): repositories, and efforts in them — one
+// change, made by one agent or several, shipped as one pull request.
 
 const { invoke, Channel } = window.__TAURI__.core;
 const api = (method, path, body) => invoke('api', { method, path, body: body ?? null });
@@ -22,7 +24,31 @@ const CLI_COMMANDS = {
   'task-continue': () => `lexi agents tasks continue --task ${current?.id || 'ID'} ${shq($('more')?.value.trim() || 'PROMPT')}`,
   'task-rm': () => `lexi agents tasks rm ${current?.id || 'ID'}`,
   'trust': () => `lexi agents trust ${shq($('folder').value.trim() || 'PATH')}`,
+  'repo-open': () => 'lexi effort list --repo PATH',
+  'effort-start': () => {
+    const shape = $('shape').value;
+    const pick = (id) => document.getElementById(id)?.value || 'AGENT';
+    const how = shape === 'solo' ? ` --agent ${pick('soloAgent')}`
+      : shape === 'solo_review' ? ` --agent ${pick('soloAgent')} --review-by ${pick('reviewerAgent')}`
+        : shape === 'compete' ? ` --compete ${[...document.querySelectorAll('[data-compete]:checked')].map((c) => c.value).join(',') || 'A,B'}` : '';
+    const budget = $('budget').value.trim();
+    const base = $('base').value.trim();
+    return `lexi effort start ${shq($('goal').value.trim() || 'GOAL')}${how}${base ? ` --base ${shq(base)}` : ''}${budget ? ` --budget ${budget}` : ''}${repoArg()}`;
+  },
+  'effort-triage': () => `lexi effort triage${effortArgs()}`,
+  'effort-shape': () => `lexi effort implement --solo AGENT | --review-by AGENT | --compete A,B${effortArgs()}`,
+  'effort-take': () => `lexi effort implement${effortArgs()}`,
+  'effort-implement': () => `lexi effort implement${effortArgs()}`,
+  'effort-continue': (el) => `lexi effort continue ${shq('PROMPT')}${el?.dataset.attempt ? ` --agent ${el.dataset.attempt}` : ''}${effortArgs()}`,
+  'effort-pick': (el) => `lexi effort pick ${el?.dataset.attempt || 'AGENT'}${effortArgs()}`,
+  'effort-preview': () => `lexi effort ship --dry-run${effortArgs()}`,
+  'effort-ship': () => `lexi effort ship --yes${effortArgs()}`,
+  'effort-budget': () => `lexi effort budget USD${effortArgs()}`,
+  'effort-close': () => `lexi effort close${effortArgs()}`,
+  'effort-rm': () => `lexi effort rm ${EFFORT?.name || 'NAME'}${repoArg()}`,
 };
+const repoArg = () => (REPO ? ` --repo ${shq(REPO.path)}` : '');
+const effortArgs = () => `${EFFORT ? ` -e ${EFFORT.name}` : ''}${repoArg()}`;
 
 // --- the message area, and hover help -------------------------------------
 const recentMessages = [];
@@ -206,9 +232,14 @@ $('prompt').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.met
 
 function showNew() {
   current = null;
+  REPO = null;
+  EFFORT = null;
   $('newTask').hidden = false;
   $('taskView').hidden = true;
+  $('effortForm').hidden = true;
+  $('effortView').hidden = true;
   markActive();
+  markRepos();
   $('prompt').focus();
 }
 
@@ -252,7 +283,7 @@ function onEvent(el, ev) {
   const tl = el.querySelector('.timeline');
   if (ev.event === 'started') {
     el.querySelector('.live-state').textContent = `Turn ${ev.turn} — working…`;
-    if (!current) loadRecent(ev.task);
+    if (!current && !EFFORT) loadRecent(ev.task);
   } else if (ev.event === 'delta') {
     el.querySelector('.answer').textContent += ev.text;
   } else if (ev.event === 'step') {
@@ -360,6 +391,11 @@ function turnHtml(task, t) {
 
 function showTask(task) {
   current = task;
+  REPO = null;
+  EFFORT = null;
+  $('effortForm').hidden = true;
+  $('effortView').hidden = true;
+  markRepos();
   $('newTask').hidden = true;
   const view = $('taskView');
   view.hidden = false;
@@ -407,8 +443,452 @@ $('recent').addEventListener('click', async (e) => {
   try { showTask(await api('POST', '/api/tasks/get', { id: b.dataset.id })); } catch (err) { setStatus(String(err), 'error'); }
 });
 
+// --- repositories and efforts (C2) ----------------------------------------
+let REPOS = [];
+let REPO = null; // the repository whose efforts are shown
+let EFFORT = null; // the effort shown
+let effortRunning = null; // {requestId}
+const SHAPES = { solo: 'Solo', solo_review: 'Solo + review', compete: 'Compete', triage: 'Shape not chosen yet' };
+
+function markRepos() {
+  document.querySelectorAll('.repos .item').forEach((b) => {
+    const on = b.dataset.effort
+      ? !!EFFORT && b.dataset.effort === EFFORT.name && b.dataset.repo === REPO?.path
+      : !EFFORT && !!REPO && b.dataset.repo === REPO.path;
+    b.classList.toggle('active', on);
+  });
+}
+
+function effortDot(e) {
+  if (e.status === 'closed') return '';
+  if (e.status === 'shipped') return 'done';
+  return 'running';
+}
+
+async function loadRepos() {
+  try { REPOS = await api('GET', '/api/repos'); } catch (err) { $('repos').innerHTML = `<div class="error" style="padding:8px;">${esc(err)}</div>`; return; }
+  $('repos').innerHTML = REPOS.length ? REPOS.map((r) => `<div class="repo">
+      <div class="repo-head">
+        <button type="button" class="item" data-repo="${esc(r.path)}"><span class="title">📁 ${esc(r.name)}</span><span class="meta">${r.error ? `<span class="warn-text">${esc(r.error)}</span>` : `${esc(r.branch || 'detached')}${r.changes ? ` · ${r.changes} changed` : ''}`}</span></button>
+        <button type="button" class="x-btn" data-forget="${esc(r.path)}" data-cmd="none" data-tip="Take it off this list (nothing in it is changed)">✕</button>
+      </div>
+      <div class="efforts">${(r.efforts || []).filter((e) => e.status !== 'closed').map((e) => `<button type="button" class="item" data-repo="${esc(r.path)}" data-effort="${esc(e.name)}"><span class="title"><span class="dot ${effortDot(e)}"></span>${esc(e.goal || e.name)}</span><span class="meta">${esc(SHAPES[e.shape] || e.shape || 'Solo')} · ${esc(e.status)}${e.pr && e.pr.number ? ` · #${e.pr.number}` : ''}</span></button>`).join('')}</div>
+    </div>`).join('') : '<div class="muted" style="padding:8px;font-size:0.9rem;">Open a git repository to start an effort in it.</div>';
+  markRepos();
+}
+
+$('repos').addEventListener('click', async (e) => {
+  const forget = e.target.closest('[data-forget]');
+  if (forget) {
+    try { await api('POST', '/api/repos/forget', { path: forget.dataset.forget }); } catch (err) { setStatus(String(err), 'error'); }
+    if (REPO && REPO.path === forget.dataset.forget) showNew();
+    loadRepos();
+    return;
+  }
+  const b = e.target.closest('.item');
+  if (!b || effortRunning || running) return;
+  const repo = REPOS.find((r) => r.path === b.dataset.repo);
+  if (!repo) return;
+  if (b.dataset.effort) {
+    try { showEffort(repo, await api('POST', '/api/efforts/get', { repo: repo.path, name: b.dataset.effort })); } catch (err) { setStatus(String(err), 'error'); }
+  } else {
+    showEffortForm(repo);
+  }
+});
+
+$('openRepoBtn').addEventListener('click', async () => {
+  const body = `<label for="repoPath">A folder in a git repository</label><input type="text" id="repoPath" placeholder="~/src/my-app" spellcheck="false" style="width:100%;">
+    <p class="hint">Agents work in worktrees of it (inside its .git folder), on their own branches. Your working copy and your branches aren't touched.</p>`;
+  const repo = await openDialog({
+    title: 'Open a repository', body, okLabel: 'Open',
+    onOpen: (dlg) => dlg.querySelector('#repoPath').focus(),
+    onOk: async (dlg) => {
+      const path = dlg.querySelector('#repoPath').value.trim();
+      if (!path) throw new Error('Give the folder.');
+      return api('POST', '/api/repos/open', { path });
+    },
+  });
+  if (!repo) return;
+  if (!repo.trusted && !await trustRepo(repo)) { await loadRepos(); return; }
+  await loadRepos();
+  showEffortForm(REPOS.find((r) => r.path === repo.path) || repo);
+  setStatus(`Opened ${repo.name}.`, 'success');
+});
+
+async function trustRepo(repo) {
+  const ok = await confirmDialog('Let agents work in this repository?', `Agents will read ${repo.path}, change files and run commands in worktrees of it (never your working copy), and send what they read to their own accounts. You're asked once.`, 'Allow');
+  if (!ok) { setStatus(`Not allowed: agents won't work in ${repo.name}.`, 'warn'); return false; }
+  try { await api('POST', '/api/trust', { path: repo.path }); repo.trusted = true; return true; } catch (err) { setStatus(String(err), 'error'); return false; }
+}
+
+function agentOptions(selected, onlyReady = false) {
+  return (AGENTS || []).filter((a) => !onlyReady || ready(a)).map((a) => `<option value="${esc(a.name)}" ${a.name === selected ? 'selected' : ''}>${esc(a.name)}${ready(a) ? '' : ' (not ready)'}</option>`).join('');
+}
+
+function shapeAgentsHtml(shape, prefix = '') {
+  const readyOnes = (AGENTS || []).filter(ready).map((a) => a.name);
+  const first = readyOnes[0] || (AGENTS || [])[0]?.name;
+  const second = readyOnes.find((n) => n !== first) || (AGENTS || []).find((a) => a.name !== first)?.name;
+  if (shape === 'solo') return `<select id="${prefix}soloAgent">${agentOptions(first)}</select>`;
+  if (shape === 'solo_review') return `<select id="${prefix}soloAgent">${agentOptions(first)}</select> <span class="muted">reviewed by</span> <select id="${prefix}reviewerAgent">${agentOptions(second)}</select>`;
+  if (shape === 'compete') {
+    return (AGENTS || []).map((a) => `<label style="font-size:0.88rem;"><input type="checkbox" data-compete value="${esc(a.name)}" ${a.name === first || a.name === second ? 'checked' : ''}> ${esc(a.name)}</label>`).join(' ');
+  }
+  return '';
+}
+$('shape').addEventListener('change', () => { $('shapeAgents').innerHTML = shapeAgentsHtml($('shape').value); });
+
+function showEffortForm(repo) {
+  REPO = repo;
+  EFFORT = null;
+  current = null;
+  $('newTask').hidden = true;
+  $('taskView').hidden = true;
+  $('effortView').hidden = true;
+  $('effortForm').hidden = false;
+  $('effortFormTitle').textContent = `New effort in ${repo.name}`;
+  $('shapeAgents').innerHTML = shapeAgentsHtml($('shape').value);
+  $('repoNote').textContent = `${repo.path}${repo.branch ? ` · you're on ${repo.branch}` : ''}${repo.changes ? ` with ${repo.changes} changed file(s) — they stay yours` : ''}`;
+  markActive();
+  markRepos();
+  $('goal').focus();
+}
+
+$('goal').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) $('startEffortBtn').click(); });
+
+$('startEffortBtn').addEventListener('click', async () => {
+  if (!REPO || effortRunning) return;
+  const goal = $('goal').value.trim();
+  if (!goal) { setStatus('Say what change you want.', 'error'); return; }
+  const shape = $('shape').value;
+  const spec = { repo: REPO.path, goal };
+  const base = $('base').value.trim();
+  if (base) spec.base = base;
+  const budget = $('budget').value.trim();
+  if (budget) spec.budget_usd = Number(budget);
+  if (shape === 'triage') spec.triage = true;
+  if (shape === 'solo' || shape === 'solo_review') spec.agent = $('soloAgent').value;
+  if (shape === 'solo_review') spec.review_by = $('reviewerAgent').value;
+  if (shape === 'compete') {
+    spec.agents = [...document.querySelectorAll('[data-compete]:checked')].map((c) => c.value);
+    if (spec.agents.length < 2) { setStatus('Pick two agents or more to compete.', 'error'); return; }
+  }
+  if (!REPO.trusted) {
+    if (!await trustRepo(REPO)) return;
+    spec.trust = true;
+  }
+  let e;
+  try { e = await api('POST', '/api/efforts/start', spec); } catch (err) { setStatus(String(err), 'error'); return; }
+  $('goal').value = '';
+  showEffort(REPO, e);
+  loadRepos();
+  await runEffort(shape === 'triage' ? 'triage' : 'implement');
+});
+
+// --- an effort ------------------------------------------------------------
+function stepClass(e) {
+  const attempts = e.attempts || [];
+  const started = attempts.some((a) => a.task);
+  const allRan = attempts.length && attempts.every((a) => a.task || a.by_hand);
+  const compete = attempts.filter((a) => (a.round || 1) === (e.round || 1)).length > 1;
+  const shipped = (e.shipped || []).length > 0;
+  return {
+    Triage: e.triage ? 'done' : (e.shape === 'triage' ? 'current' : 'skip'),
+    Design: e.design ? (e.design.approved ? 'done' : 'later') : 'skip',
+    Implement: !attempts.length ? '' : allRan ? 'done' : started ? 'current' : 'current',
+    Compare: compete ? (e.result ? 'done' : allRan ? 'current later' : '') : 'skip',
+    Converge: compete ? (e.result ? 'done' : '') : 'skip',
+    Ship: shipped ? 'done' : allRan && (!compete || e.result) ? 'current' : '',
+  };
+}
+
+function costHtml(e) {
+  const c = e.cost || {};
+  const spent = typeof c.usd === 'number' ? `~$${c.usd.toFixed(2)}` : '—';
+  const unrep = c.unreported ? ` (${c.unreported} turn(s) without a cost)` : '';
+  return `${spent}${unrep}${typeof e.budget_usd === 'number' ? ` of $${e.budget_usd.toFixed(2)}` : ''}`;
+}
+
+function attemptHtml(e, a, several) {
+  const picked = e.result && e.result.branch === a.branch;
+  const state = a.error ? 'error' : a.status || (a.task ? '' : '');
+  const meta = a.task || a.by_hand
+    ? `${esc(a.branch)} · ${a.turns ?? 0} turn(s) · ${a.commits ?? 0} commit(s) · ${a.files ?? 0} file(s) +${a.insertions ?? 0} −${a.deletions ?? 0}${typeof a.cost_usd === 'number' ? ` · ~$${a.cost_usd.toFixed(2)}` : ''}`
+    : `${esc(a.branch)} · not started`;
+  const check = a.check ? `<div class="${a.check.status === 'pass' ? 'check-pass' : 'check-fail'}" style="font-size:0.82rem;">check ${a.check.status === 'pass' ? 'passed' : a.check.status === 'fail' ? 'failed' : "couldn't run"}: ${esc(a.check.command)}</div>` : '';
+  const paths = (a.paths || []).length ? `<details><summary class="muted" style="font-size:0.82rem;cursor:pointer;">What it changed</summary><ul class="paths">${a.paths.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></details>` : '';
+  const id = a.id || a.agent;
+  return `<div class="card attempt${picked ? ' picked' : ''}" data-attempt="${esc(id)}">
+    <div class="a-head"><span class="dot ${esc(state)}"></span><strong>${esc(id)}</strong>${a.model ? `<span class="pill">${esc(a.model)}</span>` : ''}${picked ? '<span class="pill">★ picked</span>' : ''}</div>
+    <div class="a-meta">${meta}</div>
+    ${a.error ? `<div class="error" style="font-size:0.85rem;">${esc(a.error)}</div>` : ''}
+    ${check}
+    <div class="a-live" hidden></div>
+    <div class="a-answer"></div>
+    ${paths}
+    ${several && !picked && a.task ? `<div><button type="button" class="btn" data-act="pick" data-attempt="${esc(id)}" data-cmd="effort-pick" data-tip="Make this attempt the one that becomes the pull request">Pick</button></div>` : ''}
+    ${a.task ? `<textarea data-more="${esc(id)}" placeholder="More for ${esc(id)} (it picks up its own conversation)"></textarea>
+    <div><button type="button" class="btn" data-act="continue" data-attempt="${esc(id)}" data-cmd="effort-continue" data-tip="Another turn of this attempt, in its own worktree">Continue</button></div>` : ''}
+  </div>`;
+}
+
+function triageHtml(e) {
+  const t = e.triage;
+  const none = !(e.attempts || []).length;
+  if (!t) {
+    return none ? `<div class="section"><h3>Triage</h3><p class="muted">Nothing's been sized or chosen yet.</p>
+      <button type="button" class="btn btn-primary" data-act="triage" data-cmd="effort-triage" data-tip="An agent reads the code it would touch (only reading) and recommends a shape">Size it</button>${shapeChooserHtml()}</div>` : '';
+  }
+  if (t.status !== 'done') {
+    return `<div class="section"><h3>Triage</h3><p class="error">${esc(t.error || 'no verdict')}</p>${none ? `<button type="button" class="btn" data-act="triage" data-cmd="effort-triage" data-tip="Size it again">Size it again</button>${shapeChooserHtml()}` : ''}</div>`;
+  }
+  const v = t.verdict || {};
+  const rec = t.recommendation || {};
+  const recText = rec.shape === 'compete' ? `Compete: ${(rec.agents || []).join(', ')}` : rec.shape === 'solo_review' ? `Solo + review: ${(rec.agents || []).join(', ')}, reviewed by ${rec.reviewer}` : `Solo: ${(rec.agents || []).join(', ')}`;
+  const cost = t.costs && t.costs[rec.shape] ? `${t.costs[rec.shape].runs}${typeof t.costs[rec.shape].usd === 'number' ? ` — about $${t.costs[rec.shape].usd.toFixed(2)}` : ''}` : '';
+  return `<div class="section verdict"><h3>Triage <span class="muted" style="font-weight:normal;">by ${esc(t.agent)}</span></h3>
+    <p><strong>${esc(SHAPES[v.shape] || v.shape)}</strong> · design ${esc(v.design || '?')} · about ${esc(v.files ?? '?')} file(s) · open: ${esc(v.open || '?')}</p>
+    <p>${esc(v.reasons || '')}</p>
+    ${(v.areas || []).length ? `<p class="muted" style="font-size:0.85rem;">Areas: ${esc(v.areas.join('; '))}</p>` : ''}
+    ${(v.risks || []).length ? `<p class="muted" style="font-size:0.85rem;">Risks: ${esc(v.risks.join('; '))}</p>` : ''}
+    <p>Recommended: <strong>${esc(recText)}</strong>${cost ? ` <span class="muted">(${esc(cost)})</span>` : ''}${rec.note ? ` <span class="warn-text">${esc(rec.note)}</span>` : ''}</p>
+    ${none ? `<div class="row"><button type="button" class="btn btn-primary" data-act="take" data-cmd="effort-take" data-tip="Go with the recommendation: the agents start">Go with it</button></div>${shapeChooserHtml()}` : ''}
+  </div>`;
+}
+
+function shapeChooserHtml() {
+  return `<details style="margin-top:10px;"><summary class="muted" style="cursor:pointer;font-size:0.88rem;">Or choose another shape</summary>
+    <div class="row"><select id="eShape"><option value="solo">Solo</option><option value="solo_review">Solo + review</option><option value="compete">Compete</option></select><span id="eShapeAgents">${shapeAgentsHtml('solo', 'e')}</span>
+    <button type="button" class="btn" data-act="shape" data-cmd="effort-shape" data-tip="Start with this shape instead">Start</button></div></details>`;
+}
+
+function shipHtml(e) {
+  const shipped = (e.shipped || []).map((s) => `<li>${esc(s.branch)} → ${esc(s.remote)} · ${esc(s.files)} file(s) +${esc(s.insertions)} −${esc(s.deletions)}${s.squash ? ' · squashed' : ''}${s.pr && s.pr.url ? ` · <code>${esc(s.pr.url)}</code> <button type="button" class="link-btn" data-copy="${esc(s.pr.url)}" data-cmd="none" data-tip="Copy the pull request's link">Copy</button>` : ''}</li>`).join('');
+  const now = (e.attempts || []).filter((a) => (a.round || 1) === (e.round || 1));
+  const ready = now.some((a) => (a.commits || 0) > 0) && (now.length < 2 || e.result);
+  return `<div class="section"><h3>Ship</h3>
+    ${shipped ? `<ul style="padding-left:18px;margin:0 0 8px;">${shipped}</ul>` : ''}
+    ${ready ? `<button type="button" class="btn btn-primary" data-act="preview" data-cmd="effort-preview" data-tip="See what would be pushed, and the pull request's title and description, before anything leaves your machine">${shipped ? 'Ship what\'s new…' : 'Prepare the pull request…'}</button>` : `<p class="muted" style="font-size:0.88rem;">${now.length > 1 && !e.result ? 'Pick an attempt first.' : 'Nothing to ship yet.'}</p>`}
+    <div id="shipForm"></div></div>`;
+}
+
+function showEffort(repo, e) {
+  REPO = repo;
+  EFFORT = e;
+  current = null;
+  $('newTask').hidden = true;
+  $('taskView').hidden = true;
+  $('effortForm').hidden = true;
+  const view = $('effortView');
+  view.hidden = false;
+  const steps = stepClass(e);
+  const now = (e.attempts || []).filter((a) => (a.round || 1) === (e.round || 1));
+  const several = now.length > 1;
+  const unstarted = now.some((a) => !a.task && !a.by_hand);
+  const closed = e.status === 'closed';
+  view.innerHTML = `<div class="task-head"><h2>${esc((e.goal || '').split('\n')[0])}</h2>
+      ${closed ? '' : `<button type="button" class="btn" data-act="budget" data-cmd="effort-budget" data-tip="What it's cost so far (the agents' own reports), and a budget: a step that would pass it is refused">Budget…</button>
+      <button type="button" class="btn" data-act="close" data-cmd="effort-close" data-tip="Remove its worktrees and its lexi/… branches (the pull request's branch stays)">Close</button>`}
+      <button type="button" class="btn btn-danger" data-act="rm" data-cmd="effort-rm" data-tip="Delete the effort's record and its agents' tasks (closing it first)">Delete</button></div>
+    <div class="task-meta">${esc(e.name)} · ${esc(repo.name)}, from ${esc(e.base.branch)} · ${esc(SHAPES[e.shape] || e.shape)}${e.reviewer ? `, reviewed by ${esc(e.reviewer)}` : ''} · round ${e.round || 1} · ${esc(e.status)} · cost ${costHtml(e)}</div>
+    <ol class="stepper">${Object.entries(steps).map(([k, c]) => `<li class="${esc(c)}">${k}</li>`).join('')}</ol>
+    ${e.design && !e.design.approved ? '<p class="warn-text" style="font-size:0.88rem;">This effort has a design being discussed: lexi effort design (in the CLI) for now.</p>' : ''}
+    <div id="effortLive" class="section" hidden></div>
+    ${triageHtml(e)}
+    ${now.length ? `<div class="section"><h3>${several ? 'Attempts' : 'The attempt'}</h3>
+      ${unstarted && !closed ? `<p><button type="button" class="btn btn-primary" data-act="implement" data-cmd="effort-implement" data-tip="Run the attempts that haven't started">Start the agents</button></p>` : ''}
+      <div class="attempts">${now.map((a) => attemptHtml(e, a, several)).join('')}</div>
+      ${several && !e.result ? '<p class="muted" style="font-size:0.85rem;">Checking, reviews, the judge and synthesis are in the CLI for now (lexi effort check | review | judge | synthesize); Pick here.</p>' : ''}
+    </div>` : ''}
+    ${now.length && !closed ? shipHtml(e) : ''}`;
+  // Each attempt's last answer, from its task.
+  now.forEach(async (a) => {
+    if (!a.task) return;
+    try {
+      const t = await api('POST', '/api/tasks/get', { id: a.task });
+      const last = t.turns[t.turns.length - 1];
+      const col = view.querySelector(`.attempt[data-attempt="${CSS.escape(a.id || a.agent)}"] .a-answer`);
+      if (col && last) col.innerHTML = last.status === 'done' ? `<div class="answer">${md(last.text)}</div>` : `<div class="error">${esc(last.error || last.status)}</div>`;
+    } catch { /* gone */ }
+  });
+  view.querySelector('#eShape')?.addEventListener('change', (ev) => { view.querySelector('#eShapeAgents').innerHTML = shapeAgentsHtml(ev.target.value, 'e'); });
+  markRepos();
+}
+
+$('effortView').addEventListener('click', async (ev) => {
+  const copy = ev.target.closest('[data-copy]');
+  if (copy) { await navigator.clipboard.writeText(copy.dataset.copy); setStatus('Copied the link.', 'success'); return; }
+  const b = ev.target.closest('button[data-act]');
+  if (!b || !EFFORT || effortRunning) return;
+  const repo = REPO.path;
+  const name = EFFORT.name;
+  const refresh = async (e) => { showEffort(REPO, e || await api('POST', '/api/efforts/get', { repo, name })); loadRepos(); };
+  try {
+    switch (b.dataset.act) {
+      case 'triage': await runEffort('triage'); break;
+      case 'take':
+        await refresh(await api('POST', '/api/efforts/shape', { repo, name, spec: {} }));
+        await runEffort('implement');
+        break;
+      case 'shape': {
+        const shape = $('eShape').value;
+        const spec = { shape };
+        if (shape === 'compete') spec.agents = [...$('effortView').querySelectorAll('[data-compete]:checked')].map((c) => c.value);
+        else spec.agents = [$('esoloAgent').value];
+        if (shape === 'solo_review') spec.reviewer = $('ereviewerAgent').value;
+        await refresh(await api('POST', '/api/efforts/shape', { repo, name, spec }));
+        await runEffort('implement');
+        break;
+      }
+      case 'implement': await runEffort('implement'); break;
+      case 'continue': {
+        const box = $('effortView').querySelector(`[data-more="${CSS.escape(b.dataset.attempt)}"]`);
+        const prompt = box?.value.trim();
+        if (!prompt) { setStatus('Write what it should do next.', 'error'); return; }
+        await runEffort('continue', { prompt, agent: b.dataset.attempt });
+        break;
+      }
+      case 'pick':
+        await refresh(await api('POST', '/api/efforts/pick', { repo, name, attempt: b.dataset.attempt }));
+        setStatus(`Picked ${b.dataset.attempt}.`, 'success');
+        break;
+      case 'preview': await previewShip(); break;
+      case 'ship': await doShip(); break;
+      case 'budget': await editBudget(); break;
+      case 'close': {
+        const unshipped = !(EFFORT.shipped || []).length;
+        const ok = await confirmDialog('Close this effort?', unshipped
+          ? "Nothing of it has been shipped: its worktrees and its lexi/… branches are deleted, with the agents' work on them."
+          : "Its worktrees and lexi/… branches are deleted; the pull request's branch stays.", 'Close', unshipped);
+        if (!ok) return;
+        await refresh(await api('POST', '/api/efforts/close', { repo, name }));
+        setStatus(`Closed ${name}.`, 'success');
+        break;
+      }
+      case 'rm': {
+        if (!await confirmDialog('Delete this effort?', `${name}'s record and its agents' tasks are deleted (its worktrees and lexi/… branches too, if it isn't closed).`, 'Delete', true)) return;
+        await api('POST', '/api/efforts/rm', { repo, name });
+        setStatus(`Deleted ${name}.`, 'success');
+        await loadRepos();
+        showEffortForm(REPOS.find((r) => r.path === repo) || REPO);
+        break;
+      }
+      default: break;
+    }
+  } catch (err) {
+    setStatus(String(err), 'error');
+  }
+});
+
+async function editBudget() {
+  const e = EFFORT;
+  const body = `<p>So far: ${costHtml(e)}. Agents that don't report a cost (Codex) aren't counted.</p>
+    <label for="bUsd">Budget in dollars (empty: none)</label><input type="number" id="bUsd" min="0" step="0.5" value="${typeof e.budget_usd === 'number' ? e.budget_usd : ''}">`;
+  const saved = await openDialog({
+    title: 'Budget', body, okLabel: 'Save',
+    onOk: async (dlg) => {
+      const raw = dlg.querySelector('#bUsd').value.trim();
+      return api('POST', '/api/efforts/budget', { repo: REPO.path, name: e.name, usd: raw === '' ? null : Number(raw) });
+    },
+  });
+  if (saved) { showEffort(REPO, saved); setStatus('Saved the budget.', 'success'); }
+}
+
+async function previewShip() {
+  let plan;
+  try { plan = await api('POST', '/api/efforts/ship', { repo: REPO.path, name: EFFORT.name, spec: { dry_run: true } }); } catch (err) { setStatus(String(err), 'error'); return; }
+  const first = !(EFFORT.shipped || []).length;
+  $('shipForm').innerHTML = `<div class="card ship-form" style="margin-top:10px;">
+    <div class="muted" style="font-size:0.88rem;">${esc(plan.agent)}'s work: ${plan.commits} commit(s), ${plan.files} file(s) +${plan.insertions} −${plan.deletions} → <strong>${esc(plan.branch)}</strong> on ${esc(plan.remote)}, into ${esc(plan.base)}${plan.pr && plan.pr.url ? ` (updates ${esc(plan.pr.url)})` : ''}</div>
+    ${first ? `<label for="sTitle">Title</label><input type="text" id="sTitle" value="${esc(plan.title)}">
+    <label for="sBody">Description</label><textarea id="sBody">${esc(plan.body)}</textarea>
+    <label for="sBranch">The pull request's branch</label><input type="text" id="sBranch" value="${esc(plan.branch)}" spellcheck="false">` : ''}
+    <div class="row">
+      <label><input type="checkbox" id="sSquash" checked> One commit by you, the agent as co-author</label>
+      ${first ? '<label><input type="checkbox" id="sPr" checked> Open the pull request</label><label><input type="checkbox" id="sDraft"> As a draft</label>' : ''}
+    </div>
+    <div class="row"><button type="button" class="btn btn-primary" data-act="ship" data-cmd="effort-ship" data-tip="Push the branch to your remote and open the pull request (asks first)">${first ? 'Push and open PR' : 'Push'}</button></div>
+  </div>`;
+}
+
+async function doShip() {
+  const first = !(EFFORT.shipped || []).length;
+  const spec = { squash: $('sSquash').checked };
+  if (first) {
+    spec.title = $('sTitle').value.trim();
+    spec.body = $('sBody').value;
+    spec.branch = $('sBranch').value.trim();
+    spec.pr = $('sPr').checked;
+    spec.draft = $('sDraft').checked;
+  }
+  const where = `${spec.branch || 'the pull request\'s branch'}`;
+  if (!await confirmDialog('Push it?', `Lexi pushes ${where} to your remote${first && spec.pr ? ' and opens the pull request with GitHub\'s CLI' : ''}. This is the one step that leaves your machine.`, first ? 'Push and open PR' : 'Push')) return;
+  setStatus('Pushing…', 'busy');
+  const r = await api('POST', '/api/efforts/ship', { repo: REPO.path, name: EFFORT.name, spec });
+  (r.warnings || []).forEach((w) => setStatus(w, 'warn'));
+  setStatus(r.pr && r.pr.url ? `Pushed ${r.branch}: ${r.pr.url}` : `Pushed ${r.branch}.`, r.warnings && r.warnings.length ? 'warn' : 'success');
+  showEffort(REPO, await api('POST', '/api/efforts/get', { repo: REPO.path, name: EFFORT.name }));
+  loadRepos();
+}
+
+/// The live area for one agent (an attempt's column, else a block in the
+/// effort's live panel).
+function liveFor(who) {
+  const view = $('effortView');
+  const col = view.querySelector(`.attempt[data-attempt="${CSS.escape(who)}"] .a-live`);
+  const make = (host) => {
+    const el = document.createElement('div');
+    el.className = 'live-who';
+    el.innerHTML = `${host === col ? '' : `<strong>${esc(who)}</strong>`}<div class="plan" hidden></div><ul class="timeline"></ul><div class="answer live-text"></div><span class="muted live-state" style="font-size:0.8rem;">Starting…</span>`;
+    host.appendChild(el);
+    host.hidden = false;
+    return el;
+  };
+  if (col) return col.querySelector('.live-who') || make(col);
+  const panel = $('effortLive');
+  return [...panel.querySelectorAll('.live-who')].find((x) => x.dataset.who === who) || (() => { const el = make(panel); el.dataset.who = who; return el; })();
+}
+
+async function runEffort(what, { prompt, agent } = {}) {
+  const repo = REPO.path;
+  const name = EFFORT.name;
+  const requestId = `effort-${Date.now()}`;
+  effortRunning = { requestId };
+  const panel = $('effortLive');
+  panel.hidden = false;
+  panel.innerHTML = `<div class="row" style="margin-top:0;"><button type="button" class="btn btn-danger" id="effortStop" data-cmd="none" data-tip="Stop the agents (their unfinished turns aren't kept)">Stop</button><span class="muted">${{ triage: 'Sizing it…', implement: 'The agents are working…', continue: `${esc(agent || 'The agents')} working…` }[what]}</span></div>`;
+  $('effortStop').addEventListener('click', () => { invoke('cancel_request', { requestId }); setStatus('Stopping…', 'busy'); });
+  setStatus({ triage: 'Sizing the change…', implement: 'The agents are working…', continue: 'Working…' }[what], 'busy');
+  const ch = new Channel();
+  ch.onmessage = (raw) => {
+    try {
+      const ev = JSON.parse(raw);
+      onEvent(liveFor(ev.who || 'agent'), ev);
+    } catch { /* not ours */ }
+  };
+  try {
+    const e = await invoke('effort_run', { req: { repo, name, what, prompt, agent }, onEvent: ch, requestId });
+    effortRunning = null;
+    showEffort(REPO, e);
+    const now = (e.attempts || []).filter((a) => (a.round || 1) === (e.round || 1));
+    if (what === 'triage') {
+      setStatus(e.triage && e.triage.status === 'done' ? 'Sized: see the recommendation.' : `The triage gave no verdict: ${e.triage?.error || ''}`, e.triage?.status === 'done' ? 'success' : 'error');
+    } else {
+      const failed = now.filter((a) => a.status && a.status !== 'done');
+      setStatus(failed.length ? `${failed.map((a) => a.id || a.agent).join(', ')}: the turn failed.` : 'The agents finished.', failed.length ? 'warn' : 'success');
+    }
+  } catch (err) {
+    effortRunning = null;
+    const msg = String(err);
+    setStatus(msg === 'stopped' ? "Stopped: the unfinished turns weren't kept." : msg, msg === 'stopped' ? 'warn' : 'error');
+    try { showEffort(REPO, await api('POST', '/api/efforts/get', { repo, name })); } catch { /* gone */ }
+  }
+  loadRepos();
+}
+
 // --- start ------------------------------------------------------------------
 (async () => {
+  loadRepos();
   loadRecent();
   try {
     await loadAgents();

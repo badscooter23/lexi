@@ -77,6 +77,21 @@ async fn task_continue(
     cancellable(request_id, backend::task_continue(id, prompt, emit)).await
 }
 
+/// Run an effort's agents (`{repo, name, what: triage|implement|continue,
+/// prompt?, agent?}`), streaming each event (with `who`) through
+/// `on_event`; returns the effort. Stop cancels it.
+#[tauri::command]
+async fn effort_run(
+    req: serde_json::Value,
+    on_event: tauri::ipc::Channel<String>,
+    request_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let emit = move |v: serde_json::Value| {
+        let _ = on_event.send(v.to_string());
+    };
+    cancellable(request_id, backend::effort_run(req, emit)).await
+}
+
 /// Stop a running task (the Stop button); whether it was still running.
 #[tauri::command]
 fn cancel_request(request_id: String) -> bool {
@@ -97,6 +112,7 @@ fn main() {
             api,
             task_run,
             task_continue,
+            effort_run,
             cancel_request
         ])
         .run(tauri::generate_context!())

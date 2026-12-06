@@ -46,6 +46,12 @@ go under **Unreleased**; at release time that heading becomes the version
   - Discuss as long as you like. `--show` prints the doc, and `--approve` approves it: then `lexi effort implement` starts every attempt from it, each agent is told to follow it, and the pull request carries it.
   - When triage says a change needs a design, `lexi effort start … --yes` starts the discussion instead of the implementation.
   - Python: `lexi.efforts.design(…)`, `approve_design()`.
+- **Efforts in Lexi Code.** **Open…** a git repository of yours: it's listed with its efforts, and you're asked once whether agents may work in it. Start an effort with a goal, and either let an agent size it first or choose one agent, one and a reviewer, or several competing. Then:
+  - follow the attempts live, side by side, with each one's answer, what it changed, its check and its cost;
+  - Continue any of them, Pick one, set a budget;
+  - **Prepare the pull request** shows exactly what would be pushed, with an editable title and description; **Push and open PR** asks before it pushes.
+
+  Checks, reviews, the judge, synthesis and the design discussion come to the app next; they're in the CLI now.
 ### Conversations
 - **Send a conversation, not just one prompt.** `lexi respond anthropic "Name a colour." --thread thread.yaml` sends the earlier turns in the file (a system prompt and user and assistant messages, JSON or YAML) with your new message, each provider getting it in its API's own shape. Python: `lexi.respond("openai", "And now?", messages=[…], system="Be brief.")`. This is the groundwork for chat sessions, coming to the desktop's Chat tab.
 - **Chat sessions, from the command line and Python.** `lexi session new --with anthropic --with openai` starts a conversation with several models; `lexi session send "…"` sends each message to all of them at once, printing each reply as it finishes with its time to the first token, total time, tokens and tokens per second. Everyone sees the same conversation; `lexi session continue --turn 1 --with p2` chooses which reply carries on. `session list`, `show`, `edit` and `rm` manage them; Python: `lexi.sessions`. Sessions are kept in your Lexi home, without your keys.

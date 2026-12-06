@@ -228,8 +228,8 @@ drivers can't ask (their modes are fixed per run), so this is ACP only.
 | Step | What |
 |---|---|
 | **C1** | The `lexi-code` crate, window and backend skeleton; Agents ⚙ (list, set up, check, set); a single task — Own or Read — with live steps and the answer, Stop, Continue; Recent. Library: §5.1–5.3 |
-| **C2** | Repositories and efforts ([efforts-design.md](efforts-design.md) §8 replaces this step's projects) (add, trust dialog); Copy tasks with Changes (per-file diffs, §5.5), Apply (dry run first) and Open (§5.7); ACP Stop (§5.6) |
-| **C3** | Several agents: a comparison with columns, the judge's verdict, Judge again, Continue (§5.4) |
+| **C2** (built) | Repositories and efforts ([efforts-design.md](efforts-design.md) §8 replaces this step's projects): **Open…** a repository (the trust dialog the first time), remembered in the rail (`code_repos` in config.json) with your working copy's branch and changes (read-only) and its open efforts; a new effort (size it first, solo, solo + review, compete; base, budget); the effort's view — a stepper (Triage → Design → Implement → Compare → Converge → Ship), the triage's verdict and recommendation (**Go with it**, or another shape), one column per attempt (live steps, its answer, what it changed, its check, Continue, **Pick**), cost and budget, **Prepare the pull request** (a dry run: title, description, branch, squash, draft) then **Push and open PR** (asks), Close, Delete. Stop stops the agents. |
+| **C3** | The rest of the effort view: Design (the thread beside the doc, Approve), Compare (Check, cross-reviews, the judge's ranking, Judge again, a per-file diff viewer, attempt against attempt), Converge (Synthesize, use my branch), review rounds (Next round, with the PR's comments); copy tasks' Changes, Apply and Open (§5.5, §5.7) |
 | **C4** | Settings; release packaging (two installers from one tag); the Studio's "Lexi Code" item |
 | **C5** | `ui-common`: fold the shared pieces of both apps together |
 | **later** | Approving permissions as they come (§8); images and files in prompts; MCP servers for agents |
