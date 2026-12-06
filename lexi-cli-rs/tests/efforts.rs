@@ -166,6 +166,26 @@ fn same_dir(a: &str, b: &Path) -> bool {
 }
 
 /// `git -C remote …` on a branch that may not be there.
+/// The effort folders under Lexi's worktrees (`worktrees/<repo>-<id>/<effort>`).
+fn worktree_dirs(env: &Env) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for repo in std::fs::read_dir(env.home.path().join("worktrees"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        out.push(repo.path());
+        for e in std::fs::read_dir(repo.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            out.push(e.path());
+        }
+    }
+    out
+}
+
 fn remote_has(env: &Env, branch: &str) -> bool {
     std::process::Command::new("git")
         .arg("-C")
@@ -230,12 +250,17 @@ async fn an_effort_runs_an_agent_on_its_own_branch_and_ships_one_pull_request() 
         (&json!(1), &json!(1), &json!(["notes.txt"]), &json!("done")),
         "{a}"
     );
-    // Its worktree is in the repository's git folder, out of your way.
+    // Its worktree is in Lexi's home (not inside .git, where agents can't
+    // write), out of your way; the effort's record is in .git/lexi/.
     let wt = PathBuf::from(a["worktree"].as_str().unwrap());
-    assert!(same_dir(
-        wt.to_str().unwrap(),
-        &env.repo.join(".git/lexi/worktrees/add-notes/claude-code")
-    ));
+    let wts = std::fs::canonicalize(env.home.path().join("worktrees")).unwrap();
+    assert!(
+        std::fs::canonicalize(&wt).unwrap().starts_with(&wts)
+            && wt.ends_with("add-notes/claude-code"),
+        "{}",
+        wt.display()
+    );
+    assert!(!wt.to_string_lossy().contains(".git"), "{}", wt.display());
     assert!(env
         .repo
         .join(".git/lexi/efforts/add-notes/effort.json")
@@ -827,7 +852,7 @@ async fn agents_compete_are_checked_judged_picked_shipped_and_go_another_round()
     // Close: every round's worktrees and branches.
     ok(&env, &["effort", "close"]).await;
     assert_eq!(git(&env.repo, &["branch", "--list", "lexi/*"]), "");
-    assert!(!env.repo.join(".git/lexi/worktrees/add-a").exists());
+    assert!(!worktree_dirs(&env).iter().any(|d| d.ends_with("add-a")));
 }
 
 #[tokio::test]
@@ -1047,10 +1072,9 @@ async fn triage_recommends_a_shape_solo_review_is_reviewed_and_a_budget_stops_it
         "{argv}"
     );
     assert!(t["cwd"].as_str().unwrap().contains("triage"), "{t}");
-    assert!(!env
-        .repo
-        .join(".git/lexi/worktrees/rework-the-parser-big/triage")
-        .exists());
+    assert!(!worktree_dirs(&env)
+        .iter()
+        .any(|d| d.join("rework-the-parser-big/triage").exists()));
     let ttask = e["triage"]["task"].as_str().unwrap().to_string();
     assert!(fails(&env, &["agents", "tasks", "rm", &ttask])
         .await
@@ -1295,4 +1319,116 @@ async fn a_design_is_discussed_written_approved_and_the_attempts_start_from_it()
     assert_eq!(git(&env.repo, &["branch", "--list", "lexi/*"]), "");
     ok(&env, &["effort", "rm", name]).await;
     assert_eq!(ok(&env, &["agents", "tasks", "list"]).await, json!([]));
+}
+
+/// Worktrees used to be inside `.git`, where Claude Code (and Codex) won't
+/// write: there, a write is denied. The next step of such an effort moves
+/// its worktree to Lexi's home, and the agent starts a fresh conversation
+/// with a recap of the turns so far (its old one may not be found from the
+/// new place); then its writes land.
+#[tokio::test]
+async fn worktrees_inside_git_are_moved_out_and_agents_can_write() {
+    let env = setup();
+    let o = lexi_run(
+        &env,
+        &[
+            "effort",
+            "start",
+            "Add notes\nWRITE notes.txt hello",
+            "--agent",
+            "claude-code",
+            "--yes",
+        ],
+        &[],
+    )
+    .await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    let e = ok(&env, &["effort", "show"]).await;
+    let a = &e["attempts"][0];
+    let task = a["task"].as_str().unwrap().to_string();
+    let now = PathBuf::from(a["worktree"].as_str().unwrap());
+
+    // Put it back where an earlier Lexi made it, and see the write denied.
+    let old = env.repo.join(".git/lexi/worktrees/add-notes/claude-code");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    git(
+        &env.repo,
+        &[
+            "worktree",
+            "move",
+            now.to_str().unwrap(),
+            old.to_str().unwrap(),
+        ],
+    );
+    let old_s = old.to_string_lossy().to_string();
+    let edit = |file: PathBuf, f: &dyn Fn(&mut Value)| {
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        f(&mut v);
+        std::fs::write(&file, v.to_string()).unwrap();
+    };
+    edit(
+        env.repo.join(".git/lexi/efforts/add-notes/effort.json"),
+        &|v| v["attempts"][0]["worktree"] = json!(old_s),
+    );
+    edit(
+        env.home
+            .path()
+            .join("agents/tasks")
+            .join(&task)
+            .join("task.json"),
+        &|v| v["folder"]["worktree"] = json!(old_s),
+    );
+    let out = lexi_run(
+        &env,
+        &[
+            "agents",
+            "tasks",
+            "continue",
+            "--task",
+            &task,
+            "More\nWRITE more.txt there",
+        ],
+        &[],
+    )
+    .await;
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("denied: Write ") && stderr(&out).contains("more.txt"),
+        "{}",
+        stderr(&out)
+    );
+    let t = ok(&env, &["agents", "tasks", "show", &task]).await;
+    let denied = &t["turns"][1]["denied"];
+    assert_eq!(denied[0]["tool_name"], "Write", "{t}");
+    assert!(!old.join("more.txt").exists());
+
+    // The effort's next step moves it out; the agent gets a recap, not
+    // --resume, and its write lands and is committed.
+    let before = lines(&env.agent_log).len();
+    ok(&env, &["effort", "continue", "Again\nWRITE more.txt here"]).await;
+    let e = ok(&env, &["effort", "show"]).await;
+    let a = &e["attempts"][0];
+    let wt = PathBuf::from(a["worktree"].as_str().unwrap());
+    assert!(!wt.to_string_lossy().contains(".git"), "{}", wt.display());
+    assert!(!old.exists(), "the old worktree is gone");
+    assert_eq!(
+        std::fs::read_to_string(wt.join("more.txt"))
+            .unwrap()
+            .replace('\r', ""),
+        "here (claude)\n"
+    );
+    assert_eq!(a["commits"], 2, "{a}");
+    let call = &lines(&env.agent_log)[before];
+    assert!(same_dir(call["cwd"].as_str().unwrap(), &wt), "{call}");
+    assert!(!call["argv"].to_string().contains("--resume"), "{call}");
+    let stdin = call["stdin"].as_str().unwrap();
+    assert!(
+        stdin.contains("folder moved") && stdin.contains("Add notes") && stdin.contains("Again"),
+        "{stdin}"
+    );
+    // A recap is given once: the turn after resumes its conversation.
+    ok(&env, &["effort", "continue", "Last"]).await;
+    let call = lines(&env.agent_log).last().cloned().unwrap();
+    assert!(call["argv"].to_string().contains("--resume"), "{call}");
+    assert_eq!(git(&env.repo, &["worktree", "prune", "--dry-run"]), "");
 }

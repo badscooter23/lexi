@@ -32,7 +32,8 @@ pub use tasks::{
     task_diff, DEFAULT_AGENT_TASKS_KEEP,
 };
 pub(crate) use tasks::{
-    expand_home, forget_task, real_path, set_task_round, start_task, tag_task, EffortCopy,
+    expand_home, forget_task, real_path, retarget_task, set_task_round, start_task, tag_task,
+    EffortCopy,
 };
 
 /// The shipped drivers (always win over a driver file of the same name).
@@ -600,10 +601,15 @@ pub fn is_trusted(path: &str) -> Result<bool, HostError> {
 
 /// [`is_trusted`] for a real path.
 pub(crate) fn path_trusted(folder: &std::path::Path) -> bool {
-    trusted_folders()
-        .unwrap_or_default()
-        .iter()
-        .any(|t| folder.starts_with(t))
+    // Lexi's own worktrees (efforts', `worktrees/` in its home) are made only
+    // for repositories you've trusted.
+    let own = config::lexi_home().join("worktrees");
+    let own = real_path(&own).unwrap_or(own);
+    folder.starts_with(&own)
+        || trusted_folders()
+            .unwrap_or_default()
+            .iter()
+            .any(|t| folder.starts_with(t))
 }
 
 fn real_folder(path: &str) -> Result<PathBuf, HostError> {

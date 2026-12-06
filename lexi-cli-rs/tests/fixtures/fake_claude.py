@@ -6,7 +6,9 @@ DENY (a denied action). A triage ("Size this change") answers with a
 verdict: compete for BIG, solo_review for MEDIUM, else solo; a design is
 needed for DESIGN. With --permission-mode acceptEdits (write access),
 a line `WRITE PATH TEXT` writes TEXT (and " (claude)") to PATH in its folder,
-and a line `COMMIT MESSAGE` commits everything there (as an agent may)."""
+and a line `COMMIT MESSAGE` commits everything there (as an agent may). Like
+Claude Code, it won't write inside a `.git` folder (a sensitive place, which
+needs a person's approval): such a write is denied and listed."""
 
 import json
 import os
@@ -83,9 +85,15 @@ out({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_i
 out({"type": "assistant", "message": {"content": [
     {"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "ls -la\nmore"}},
 ]}})
+denied = [{"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}}] if "DENY" in message else []
+in_git = ".git" in cwd.replace("\\", "/").split("/")
 if opt("--permission-mode") == "acceptEdits":
     for i, line in enumerate(message.splitlines()):
-        if line.startswith("WRITE "):
+        if line.startswith("WRITE ") and in_git:
+            _, name, text = line.split(" ", 2)
+            denied.append({"tool_name": "Write", "tool_use_id": f"w{i}",
+                           "tool_input": {"file_path": os.path.join(cwd, name), "content": text}})
+        elif line.startswith("WRITE "):
             _, name, text = line.split(" ", 2)
             os.makedirs(os.path.dirname(os.path.join(cwd, name)) or cwd, exist_ok=True)
             with open(os.path.join(cwd, name), "w", encoding="utf-8", newline="\n") as f:
@@ -108,7 +116,6 @@ if "Size this change" in message:
 for piece in ["Answer: ", last]:
     out({"type": "stream_event", "event": {"type": "content_block_delta",
          "delta": {"type": "text_delta", "text": piece}}})
-denied = [{"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}}] if "DENY" in message else []
 if "FAIL" in message:
     out({"type": "result", "subtype": "error_max_turns", "is_error": True,
          "errors": ["Reached the maximum number of turns"], "session_id": sid,
