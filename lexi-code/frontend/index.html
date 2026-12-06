@@ -62,11 +62,11 @@
     .rail-head { display: flex; align-items: center; justify-content: space-between; padding: 12px; }
     .rail-head h2 { margin: 0; font-size: 0.95rem; }
     .recent { overflow: auto; flex: 1; padding: 0 8px 8px; }
-    .recent .item { display: block; width: 100%; text-align: left; border: 1px solid transparent; background: none; border-radius: 8px; padding: 8px; cursor: pointer; }
-    .recent .item:hover { border-color: var(--border); }
-    .recent .item.active { border-color: var(--accent); background: var(--card); }
-    .recent .title { display: block; font-size: 0.9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .recent .meta { display: block; font-size: 0.78rem; color: var(--muted); }
+    .recent .item, .repos .item { display: block; width: 100%; text-align: left; border: 1px solid transparent; background: none; border-radius: 8px; padding: 8px; cursor: pointer; }
+    .recent .item:hover, .repos .item:hover { border-color: var(--border); }
+    .recent .item.active, .repos .item.active { border-color: var(--accent); background: var(--card); }
+    .recent .title, .repos .title { display: block; font-size: 0.9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .recent .meta, .repos .meta { display: block; font-size: 0.78rem; color: var(--muted); }
     .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--muted); }
     .dot.done { background: var(--success); }
     .dot.error { background: var(--danger); }
@@ -119,6 +119,45 @@
     table.data th, table.data td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
     .warn-text { color: var(--warning); }
 
+    /* Repositories and efforts (C2) */
+    .rail-section { display: flex; flex-direction: column; min-height: 0; }
+    .rail-section.repos-wrap { flex: 0 1 auto; max-height: 60%; }
+    .rail-section.tasks-wrap { flex: 1 1 auto; border-top: 1px solid var(--border); }
+    .repos { overflow: auto; padding: 0 8px 8px; }
+    .repo { margin-bottom: 6px; }
+    .repo-head { display: flex; align-items: center; gap: 4px; }
+    .repo-head .item { flex: 1; }
+    .repo .efforts { margin-left: 14px; border-left: 1px solid var(--border); padding-left: 6px; }
+    .repo .efforts .item { padding: 5px 8px; }
+    .x-btn { background: none; border: none; color: var(--muted); cursor: pointer; font-size: 0.8rem; padding: 2px 6px; }
+    .x-btn:hover { color: var(--danger); }
+    .stepper { display: flex; gap: 6px; list-style: none; padding: 0; margin: 6px 0 16px; flex-wrap: wrap; }
+    .stepper li { font-size: 0.8rem; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+    .stepper li.done { border-color: var(--success); color: var(--success); }
+    .stepper li.current { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 600; }
+    .stepper li.skip { opacity: 0.45; text-decoration: line-through; }
+    .stepper li.later { border-style: dashed; }
+    .section { margin-bottom: 18px; }
+    .section > h3 { font-size: 0.95rem; margin: 0 0 8px; }
+    .attempts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+    .attempt { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .attempt.picked { border-color: var(--accent); }
+    .attempt .a-head { display: flex; align-items: center; gap: 8px; }
+    .attempt .a-head strong { flex: 1; }
+    .attempt .a-meta { font-size: 0.8rem; color: var(--muted); }
+    .attempt .answer { max-height: 320px; overflow: auto; font-size: 0.9rem; }
+    .attempt textarea { min-height: 50px; }
+    .paths { font-family: var(--mono); font-size: 0.78rem; color: var(--muted); margin: 4px 0 0; padding-left: 18px; }
+    .live-who { margin-bottom: 10px; }
+    .live-who strong { font-size: 0.88rem; }
+    .verdict p { margin: 4px 0; }
+    .pill { display: inline-block; font-size: 0.75rem; border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; margin-left: 4px; }
+    .ship-form label { display: block; font-size: 0.88rem; margin: 10px 0 4px; }
+    .ship-form input[type="text"] { width: 100%; }
+    .ship-form textarea { min-height: 140px; font-family: var(--mono); font-size: 0.82rem; }
+    .check-pass { color: var(--success); }
+    .check-fail { color: var(--danger); }
+
     #tip { position: fixed; z-index: 100; pointer-events: none; max-width: 360px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 0.82rem; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); }
     #tip .cli { display: block; margin-top: 4px; font-family: var(--mono); font-size: 0.76rem; color: var(--muted); }
   </style>
@@ -132,11 +171,20 @@
   </header>
   <main>
     <aside class="rail">
-      <div class="rail-head">
-        <h2>Tasks</h2>
-        <button type="button" class="btn" id="newBtn" data-cmd="none" data-tip="Give an agent a new task">+ New</button>
+      <div class="rail-section repos-wrap">
+        <div class="rail-head">
+          <h2>Repositories</h2>
+          <button type="button" class="btn" id="openRepoBtn" data-cmd="repo-open" data-tip="Open a git repository of yours: agents make changes there in worktrees of their own, and each change ends as a pull request">Open…</button>
+        </div>
+        <div class="repos" id="repos"><div class="muted" style="padding:8px;">Loading…</div></div>
       </div>
-      <div class="recent" id="recent"><div class="muted" style="padding:8px;">Loading…</div></div>
+      <div class="rail-section tasks-wrap">
+        <div class="rail-head">
+          <h2>Tasks</h2>
+          <button type="button" class="btn" id="newBtn" data-cmd="none" data-tip="Give an agent a new task">+ New</button>
+        </div>
+        <div class="recent" id="recent"><div class="muted" style="padding:8px;">Loading…</div></div>
+      </div>
     </aside>
     <section class="pane" id="pane">
       <div class="card newtask" id="newTask">
@@ -158,6 +206,31 @@
         </div>
       </div>
       <div id="taskView" hidden></div>
+      <div class="card newtask" id="effortForm" hidden>
+        <h2 id="effortFormTitle">New effort</h2>
+        <textarea id="goal" placeholder="The change you want — it ends as one pull request"></textarea>
+        <div class="row">
+          <label for="shape">Shape</label>
+          <select id="shape">
+            <option value="triage">Size it first (an agent recommends)</option>
+            <option value="solo">Solo: one agent</option>
+            <option value="solo_review">Solo + review: one agent, another reviews</option>
+            <option value="compete">Compete: several agents, then pick</option>
+          </select>
+          <span id="shapeAgents"></span>
+        </div>
+        <div class="row">
+          <label for="base">From</label>
+          <input type="text" id="base" placeholder="the default branch" spellcheck="false" style="width:180px;">
+          <label for="budget">Budget $</label>
+          <input type="number" id="budget" min="0" step="0.5" placeholder="none" style="width:100px;">
+        </div>
+        <div class="row">
+          <button type="button" class="btn btn-primary" id="startEffortBtn" data-cmd="effort-start" data-tip="Start the effort: each agent works in a worktree of its own, on its own branch; your working copy isn't touched">Start</button>
+          <span class="muted" id="repoNote" style="font-size:0.85rem;"></span>
+        </div>
+      </div>
+      <div id="effortView" hidden></div>
     </section>
   </main>
   <div id="tip" hidden></div>
