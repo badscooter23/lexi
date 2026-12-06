@@ -1,6 +1,6 @@
 # Efforts: Several Agents on One Change, with Git — Design
 
-**Status:** accepted · 2026-12-05 · E1 built (§10): `lexi_host::efforts`, `lexi effort …`, `lexi.efforts`
+**Status:** accepted · 2026-12-05 · E1–E2 built (§10): `lexi_host::efforts`, `lexi effort …`, `lexi.efforts`
 **Builds on:**
 - [agent-abstraction.md](agent-abstraction.md): agents, drivers, tasks, git worktree copies, Apply, comparisons with a judge, trust;
 - [coding-app-design.md](coding-app-design.md): Lexi Code;
@@ -272,6 +272,20 @@ This replaces the coding-app design's projects (its C2).
 E1 alone is already a usable "one agent → PR" flow. Each later step adds to it.
 
 **E1 as built:** `effort start` (goal, `--base`, `--agent`, `--model`, `--key`, `--set`, `--system`; it runs the attempt unless `--no-run`), `implement`, `continue`, `show`, `list`, `ship` (`--dry-run`, `--keep-commits`, `--title`, `--body`, `--branch`, `--remote`, `--no-pr`, `--draft`; asks unless `--yes`), `close` (`--keep BRANCH`; asks when nothing was shipped), `rm`. Starting from an existing PR (§4.8), `.lexi.yaml`'s `check` and `judge`, and fetching before starting come with E2. An attempt is an agent task (`agents tasks show`), kept as long as its effort: `agent_tasks_keep` doesn't count it, and `agents tasks rm` refuses it.
+
+**E2 as built:**
+- **Compete:** `effort start --compete A,B` (alone: `.lexi.yaml`'s `agents`) makes one attempt per agent; `implement` and `continue` run them at once, `agents_parallel` at a time.
+- **Check** (`effort check`): `--command` (remembered in `.git/lexi/settings.json`), else `.lexi.yaml`'s `check`, else the remembered one, else one detected from `Cargo.toml`, `package.json`, `pyproject.toml`/`setup.py`/`pytest.ini`, `go.mod` or a Makefile's `test:` target. A detected check needs your yes (`--yes`) the first time, and is remembered once run.
+  - Checks run one attempt after another, through the shell, in each worktree, within `effort_check_timeout` seconds (default 1800).
+  - Each is kept as the attempt's `check`: `{status: pass|fail|error, exit_code, ms, merges, tail, log}`. `merges` comes from `git merge-tree --write-tree` against the base branch as it is now; it's null on git before 2.38.
+- **Judge** (`effort judge`): `--judge`, else `.lexi.yaml`'s `judge`, else the last one. It reads, blind, the goal (and the round's prompt) and each attempt's last message, diff (cut at `agent_diff_chars`) and check.
+  - Its instructions are `lexi-core/efforts/judge.md`, overridable as `agents/effort-judge.md` in Lexi's home.
+  - The verdict is kept as `judgement`, with its round.
+- **Pick** (`effort pick AGENT`) sets `result`. With several attempts, `ship` refuses until one is picked. The pull request's description lists the attempts, checks and scores.
+- **Rounds** (`effort round ["…"] [--compete [A,B]] [--no-comments]`): the prompt is yours, plus the pull request's review comments since the last ship, read with `gh pr view --json comments,reviews` and `gh api …/pulls/N/comments`.
+  - **Alone:** the result's agent continues its own conversation, with `Lexi-Round: N` on its commits.
+  - **Competing:** each agent gets a new attempt on `lexi/<effort>/r<N>/<agent>`, starting from the result's commit. The goal is quoted in its prompt, and a new pick is needed.
+  - Each round is recorded in `rounds`.
 
 ## 11. Decisions (proposed answers)
 

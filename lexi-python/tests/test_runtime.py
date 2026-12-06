@@ -533,3 +533,45 @@ def test_efforts_start_continue_ship_and_close(home, tmp_path):
     assert e["status"] == "closed" and git("branch", "--list", "lexi/*") == ""
     assert lexi.efforts.remove(["add-notes"], repo=str(repo)) == {"removed": ["add-notes"]}
     assert lexi.efforts.list(str(repo)) == []
+
+
+def test_efforts_compete_check_pick(home, tmp_path):
+    # Two agents compete; the check tells them apart; the pick is shipped.
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    fixtures = Path(__file__).resolve().parents[2] / "lexi-cli-rs" / "tests" / "fixtures"
+    py = Path(sys.executable).as_posix()
+    (home / "agents").mkdir()
+    (home / "agents" / "agents.yaml").write_text(
+        f"agents:\n  claude-code:\n    command: ['{py}', '{(fixtures / 'fake_claude.py').as_posix()}']\n"
+        f"  codex:\n    command: ['{py}', '{(fixtures / 'fake_codex.py').as_posix()}']\n"
+    )
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    repo = tmp_path / "app"
+    repo.mkdir()
+    (repo / "README.md").write_text("# App\n")
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    for k, v in (("user.name", "You"), ("user.email", "you@example.com"), ("core.autocrlf", "false"), ("commit.gpgsign", "false")):
+        git("config", k, v)
+    git("add", "-A")
+    git("commit", "-q", "-m", "start")
+    git("remote", "add", "origin", str(remote))
+
+    e = lexi.efforts.start("Add a\nWRITE a.txt one", repo=str(repo), compete=["claude-code", "codex"], trust=True)
+    assert e["shape"] == "compete" and [a["agent"] for a in e["attempts"]] == ["claude-code", "codex"]
+    with pytest.raises(lexi.LexiError, match="pick one first"):
+        lexi.efforts.ship(repo=str(repo), pr=False, dry_run=True)
+    cmd = f"\"{py}\" -c \"import sys; sys.exit(0 if 'codex' in open('a.txt').read() else 1)\""
+    r = lexi.efforts.check(repo=str(repo), command=cmd)
+    assert {c["agent"]: c["status"] for c in r["checks"]} == {"claude-code": "fail", "codex": "pass"}
+    lexi.efforts.pick("codex", repo=str(repo))
+    r = lexi.efforts.ship(repo=str(repo), pr=False)
+    assert r["agent"] == "codex"
+    lexi.efforts.close(repo=str(repo))

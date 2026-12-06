@@ -1,12 +1,22 @@
 """Efforts (``lexi effort``; ``docs/efforts-design.md``): one change in a git
-repository of yours, made by a coding agent in a worktree of its own, on its
-own branch (``lexi/<effort>/<agent>``), and shipped as one pull request::
+repository of yours, made by one coding agent or several competing, each in a
+worktree of its own on its own branch (``lexi/<effort>/<agent>``), and
+shipped as one pull request::
 
     e = lexi.efforts.start("Retry uploads that time out", repo="~/src/app", trust=True)
     lexi.efforts.continue_attempt("Add a test for it", repo="~/src/app")
     lexi.efforts.ship(repo="~/src/app", dry_run=True)   # what it would do
     pr = lexi.efforts.ship(repo="~/src/app")             # push, open the PR
     lexi.efforts.close(repo="~/src/app")
+
+Competing::
+
+    lexi.efforts.start("…", repo=r, compete=["claude-code", "codex"], trust=True)
+    lexi.efforts.check(repo=r, command="cargo test")
+    best = lexi.efforts.judge(repo=r, judge="anthropic")["best"]
+    lexi.efforts.pick(best, repo=r)
+    lexi.efforts.ship(repo=r)
+    lexi.efforts.next_round(repo=r)                      # the PR's review comments
 
 ``repo`` is a folder in the repository (default: the current one); ``name``
 an effort (default: the most recently used open one). The record is kept in
@@ -27,6 +37,7 @@ def start(
     repo: str = ".",
     base: Optional[str] = None,
     agent: Optional[str] = None,
+    compete: Any = None,
     model: Optional[str] = None,
     key: Optional[str] = None,
     settings: Optional[Mapping[str, Any]] = None,
@@ -38,7 +49,9 @@ def start(
     """Start an effort and (unless ``run=False``) run its agent on the goal.
     ``base`` is the branch it starts from (default: the remote's default
     branch, else main or master); ``agent`` defaults to the first in
-    ``.lexi.yaml``'s ``agents``, else claude-code. ``trust=True`` lets agents
+    ``.lexi.yaml``'s ``agents``, else claude-code. ``compete`` is a list of
+    agents that each make the change at once (``True``: the ones in
+    ``.lexi.yaml``). ``trust=True`` lets agents
     work in the repository (remembered). Returns the effort, as
     :func:`show` gives it. Running an agent uses its account."""
     spec: Dict[str, Any] = {"repo": repo, "goal": goal, "trust": trust}
@@ -47,6 +60,10 @@ def start(
             spec[k] = v
     if settings is not None:
         spec["settings"] = dict(settings)
+    if compete is True:
+        spec["compete"] = True
+    elif compete:
+        spec["agents"] = [str(a) for a in compete]
     return call("efforts.start", spec=spec, run=run, timeout=timeout)
 
 
@@ -63,9 +80,69 @@ def continue_attempt(
     agent: Optional[str] = None,
     timeout: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Give an effort's agent more to do: it picks up its own conversation,
-    in its worktree. Returns the effort."""
+    """Give an effort's agents more to do (``agent``'s, else all of this
+    round's at once): each picks up its own conversation, in its worktree.
+    Returns the effort."""
     return call("efforts.continue", repo=repo, name=name, agent=agent, prompt=prompt, timeout=timeout)
+
+
+def check(
+    name: Optional[str] = None,
+    *,
+    repo: str = ".",
+    command: Optional[str] = None,
+    agent: Optional[str] = None,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Run the repository's check in each attempt's worktree (this round's,
+    or ``agent``'s), one after another, and see whether each merges cleanly
+    into the base. ``command`` is remembered; else ``.lexi.yaml``'s
+    ``check``, the remembered one, or one found from the repository's files
+    (``cargo test``, ``npm test``, ``pytest``…). It runs the agents' code on
+    your machine; ``dry_run=True`` only says which command. Returns
+    ``{command, source, checks: [{agent, status: pass|fail|error, exit_code,
+    ms, merges, tail, log}]}``."""
+    spec: Dict[str, Any] = {"dry_run": dry_run}
+    if command is not None:
+        spec["command"] = command
+    if agent is not None:
+        spec["agent"] = agent
+    return call("efforts.check", repo=repo, name=name, spec=spec)
+
+
+def judge(name: Optional[str] = None, *, repo: str = ".", judge: Optional[str] = None) -> Dict[str, Any]:
+    """Have a model rank this round's attempts, blind (``judge``:
+    ``PROVIDER[#KEY][:MODEL]``, else ``.lexi.yaml``'s, else the last).
+    Returns ``{status, ranking: [agent…], best, reasons, scores}``."""
+    return call("efforts.judge", repo=repo, name=name, judge=judge)
+
+
+def pick(agent: str, name: Optional[str] = None, *, repo: str = ".") -> Dict[str, Any]:
+    """Pick the attempt (``agent``'s, this round) that becomes the pull request."""
+    return call("efforts.pick", repo=repo, name=name, agent=agent)
+
+
+def next_round(
+    prompt: Optional[str] = None,
+    name: Optional[str] = None,
+    *,
+    repo: str = ".",
+    comments: bool = True,
+    compete: Any = None,
+    timeout: Optional[int] = None,
+) -> Dict[str, Any]:
+    """The next round, from the result: the pull request's new review
+    comments (unless ``comments=False``) and ``prompt``. The result's agent
+    carries on; with ``compete`` (``True``, or a list of agents) each agent
+    tries again from the result, on a new branch. Returns the effort."""
+    spec: Dict[str, Any] = {"comments": comments}
+    if prompt is not None:
+        spec["prompt"] = prompt
+    if compete is True:
+        spec["compete"] = True
+    elif compete:
+        spec["agents"] = [str(a) for a in compete]
+    return call("efforts.round", repo=repo, name=name, spec=spec, timeout=timeout)
 
 
 def list(repo: str = ".") -> List[Dict[str, Any]]:

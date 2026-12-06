@@ -31,7 +31,9 @@ pub use tasks::{
     apply_task, continue_task, get_task, latest_task_id, list_tasks, remove_tasks, run_task,
     DEFAULT_AGENT_TASKS_KEEP,
 };
-pub(crate) use tasks::{expand_home, forget_task, real_path, start_task, EffortCopy};
+pub(crate) use tasks::{
+    expand_home, forget_task, real_path, set_task_round, start_task, EffortCopy,
+};
 
 /// The shipped drivers (always win over a driver file of the same name).
 const SHIPPED: &[(&str, &str)] = &[

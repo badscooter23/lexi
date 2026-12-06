@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use common::{lexi, run, seeded_home, stderr, stdout};
 use serde_json::{json, Value};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn python() -> &'static str {
     if cfg!(windows) {
@@ -59,9 +61,10 @@ fn setup() -> Env {
     std::fs::write(
         home.path().join("agents/agents.yaml"),
         format!(
-            "agents:\n  claude-code:\n    command: ['{}', '{}']\n",
-            python(),
-            fixture("fake_claude.py")
+            "agents:\n  claude-code:\n    command: ['{py}', '{c}']\n  codex:\n    command: ['{py}', '{x}']\n",
+            py = python(),
+            c = fixture("fake_claude.py"),
+            x = fixture("fake_codex.py")
         ),
     )
     .unwrap();
@@ -513,4 +516,259 @@ async fn shipping_keeps_commits_retries_the_pull_request_and_stops_safely() {
         git(&env.repo, &["rev-parse", "add-d-2"]),
         git(&env.repo, &["rev-parse", "main"])
     );
+}
+
+/// An Anthropic-style stream that writes `text` (the judge's answer).
+fn messages_sse(text: &str) -> ResponseTemplate {
+    let ev = |name: &str, data: Value| format!("event: {name}\ndata: {data}\n\n");
+    let body = [
+        ev("message_start", json!({ "type": "message_start", "message": { "model": "j-model", "usage": { "input_tokens": 5 } } })),
+        ev("content_block_delta", json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": text } })),
+        ev("message_delta", json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 2 } })),
+        ev("message_stop", json!({ "type": "message_stop" })),
+    ]
+    .concat();
+    ResponseTemplate::new(200)
+        .insert_header("content-type", "text/event-stream")
+        .set_body_string(body)
+}
+
+#[tokio::test]
+async fn agents_compete_are_checked_judged_picked_shipped_and_go_another_round() {
+    let env = setup();
+    let server = MockServer::start().await;
+    let verdict = r#"{"ranking": ["A", "B"], "best": "A", "reasons": {"A": "solid", "B": "weaker"}, "scores": {"A": 9, "B": 5}}"#;
+    Mock::given(method("POST"))
+        .and(path("/j/messages"))
+        .respond_with(messages_sse(verdict))
+        .mount(&server)
+        .await;
+    std::fs::write(
+        env.home.path().join("providers/providers-config.yaml"),
+        format!(
+            "providers:\n  j:\n    url: {}/j\n    api: messages\n    api_key: k\n    default_model: j-model\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+
+    // Two agents at once, each on its own branch.
+    let o = lexi_run(
+        &env,
+        &[
+            "effort",
+            "start",
+            "Add a\nWRITE a.txt one",
+            "--compete",
+            "claude-code,codex",
+            "--yes",
+        ],
+        &[],
+    )
+    .await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    let (out, err) = (stdout(&o), stderr(&o));
+    assert!(
+        out.contains("── claude-code ──") && out.contains("── codex ──"),
+        "{out}"
+    );
+    assert!(
+        err.contains("› [claude-code]") && err.contains("› [codex]"),
+        "{err}"
+    );
+    let e = ok(&env, &["effort", "show"]).await;
+    assert_eq!((&e["shape"], &e["round"]), (&json!("compete"), &json!(1)));
+    let branches: Vec<&str> = e["attempts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["branch"].as_str().unwrap())
+        .collect();
+    assert_eq!(branches, ["lexi/add-a/claude-code", "lexi/add-a/codex"]);
+    for a in e["attempts"].as_array().unwrap() {
+        assert_eq!(
+            (&a["commits"], &a["status"]),
+            (&json!(1), &json!("done")),
+            "{a}"
+        );
+    }
+    assert_eq!(git(&env.repo, &["status", "--porcelain"]), "");
+    let e = fails(&env, &["effort", "ship", "--yes"]).await;
+    assert!(e.contains("pick one first"), "{e}");
+
+    // The check: none until there's one to find or you say; then each
+    // attempt's, in its worktree.
+    let e = fails(&env, &["effort", "check", "--dry-run"]).await;
+    assert!(e.contains("there's no check"), "{e}");
+    std::fs::write(env.repo.join("package.json"), "{}").unwrap();
+    let plan = ok(&env, &["effort", "check", "--dry-run"]).await;
+    assert_eq!(
+        (&plan["command"], &plan["source"]),
+        (&json!("npm test"), &json!("detected from package.json"))
+    );
+    let e = fails(&env, &["effort", "check"]).await;
+    assert!(e.contains("pass --yes"), "{e}");
+    std::fs::remove_file(env.repo.join("package.json")).unwrap();
+    let cmd = format!(
+        "{} -c \"import sys; sys.exit(0 if 'claude' in open('a.txt').read() else 1)\"",
+        python()
+    );
+    let (good, r) = any_with(&env, &["effort", "check", "--command", &cmd], &[]).await;
+    assert!(!good, "one failed: {r}");
+    let checks = r["checks"].as_array().unwrap();
+    let status = |agent: &str| {
+        checks
+            .iter()
+            .find(|c| c["agent"] == agent)
+            .map(|c| (c["status"].clone(), c["merges"].clone()))
+            .unwrap()
+    };
+    assert_eq!(status("claude-code").0, "pass");
+    assert_eq!(status("codex").0, "fail");
+    assert_ne!(
+        status("codex").1,
+        json!(false),
+        "both merge (or git can't tell)"
+    );
+    let plan = ok(&env, &["effort", "check", "--dry-run"]).await;
+    assert_eq!(plan["source"], "remembered");
+
+    // The judge: blind, with each attempt's changes and check.
+    let j = ok(&env, &["effort", "judge", "--judge", "j"]).await;
+    assert_eq!(j["status"], "done", "{j}");
+    let mut ranked: Vec<String> = j["ranking"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(j["best"], json!(ranked[0]));
+    ranked.sort();
+    assert_eq!(ranked, ["claude-code", "codex"]);
+    let sent =
+        String::from_utf8_lossy(&server.received_requests().await.unwrap()[0].body).to_string();
+    for w in [
+        "Add a",
+        "passed",
+        "failed (exit 1)",
+        "+one (claude)",
+        "+one (codex)",
+    ] {
+        assert!(sent.contains(w), "{w}: {sent}");
+    }
+    assert!(!sent.contains("claude-code"), "blind: {sent}");
+
+    // Pick, and ship: the PR says how it was chosen.
+    let e = ok(&env, &["effort", "pick", "claude-code"]).await;
+    assert_eq!(e["result"]["branch"], "lexi/add-a/claude-code");
+    let r = ok(&env, &["effort", "ship", "--yes"]).await;
+    assert_eq!(r["agent"], "claude-code");
+    let body = lines(&env.gh_log)[0]["body"].as_str().unwrap().to_string();
+    for w in [
+        "2 agents competed — claude-code (picked), codex",
+        "claude-code passed, codex failed",
+        "The judge (j",
+    ] {
+        assert!(body.contains(w), "{w}: {body}");
+    }
+    assert_eq!(
+        git(&env.remote, &["rev-parse", "add-a^{tree}"]),
+        git(&env.repo, &["rev-parse", "lexi/add-a/claude-code^{tree}"])
+    );
+    let r1 = git(&env.repo, &["rev-parse", "lexi/add-a/claude-code"]);
+
+    // Round 2 from the review comments (the new ones), competing again from
+    // the result.
+    let e = ok(&env, &["effort", "round", "WRITE b.txt two", "--compete"]).await;
+    assert_eq!((&e["round"], &e["result"]), (&json!(2), &Value::Null));
+    let r2: Vec<&Value> = e["attempts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["round"] == 2)
+        .collect();
+    assert_eq!(r2.len(), 2);
+    for a in &r2 {
+        assert!(
+            a["branch"].as_str().unwrap().starts_with("lexi/add-a/r2/"),
+            "{a}"
+        );
+        assert_eq!(
+            (&a["base"], &a["paths"]),
+            (&json!(r1), &json!(["b.txt"])),
+            "{a}"
+        );
+    }
+    let told = lines(&env.agent_log)
+        .last()
+        .unwrap()
+        .get("stdin")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let told = if told.is_empty() {
+        // Codex's fake logs its message as `message`.
+        lines(&env.agent_log).last().unwrap().to_string()
+    } else {
+        told
+    };
+    for w in [
+        "Please handle the empty case",
+        "@lead (review, changes requested): Close; see the notes",
+        "@rev on a.txt:1: Name this better",
+        "Now, round 2",
+    ] {
+        assert!(told.contains(w), "{w}: {told}");
+    }
+    assert!(!told.contains("An old note"), "{told}");
+    assert_eq!(e["rounds"][0]["comments"], 3, "{}", e["rounds"]);
+
+    ok(&env, &["effort", "pick", "codex"]).await;
+    let r = ok(&env, &["effort", "ship", "--yes"]).await;
+    assert_eq!(
+        (&r["paths"], &r["agent"]),
+        (&json!(["b.txt"]), &json!("codex")),
+        "{r}"
+    );
+    assert_eq!(
+        git(&env.remote, &["log", "--format=%s", "main..add-a"])
+            .lines()
+            .count(),
+        2
+    );
+    assert_eq!(
+        lines(&env.gh_log)
+            .iter()
+            .filter(|g| g["argv"][1] == "create")
+            .count(),
+        1
+    );
+
+    // Round 3: the picked agent alone, on your prompt only.
+    let e = fails(&env, &["effort", "round", "--no-comments"]).await;
+    assert!(e.contains("say what this round should do"), "{e}");
+    let e = ok(
+        &env,
+        &[
+            "effort",
+            "round",
+            "Polish\nWRITE c.txt three",
+            "--no-comments",
+        ],
+    )
+    .await;
+    assert_eq!(e["round"], 3);
+    let msg = git(
+        &env.repo,
+        &["log", "-1", "--format=%B", "lexi/add-a/r2/codex"],
+    );
+    assert!(
+        msg.contains("Lexi-Round: 3") && msg.starts_with("turn 2: Polish"),
+        "{msg}"
+    );
+
+    // Close: every round's worktrees and branches.
+    ok(&env, &["effort", "close"]).await;
+    assert_eq!(git(&env.repo, &["branch", "--list", "lexi/*"]), "");
+    assert!(!env.repo.join(".git/lexi/worktrees/add-a").exists());
 }
