@@ -9,7 +9,8 @@
 //!   `<repo>/.git/lexi/efforts/<name>/effort.json` — local to the clone,
 //!   never committed.
 //! - **Implement** ([`implement`]): the agent's attempt, an agent task in
-//!   its own worktree (`.git/lexi/worktrees/<name>/<agent>`) on its own
+//!   its own worktree (`worktrees/<repo>-<id>/<name>/<agent>` in Lexi's home,
+//!   not inside `.git`, where agents can't write) on its own
 //!   branch (`lexi/<name>/<agent>`). Each turn ends in a commit there, with
 //!   trailers saying where it came from; the agent is told not to push.
 //!   [`continue_attempt`] gives it more to do.
@@ -45,11 +46,125 @@ fn invalid(e: impl Into<String>) -> HostError {
     HostError::Invalid(e.into())
 }
 
-/// A repository: its top folder, and where Lexi keeps its state there
-/// (`lexi/` in the repository's git folder — the main one, for a worktree).
+/// A repository: its top folder, where Lexi keeps its state there (`lexi/`
+/// in the repository's git folder — the main one, for a worktree), and
+/// where its efforts' worktrees go: `worktrees/<repo>-<id>/` in Lexi's home.
+/// Not inside `.git`: Claude Code won't write in a `.git` folder without a
+/// person to approve it, and Codex's sandbox keeps `.git` read-only.
 struct Repo {
     top: PathBuf,
     state: PathBuf,
+    wts: PathBuf,
+}
+
+/// Where a repository's worktrees go, in Lexi's home: named after its top
+/// folder, with a short id of its git folder (two clones of the same name
+/// don't share it).
+fn worktrees_home(top: &Path, common: &Path) -> PathBuf {
+    // FNV-1a: the same id on every run and every build.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in common.to_string_lossy().as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    let name: String = top
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "repo".into())
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    config::lexi_home()
+        .join("worktrees")
+        .join(format!("{name}-{:08x}", h >> 32))
+}
+
+/// Move an effort's worktrees that are still inside `.git` (where they went
+/// before) to [`Repo::wts`]: `git worktree move` each that's there, and
+/// point its attempt, the design and their tasks at the new place (a task
+/// whose folder moved starts a fresh conversation, with a recap). Saves the
+/// effort when something moved.
+fn relocate_worktrees(r: &Repo, e: &mut Value) -> Result<(), HostError> {
+    let old_root = r.state.join("worktrees");
+    let mut moved = false;
+    let mut relocate = |v: &mut Value| -> Result<Option<(String, String)>, HostError> {
+        let Some(old) = v.as_str().map(PathBuf::from) else {
+            return Ok(None);
+        };
+        // Compared as real paths (macOS: /var is /private/var).
+        let real = agents::real_path(&old).unwrap_or_else(|_| old.clone());
+        let Some(rel) = [&real, &old]
+            .into_iter()
+            .find_map(|p| p.strip_prefix(&old_root).ok())
+            .map(Path::to_path_buf)
+        else {
+            return Ok(None);
+        };
+        let new = r.wts.join(rel);
+        if old.join(".git").exists() {
+            if let Some(parent) = new.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            git::run(
+                &r.top,
+                &[
+                    "worktree",
+                    "move",
+                    &old.to_string_lossy(),
+                    &new.to_string_lossy(),
+                ],
+            )
+            .map_err(|err| {
+                invalid(format!(
+                    "couldn't move the worktree {} out of .git (agents can't write there): {err}",
+                    old.display()
+                ))
+            })?;
+        }
+        *v = Value::from(new.to_string_lossy().to_string());
+        moved = true;
+        Ok(Some((
+            old.to_string_lossy().to_string(),
+            new.to_string_lossy().to_string(),
+        )))
+    };
+    let mut tasks: Vec<(String, String, String)> = Vec::new();
+    for a in e["attempts"].as_array_mut().into_iter().flatten() {
+        if let Some((old, new)) = relocate(&mut a["worktree"])? {
+            if let Some(t) = a["task"].as_str() {
+                tasks.push((t.to_string(), old, new));
+            }
+        }
+    }
+    if e["design"].is_object() {
+        if let Some((old, new)) = relocate(&mut e["design"]["worktree"])? {
+            let d = &e["design"];
+            let ids = d["tasks"]
+                .as_object()
+                .into_iter()
+                .flat_map(|m| m.values())
+                .chain(std::iter::once(&d["editor_task"]))
+                .filter_map(|t| t.as_str().map(String::from))
+                .collect::<Vec<_>>();
+            for t in ids {
+                tasks.push((t, old.clone(), new.clone()));
+            }
+        }
+    }
+    if moved {
+        let _ = git::run(&r.top, &["worktree", "prune"]);
+        for (t, old, new) in tasks {
+            agents::retarget_task(&t, &old, &new)?;
+        }
+        write_effort(r, e)?;
+    }
+    Ok(())
 }
 
 fn open_repo(path: &str) -> Result<Repo, HostError> {
@@ -79,7 +194,9 @@ fn open_repo(path: &str) -> Result<Repo, HostError> {
     } else {
         common
     };
+    let common = agents::real_path(&common).unwrap_or(common);
     Ok(Repo {
+        wts: worktrees_home(&top, &common),
         top,
         state: common.join("lexi"),
     })
@@ -429,7 +546,7 @@ fn first_attempts(
             "round": 1,
             "base": commit,
             "branch": branch,
-            "worktree": r.state.join("worktrees").join(name).join(agent).to_string_lossy(),
+            "worktree": r.wts.join(name).join(agent).to_string_lossy(),
             "task": null,
             "settings": task_settings,
         });
@@ -617,6 +734,7 @@ pub async fn implement<F: FnMut(&str, AgentEvent)>(
 ) -> Result<Value, HostError> {
     let r = open_repo(repo)?;
     let mut e = find_effort(&r, name)?;
+    relocate_worktrees(&r, &mut e)?;
     require_open(&e)?;
     ensure_trusted(&r, false)?;
     let idx: Vec<usize> = current(&e)
@@ -702,6 +820,7 @@ pub async fn continue_attempt<F: FnMut(&str, AgentEvent)>(
     }
     let r = open_repo(repo)?;
     let mut e = find_effort(&r, name)?;
+    relocate_worktrees(&r, &mut e)?;
     require_open(&e)?;
     ensure_trusted(&r, false)?;
     let idx: Vec<usize> = match agent.filter(|a| !a.is_empty()) {
@@ -1776,6 +1895,7 @@ pub async fn check_attempts(
 ) -> Result<Value, HostError> {
     let r = open_repo(repo)?;
     let mut e = find_effort(&r, name)?;
+    relocate_worktrees(&r, &mut e)?;
     require_open(&e)?;
     let (command, source) = check_command(&r, spec["command"].as_str())?.ok_or_else(|| {
         invalid(
@@ -2177,6 +2297,7 @@ pub async fn cross_review<F: FnMut(&str, AgentEvent)>(
     use futures_util::StreamExt;
     let r = open_repo(repo)?;
     let mut e = find_effort(&r, name)?;
+    relocate_worktrees(&r, &mut e)?;
     require_open(&e)?;
     ensure_trusted(&r, false)?;
     let round = round_of(&e);
@@ -2427,6 +2548,7 @@ pub async fn synthesize<F: FnMut(&str, AgentEvent)>(
 ) -> Result<Value, HostError> {
     let r = open_repo(repo)?;
     let mut e = find_effort(&r, name)?;
+    relocate_worktrees(&r, &mut e)?;
     require_open(&e)?;
     ensure_trusted(&r, false)?;
     let round = round_of(&e);
@@ -2542,16 +2664,12 @@ pub async fn synthesize<F: FnMut(&str, AgentEvent)>(
     let (branch, wt) = if round > 1 {
         (
             format!("{prefix}{ename}/r{round}/synth"),
-            r.state
-                .join("worktrees")
-                .join(&ename)
-                .join(format!("r{round}"))
-                .join("synth"),
+            r.wts.join(&ename).join(format!("r{round}")).join("synth"),
         )
     } else {
         (
             format!("{prefix}{ename}/synth"),
-            r.state.join("worktrees").join(&ename).join("synth"),
+            r.wts.join(&ename).join("synth"),
         )
     };
     check_branch_name(&r.top, &branch)?;
@@ -2829,6 +2947,7 @@ pub async fn triage<F: FnMut(&str, AgentEvent)>(
 ) -> Result<Value, HostError> {
     let r = open_repo(repo)?;
     let mut e = find_effort(&r, name)?;
+    relocate_worktrees(&r, &mut e)?;
     require_open(&e)?;
     ensure_trusted(&r, false)?;
     check_budget(&e, 1)?;
@@ -2843,7 +2962,7 @@ pub async fn triage<F: FnMut(&str, AgentEvent)>(
     let (_, d) = agents::agent(&agent)?;
     let ename = e["name"].as_str().unwrap_or_default().to_string();
     let base = e["base"]["commit"].as_str().unwrap_or_default().to_string();
-    let wt = r.state.join("worktrees").join(&ename).join("triage");
+    let wt = r.wts.join(&ename).join("triage");
     git::remove_worktree_only(Some(&r.top), &wt);
     if let Some(parent) = wt.parent() {
         std::fs::create_dir_all(parent)?;
@@ -3146,6 +3265,7 @@ pub async fn design_turn<F: FnMut(&str, AgentEvent)>(
 ) -> Result<Value, HostError> {
     let r = open_repo(repo)?;
     let mut e = find_effort(&r, name)?;
+    relocate_worktrees(&r, &mut e)?;
     require_open(&e)?;
     ensure_trusted(&r, false)?;
     let ename = e["name"].as_str().unwrap_or_default().to_string();
@@ -3178,7 +3298,7 @@ pub async fn design_turn<F: FnMut(&str, AgentEvent)>(
         check_branch_name(&r.top, &branch)?;
         e["design"] = json!({
             "branch": branch,
-            "worktree": r.state.join("worktrees").join(&ename).join("design").to_string_lossy(),
+            "worktree": r.wts.join(&ename).join("design").to_string_lossy(),
             "doc": format!("{dir}/{ename}.md"),
             "tasks": {},
             "status": "open",
@@ -3465,6 +3585,7 @@ pub async fn next_round<F: FnMut(&str, AgentEvent)>(
 ) -> Result<Value, HostError> {
     let r = open_repo(repo)?;
     let mut e = find_effort(&r, name)?;
+    relocate_worktrees(&r, &mut e)?;
     require_open(&e)?;
     ensure_trusted(&r, false)?;
     let ename = e["name"].as_str().unwrap_or_default().to_string();
@@ -3606,7 +3727,7 @@ pub async fn next_round<F: FnMut(&str, AgentEvent)>(
             "round": n,
             "base": head,
             "branch": branch,
-            "worktree": r.state.join("worktrees").join(&ename).join(format!("r{n}")).join(agent).to_string_lossy(),
+            "worktree": r.wts.join(&ename).join(format!("r{n}")).join(agent).to_string_lossy(),
             "task": null,
             "settings": like["settings"].as_object().cloned().unwrap_or_default(),
         });
@@ -3698,9 +3819,10 @@ fn close(r: &Repo, e: &mut Value, keep: &[String]) -> Result<(), HostError> {
     {
         let _ = git::run(&r.top, &["branch", "-D", b]);
     }
-    let dir = r.state.join("worktrees").join(&ename);
-    if dir.exists() {
-        let _ = std::fs::remove_dir_all(&dir);
+    for dir in [r.wts.join(&ename), r.state.join("worktrees").join(&ename)] {
+        if dir.exists() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
     e["status"] = Value::from("closed");
     e["closed"] = Value::from(now_iso());

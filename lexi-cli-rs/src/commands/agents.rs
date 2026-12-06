@@ -355,6 +355,26 @@ pub(crate) fn ask(io: &mut Io<'_>, question: &str) -> Option<bool> {
 }
 
 /// `2 files, +41 −7`.
+/// An action an agent was denied (`denied` in a turn: Claude Code's
+/// `permission_denials`): its tool and what it was for.
+pub(crate) fn denied_label(d: &Value) -> String {
+    let i = &d["tool_input"];
+    let what = [
+        "file_path",
+        "notebook_path",
+        "path",
+        "command",
+        "pattern",
+        "url",
+    ]
+    .iter()
+    .find_map(|k| i[*k].as_str())
+    .unwrap_or("");
+    format!("{} {}", scalar(d.get("tool_name")), what)
+        .trim()
+        .to_string()
+}
+
 pub(crate) fn diffstat(d: &Value) -> String {
     let n = d["files"].as_u64().unwrap_or(0);
     format!(
@@ -885,6 +905,13 @@ pub(crate) async fn run_turn(io: &mut Io<'_>, turn: Turn) -> u8 {
         }
         for w in last["warnings"].as_array().into_iter().flatten() {
             let _ = writeln!(io.err, "warning: {}", scalar(Some(w)));
+        }
+        for d in last["denied"].as_array().into_iter().flatten() {
+            let _ = writeln!(
+                io.err,
+                "denied: {} (the agent wasn't allowed to; nothing was asked)",
+                denied_label(d)
+            );
         }
         let _ = writeln!(io.err, "{}", dim(&turn_footer(&task, &last), color));
         if let Some((e, a)) = &effort {

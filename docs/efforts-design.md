@@ -119,7 +119,8 @@ Every branch Lexi makes starts with a prefix (`lexi/` by default):
 
 ### 4.2 Worktrees
 
-- **Where:** each attempt's worktree is in `<repo>/.git/lexi/worktrees/<effort>/<branch-name>`. That keeps them local to the clone and out of `git status` (§11.2).
+- **Where:** each attempt's worktree is in Lexi's home, `~/.lexi-cli/worktrees/<repo>-<id>/<effort>/<agent>` (`<id>`: a short hash of the repository's git folder). It's out of `git status` and out of your working copy.
+  - *As first built (E1–E5) they were in `<repo>/.git/lexi/worktrees/…`, but agents won't write there:* Claude Code treats anything under `.git` as a sensitive place that needs a person's approval (denied in `-p` mode), and Codex's sandbox keeps `.git` read-only. Worktrees made there are moved to the new place (`git worktree move`) at the effort's next step, and their tasks start a fresh conversation with a recap of the turns so far, since an agent may not find its conversation from the new folder. Lexi's worktrees folder counts as trusted (it only holds worktrees of repositories you trusted).
 - **Lifetime:** they're made when an attempt starts. They're removed when the effort is closed, or when you remove an attempt; its branch stays until the effort is cleaned up (§4.6).
 - **Your working copy** is never used for an attempt: you can keep working, even on the base branch.
 
@@ -301,7 +302,7 @@ E1 alone is already a usable "one agent → PR" flow. Each later step adds to it
 **E4 as built:**
 - **Triage** (`triage`, `effort triage [--agent A]`). The CLI's `effort start` triages unless `--agent`, `--compete`, `--review-by` or `--no-triage` is given. The library's `start_effort` triages only with `triage: true`, which makes no attempts (shape `triage`).
   - **The agent:** `--agent`, else `.lexi.yaml`'s `triage`, else its first agent, else claude-code.
-  - **How it runs:** with read access in a detached worktree at the base (`.git/lexi/worktrees/<effort>/triage`, removed afterwards), and `max_turns: 20` where the driver has that setting. Its task is tagged with the effort.
+  - **How it runs:** with read access in a detached worktree at the base (`worktrees/<repo>-<id>/<effort>/triage` in Lexi's home, removed afterwards), and `max_turns: 20` where the driver has that setting. Its task is tagged with the effort.
   - **The verdict:** the JSON object at the end of its answer, `{shape, design, reasons, areas, risks, files, open}`. The shape is normalized (`solo + review` → `solo_review`).
   - **The recommendation:** `{shape, agents, reviewer?}`, drawn from `.lexi.yaml`'s agents (else claude-code and codex), keeping those configured. Compete with fewer than two falls back to solo, with a note.
   - **Costs:** the average first-turn cost of attempts in this repository's efforts, times 1, 1.5 or 3 by shape.
@@ -317,7 +318,7 @@ E1 alone is already a usable "one agent → PR" flow. Each later step adds to it
 
 **E5 as built:**
 - **The discussion** (`design_turn`, `effort design ["…"] [--agents a,b] [--editor A] [--no-edit]`): only before any attempt has run.
-  - The first turn makes the design branch `lexi/<effort>/design` at the base, a worktree for it (`.git/lexi/worktrees/<effort>/design`), and the doc path `<design_dir>/<effort>.md`; `design_dir` comes from `.lexi.yaml`, default `docs/design`.
+  - The first turn makes the design branch `lexi/<effort>/design` at the base, a worktree for it (`worktrees/<repo>-<id>/<effort>/design` in Lexi's home), and the doc path `<design_dir>/<effort>.md`; `design_dir` comes from `.lexi.yaml`, default `docs/design`.
   - **Who takes part:** `--agents`, else the last turn's, else the effort's attempts' agents, else the triage's recommendation (with its reviewer), else two from the pool.
   - Your message (or, on a first turn without one, "How should we make this change?") joins the thread, kept in `efforts/<effort>/design-thread.json` as `[{n, at, from, kind: message|reply|edit, text, task}]`.
   - **Turns are in order, not at once,** so each agent sees the replies before its own. Each reads the code and the doc in the design worktree, with read access. Each keeps its own conversation across turns, and is sent what's been said since it last spoke.

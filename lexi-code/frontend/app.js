@@ -346,11 +346,20 @@ function turnFoot(t) {
   parts.push(t.billing && t.billing !== 'signin' ? `billed to ${t.billing}` : 'its sign-in');
   return parts.join(' · ');
 }
+// An action the agent was denied (a turn's `denied`: Claude Code's
+// permission_denials) — its tool and what it was for.
+function deniedLabel(d) {
+  const i = d.tool_input || {};
+  return `${d.tool_name || 'an action'} ${i.file_path || i.notebook_path || i.path || i.command || i.pattern || i.url || ''}`.trim();
+}
+function deniedHtml(t) {
+  return (t.denied || []).map((d) => `<li class="refused"><span class="icon">⛔</span>Denied: ${esc(deniedLabel(d))} <span class="muted">(not allowed; nothing was asked)</span></li>`).join('');
+}
 function timelineHtml(t) {
   const items = t.timeline || (t.steps || []).map((label) => ({ label, status: 'completed' }));
   return items.map((e) => e.refused
     ? `<li class="refused"><span class="icon">⛔</span>Refused: ${esc(e.label)} <span class="muted">(${esc(e.refused)})</span></li>`
-    : `<li class="${esc(e.status || '')}"><span class="icon">${{ completed: '✓', failed: '✗' }[e.status] || '›'}</span>${esc(e.label)}</li>`).join('');
+    : `<li class="${esc(e.status || '')}"><span class="icon">${{ completed: '✓', failed: '✗' }[e.status] || '›'}</span>${esc(e.label)}</li>`).join('') + deniedHtml(t);
 }
 function turnHtml(task, t) {
   const files = (t.files || []).map((f, i) => (f.type === 'image'
@@ -703,6 +712,7 @@ function attemptHtml(e, a, several) {
     <div class="a-head"><span class="dot ${esc(state)}"></span><strong>${esc(id)}</strong>${a.model ? `<span class="pill">${esc(a.model)}</span>` : ''}${picked ? '<span class="pill">★ picked</span>' : ''}</div>
     <div class="a-meta">${meta}</div>
     ${a.error ? `<div class="error" style="font-size:0.85rem;">${esc(a.error)}</div>` : ''}
+    ${a.task && a.status === 'done' && !a.commits ? '<div class="warn-text" style="font-size:0.82rem;">It hasn\'t changed anything yet.</div>' : ''}
     ${check}
     <div class="a-live" hidden></div>
     <div class="a-answer"></div>
@@ -881,7 +891,10 @@ function showEffort(repo, e) {
       const t = await api('POST', '/api/tasks/get', { id: a.task });
       const last = t.turns[t.turns.length - 1];
       const col = view.querySelector(`.attempt[data-attempt="${CSS.escape(a.id || a.agent)}"] .a-answer`);
-      if (col && last) col.innerHTML = last.status === 'done' ? `<div class="answer">${md(last.text)}</div>` : `<div class="error">${esc(last.error || last.status)}</div>`;
+      if (!col || !last) return;
+      const denied = (last.denied || []).length
+        ? `<div class="denied"><strong>⛔ The agent wasn't allowed to:</strong><ul class="timeline">${deniedHtml(last)}</ul></div>` : '';
+      col.innerHTML = denied + (last.status === 'done' ? `<div class="answer">${md(last.text)}</div>` : `<div class="error">${esc(last.error || last.status)}</div>`);
     } catch { /* gone */ }
   });
   view.querySelector('#eShape')?.addEventListener('change', (ev) => { view.querySelector('#eShapeAgents').innerHTML = shapeAgentsHtml(ev.target.value, 'e'); });

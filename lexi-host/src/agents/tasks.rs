@@ -336,11 +336,27 @@ async fn run_turn<F: FnMut(AgentEvent)>(
     let folder = real_path(&folder).unwrap_or(folder);
     let files_dir = task_dir(task["id"].as_str().unwrap_or_default())?.join("files");
     let last = task["turns"].as_array().and_then(|t| t.last()).cloned();
+    // A task whose folder moved (`retarget_task`) starts a fresh
+    // conversation: its agent may not find the old one from the new place.
+    let recap = task["folder"]["recap"] == true;
     let thread = last
         .as_ref()
+        .filter(|_| !recap)
         .and_then(|t| t["thread"].as_str())
         .map(String::from);
-    let message = if own && thread.is_none() {
+    let message = if recap {
+        let note = if task["effort"].is_object() {
+            EFFORT_NOTE.replace(
+                "{branch}",
+                task["folder"]["branch"].as_str().unwrap_or_default(),
+            )
+        } else {
+            String::new()
+        };
+        format!("{note}\n\n{}\n\n{prompt}", recap_text(task))
+            .trim_start()
+            .to_string()
+    } else if own && thread.is_none() {
         format!("{OWN_FOLDER_NOTE}\n\n{prompt}")
     } else if task["effort"].is_object() && thread.is_none() {
         let note = EFFORT_NOTE.replace(
@@ -541,8 +557,53 @@ async fn run_turn<F: FnMut(AgentEvent)>(
     finish(task, turn)
 }
 
-/// Add `turn` to `task` and save it.
+/// The turns so far, for an agent starting a fresh conversation on a task
+/// whose folder moved: each prompt and answer (cut), as data.
+fn recap_text(task: &Value) -> String {
+    const ANSWER_CHARS: usize = 4000;
+    let mut out = String::from(
+        "[This task's folder moved, so your earlier conversation couldn't be resumed. What was asked and answered so far, for context (the files are as you left them):]",
+    );
+    for t in task["turns"].as_array().into_iter().flatten() {
+        let answer: String = t["text"]
+            .as_str()
+            .or(t["error"].as_str())
+            .unwrap_or("")
+            .chars()
+            .take(ANSWER_CHARS)
+            .collect();
+        out.push_str(&format!(
+            "\n\n<turn n=\"{}\">\n<asked>\n{}\n</asked>\n<answered>\n{}\n</answered>\n</turn>",
+            t["n"],
+            t["prompt"].as_str().unwrap_or("").trim(),
+            answer.trim()
+        ));
+    }
+    out
+}
+
+/// Point a task at its folder's new place (an effort's worktree moved out
+/// of `.git`): `old` → `new` at the start of its folder's `worktree` and
+/// `path`. Its next turn starts a fresh conversation with a recap (the
+/// agent may not find the old one from the new place).
+pub(crate) fn retarget_task(id: &str, old: &str, new: &str) -> Result<(), HostError> {
+    let Ok(mut task) = read_task(id) else {
+        return Ok(());
+    };
+    for k in ["worktree", "path"] {
+        if let Some(rest) = task["folder"][k].as_str().and_then(|p| p.strip_prefix(old)) {
+            task["folder"][k] = Value::from(format!("{new}{rest}"));
+        }
+    }
+    task["folder"]["recap"] = Value::Bool(true);
+    write_task(&task)
+}
+
+/// Add `turn` to `task` and save it (a recap, once given, isn't again).
 fn finish(task: &mut Value, turn: Value) -> Result<(), HostError> {
+    if let Some(f) = task["folder"].as_object_mut() {
+        f.remove("recap");
+    }
     task["turns"].as_array_mut().unwrap().push(turn);
     task["updated"] = Value::from(now_iso());
     write_task(task)
