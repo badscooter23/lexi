@@ -22,15 +22,18 @@ const AUTHOR: [&str; 6] = [
     "commit.gpgsign=false",
 ];
 
-fn command(dir: &Path) -> Command {
+/// `git -C dir`: with the repository's hooks off, unless `hooks` (the
+/// commit and push Lexi makes as you when it ships an effort,
+/// `docs/efforts-design.md` §4.3).
+fn command(dir: &Path, hooks: bool) -> Command {
     let mut c = Command::new("git");
-    let no_hooks = config::lexi_home().join("sessions").join(".no-hooks");
-    c.arg("-C")
-        .arg(dir)
-        .arg("-c")
-        .arg(format!("core.hooksPath={}", no_hooks.display()))
-        .arg("-c")
-        .arg("core.quotepath=false");
+    c.arg("-C").arg(dir);
+    if !hooks {
+        let no_hooks = config::lexi_home().join("sessions").join(".no-hooks");
+        c.arg("-c")
+            .arg(format!("core.hooksPath={}", no_hooks.display()));
+    }
+    c.arg("-c").arg("core.quotepath=false");
     for v in [
         "GIT_DIR",
         "GIT_WORK_TREE",
@@ -49,7 +52,19 @@ fn command(dir: &Path) -> Command {
 /// `git -C dir args…` with `input` on stdin: its output, or what it said
 /// (or that git couldn't be run) as the error.
 pub(crate) fn run_with(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<String, String> {
-    let mut c = command(dir);
+    run_cmd(command(dir, false), args, input)
+}
+
+/// [`run_with`] as you: your hooks run (a failing one is the error).
+pub(crate) fn run_as_you(
+    dir: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+) -> Result<String, String> {
+    run_cmd(command(dir, true), args, input)
+}
+
+fn run_cmd(mut c: Command, args: &[&str], input: Option<&[u8]>) -> Result<String, String> {
     c.args(args)
         .stdin(if input.is_some() {
             Stdio::piped()
@@ -78,7 +93,12 @@ pub(crate) fn run_with(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Resul
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).to_string())
     } else {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        // A hook's complaint may be on either stream.
+        let mut err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if err.is_empty() {
+            err = said;
+        }
         Err(if err.is_empty() {
             format!("git {} failed", args.first().unwrap_or(&""))
         } else {
@@ -136,10 +156,17 @@ pub(crate) fn add_worktree(
 /// Remove a worktree and its branch; whatever git can't remove is deleted,
 /// and the repository forgets worktrees that are gone.
 pub(crate) fn remove_worktree(repo: Option<&Path>, path: &Path, branch: &str) {
+    remove_worktree_only(repo, path);
+    if let Some(repo) = repo.filter(|r| r.is_dir()) {
+        let _ = run(repo, &["branch", "-D", branch]);
+    }
+}
+
+/// Remove a worktree, keeping its branch.
+pub(crate) fn remove_worktree_only(repo: Option<&Path>, path: &Path) {
     if let Some(repo) = repo.filter(|r| r.is_dir()) {
         let p = path.to_string_lossy().to_string();
         let _ = run(repo, &["worktree", "remove", "--force", &p]);
-        let _ = run(repo, &["branch", "-D", branch]);
     }
     if path.exists() {
         let _ = std::fs::remove_dir_all(path);

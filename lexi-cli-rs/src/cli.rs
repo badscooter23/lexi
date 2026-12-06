@@ -182,6 +182,16 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: AgentsCmd,
     },
+    /// Efforts: one change in a git repository of yours, made by a coding
+    /// agent in its own worktree and shipped as one pull request
+    /// (docs/efforts-design.md).
+    Effort {
+        /// The repository: a folder in it (default: the current folder).
+        #[arg(long, global = true, value_name = "PATH")]
+        repo: Option<String>,
+        #[command(subcommand)]
+        cmd: EffortCmd,
+    },
     /// Manage saved prompts.
     Prompts {
         #[command(subcommand)]
@@ -227,6 +237,145 @@ pub struct AgentFlags {
     /// Remove a setting.
     #[arg(long = "unset", value_name = "NAME")]
     pub unset: Vec<String>,
+}
+
+/// `lexi effort …`.
+#[derive(Debug, Subcommand)]
+pub enum EffortCmd {
+    /// Start an effort, and run its agent on the goal in a worktree of its
+    /// own, on its own branch (lexi/NAME/AGENT). Your working copy isn't
+    /// touched.
+    Start {
+        /// The change you want (`-` reads it from stdin).
+        #[arg(value_name = "GOAL", required = true)]
+        text: Vec<String>,
+        /// The branch it starts from, and the pull request goes into
+        /// (default: the remote's default branch, else main or master).
+        #[arg(long)]
+        base: Option<String>,
+        /// The agent (default: the first in .lexi.yaml's agents, else
+        /// claude-code).
+        #[arg(long)]
+        agent: Option<String>,
+        /// The model, instead of the agent's.
+        #[arg(long)]
+        model: Option<String>,
+        /// A provider key to bill instead of the agent's billing
+        /// (`anthropic#work`).
+        #[arg(long, value_name = "PROVIDER#KEY")]
+        key: Option<String>,
+        /// A setting for the agent (`--set effort=high`).
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        /// Instructions added to the agent's own.
+        #[arg(long)]
+        system: Option<String>,
+        /// Let agents work in the repository without asking (once; it's
+        /// remembered: lexi agents trusted).
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// Only make the effort: run it later with `effort implement`.
+        #[arg(long)]
+        no_run: bool,
+        /// The longest the agent may go without printing anything, in
+        /// seconds (0 = no limit).
+        #[arg(long, value_name = "SECS")]
+        timeout: Option<u64>,
+    },
+    /// Run an effort's attempt that hasn't started (after `start --no-run`).
+    Implement {
+        /// The effort (default: the most recently used open one).
+        #[arg(long, short = 'e')]
+        effort: Option<String>,
+        /// The longest the agent may go without printing anything, in
+        /// seconds (0 = no limit).
+        #[arg(long, value_name = "SECS")]
+        timeout: Option<u64>,
+    },
+    /// Give an effort's agent more to do: it picks up its own conversation,
+    /// in its worktree.
+    Continue {
+        /// What to do next (`-` reads it from stdin).
+        #[arg(value_name = "PROMPT", required = true)]
+        text: Vec<String>,
+        /// The effort (default: the most recently used open one).
+        #[arg(long, short = 'e')]
+        effort: Option<String>,
+        /// The attempt's agent (default: the only one).
+        #[arg(long)]
+        agent: Option<String>,
+        /// The longest the agent may go without printing anything, in
+        /// seconds (0 = no limit).
+        #[arg(long, value_name = "SECS")]
+        timeout: Option<u64>,
+    },
+    /// The repository's efforts, most recently used first.
+    List,
+    /// An effort: its goal, base, attempt (branch, commits, changes) and
+    /// what's been shipped.
+    Show {
+        /// The effort (default: the most recently used open one).
+        name: Option<String>,
+    },
+    /// Push the effort's result as a pull request's branch and open the
+    /// pull request (asks first; shipping again adds commits, never
+    /// forced).
+    Ship {
+        /// The effort (default: the most recently used open one).
+        #[arg(long, short = 'e')]
+        effort: Option<String>,
+        /// The attempt's agent (default: the only one).
+        #[arg(long)]
+        agent: Option<String>,
+        /// Keep the attempt's commits as they are, instead of one commit by
+        /// you with the agent as co-author.
+        #[arg(long)]
+        keep_commits: bool,
+        /// The pull request's title (default: the goal's first line).
+        #[arg(long)]
+        title: Option<String>,
+        /// The pull request's description (default: the goal, and how it
+        /// was made).
+        #[arg(long)]
+        body: Option<String>,
+        /// The pull request's branch, the first time (default: the
+        /// effort's name).
+        #[arg(long)]
+        branch: Option<String>,
+        /// Where to push (default: origin).
+        #[arg(long)]
+        remote: Option<String>,
+        /// Push only: don't open a pull request.
+        #[arg(long)]
+        no_pr: bool,
+        /// Open the pull request as a draft.
+        #[arg(long)]
+        draft: bool,
+        /// Only say what it would do.
+        #[arg(long)]
+        dry_run: bool,
+        /// Don't ask first.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// Close an effort: remove its worktrees and its lexi/… branches (the
+    /// pull request's branch stays, and so does the record).
+    Close {
+        /// The effort (default: the most recently used open one).
+        name: Option<String>,
+        /// Keep this branch of the effort's.
+        #[arg(long, value_name = "BRANCH")]
+        keep: Vec<String>,
+        /// Don't ask first (when nothing of it has been shipped).
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// Delete efforts' records and their agents' tasks (closing them first).
+    Rm {
+        /// The efforts.
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
 }
 
 /// `lexi agents …`.

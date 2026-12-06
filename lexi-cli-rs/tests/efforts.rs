@@ -1,0 +1,516 @@
+//! Efforts (`docs/efforts-design.md`, step E1): one change in a repository
+//! of yours, made by an agent (the fake Claude Code,
+//! tests/fixtures/fake_claude.py) in a worktree under `.git/lexi/`, and
+//! shipped to a local bare "remote", with tests/fixtures/fake_gh.py as
+//! GitHub's CLI. No real agent runs, and nothing leaves the machine.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use common::{lexi, run, seeded_home, stderr, stdout};
+use serde_json::{json, Value};
+
+fn python() -> &'static str {
+    if cfg!(windows) {
+        "python"
+    } else {
+        "python3"
+    }
+}
+
+fn fixture(name: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let o = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .expect("git");
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+struct Env {
+    home: tempfile::TempDir,
+    _dirs: tempfile::TempDir,
+    repo: PathBuf,
+    remote: PathBuf,
+    agent_log: PathBuf,
+    gh_log: PathBuf,
+}
+
+/// A home whose claude-code runs the fake and whose `gh` is the fake; your
+/// repository (`app`, on `main`, as "You") with a bare `origin`.
+fn setup() -> Env {
+    let home = seeded_home();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    std::fs::write(
+        home.path().join("agents/agents.yaml"),
+        format!(
+            "agents:\n  claude-code:\n    command: ['{}', '{}']\n",
+            python(),
+            fixture("fake_claude.py")
+        ),
+    )
+    .unwrap();
+    let cfg_path = home.path().join("config.json");
+    let mut cfg: Value = std::fs::read_to_string(&cfg_path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| json!({}));
+    cfg["gh_command"] = json!([python(), fixture("fake_gh.py")]);
+    std::fs::write(&cfg_path, cfg.to_string()).unwrap();
+
+    let dirs = tempfile::tempdir().unwrap();
+    let remote = dirs.path().join("remote.git");
+    let repo = dirs.path().join("app");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(dirs.path(), &["init", "-q", "--bare", "remote.git"]);
+    std::fs::write(repo.join("README.md"), "# App\n").unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    for (k, v) in [
+        ("user.name", "You"),
+        ("user.email", "you@example.com"),
+        ("core.autocrlf", "false"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(&repo, &["config", k, v]);
+    }
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "start"]);
+    git(
+        &repo,
+        &["remote", "add", "origin", &remote.to_string_lossy()],
+    );
+    git(&repo, &["push", "-q", "origin", "main"]);
+    let agent_log = home.path().join("agent-log.jsonl");
+    let gh_log = home.path().join("gh-log.jsonl");
+    Env {
+        home,
+        _dirs: dirs,
+        repo,
+        remote,
+        agent_log,
+        gh_log,
+    }
+}
+
+impl Env {
+    fn repo_arg(&self) -> String {
+        self.repo.to_string_lossy().to_string()
+    }
+}
+
+async fn lexi_run(env: &Env, args: &[&str], vars: &[(&str, &str)]) -> std::process::Output {
+    let mut cmd = lexi(env.home.path());
+    for (k, v) in vars {
+        cmd.env(k, v);
+    }
+    let repo = env.repo_arg();
+    cmd.args(args);
+    if args.contains(&"effort") {
+        cmd.args(["--repo", &repo]);
+    }
+    cmd.env("FAKE_AGENT_LOG", &env.agent_log)
+        .env("FAKE_GH_LOG", &env.gh_log)
+        .env_remove("ANTHROPIC_API_KEY");
+    run(cmd).await
+}
+
+async fn any_with(env: &Env, args: &[&str], vars: &[(&str, &str)]) -> (bool, Value) {
+    let mut a = vec!["--json"];
+    a.extend_from_slice(args);
+    let o = lexi_run(env, &a, vars).await;
+    let v = serde_json::from_str(stdout(&o).trim())
+        .unwrap_or_else(|_| panic!("{args:?}: {} {}", stdout(&o), stderr(&o)));
+    (o.status.success(), v)
+}
+
+async fn ok(env: &Env, args: &[&str]) -> Value {
+    let (good, v) = any_with(env, args, &[]).await;
+    assert!(good, "{args:?}: {v}");
+    v
+}
+
+async fn fails(env: &Env, args: &[&str]) -> String {
+    let o = lexi_run(env, args, &[]).await;
+    assert!(!o.status.success(), "{args:?} succeeded: {}", stdout(&o));
+    stderr(&o)
+}
+
+fn lines(p: &Path) -> Vec<Value> {
+    std::fs::read_to_string(p)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn same_dir(a: &str, b: &Path) -> bool {
+    std::fs::canonicalize(a).ok() == std::fs::canonicalize(b).ok()
+}
+
+/// `git -C remote …` on a branch that may not be there.
+fn remote_has(env: &Env, branch: &str) -> bool {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(&env.remote)
+        .args([
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("refs/heads/{branch}"),
+        ])
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+#[tokio::test]
+async fn an_effort_runs_an_agent_on_its_own_branch_and_ships_one_pull_request() {
+    let env = setup();
+    let base = git(&env.repo, &["rev-parse", "HEAD"]);
+
+    // Your repository, only once you've said agents may work there.
+    let e = fails(
+        &env,
+        &["effort", "start", "Add notes\nWRITE notes.txt hello"],
+    )
+    .await;
+    assert!(
+        e.contains("Let agents work in") || e.contains("haven't been allowed"),
+        "{e}"
+    );
+
+    let o = lexi_run(
+        &env,
+        &[
+            "effort",
+            "start",
+            "Add notes\nWRITE notes.txt hello",
+            "--yes",
+        ],
+        &[],
+    )
+    .await;
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stdout(&o).contains("[committed 1 file, +1 −0 on lexi/add-notes/claude-code]"),
+        "{}",
+        stdout(&o)
+    );
+    assert!(stderr(&o).contains("effort add-notes"), "{}", stderr(&o));
+
+    let e = ok(&env, &["effort", "show"]).await;
+    assert_eq!(e["name"], "add-notes");
+    assert_eq!(e["status"], "open");
+    assert_eq!(e["base"], json!({ "branch": "main", "commit": base }));
+    let a = &e["attempts"][0];
+    assert_eq!(a["branch"], "lexi/add-notes/claude-code");
+    assert_eq!(
+        (&a["commits"], &a["files"], &a["paths"], &a["status"]),
+        (&json!(1), &json!(1), &json!(["notes.txt"]), &json!("done")),
+        "{a}"
+    );
+    // Its worktree is in the repository's git folder, out of your way.
+    let wt = PathBuf::from(a["worktree"].as_str().unwrap());
+    assert!(same_dir(
+        wt.to_str().unwrap(),
+        &env.repo.join(".git/lexi/worktrees/add-notes/claude-code")
+    ));
+    assert!(env
+        .repo
+        .join(".git/lexi/efforts/add-notes/effort.json")
+        .exists());
+    let call = &lines(&env.agent_log)[0];
+    assert!(same_dir(call["cwd"].as_str().unwrap(), &wt), "{call}");
+    assert!(call["argv"].to_string().contains("acceptEdits"), "{call}");
+    let told = call["stdin"].as_str().unwrap();
+    assert!(
+        told.contains("Don't push") && told.contains("lexi/add-notes/claude-code"),
+        "{told}"
+    );
+    // Your working copy and branch are as they were.
+    assert_eq!(git(&env.repo, &["status", "--porcelain"]), "");
+    assert_eq!(git(&env.repo, &["rev-parse", "HEAD"]), base);
+    assert_eq!(git(&env.repo, &["symbolic-ref", "--short", "HEAD"]), "main");
+    // Lexi's commit says where it came from.
+    let msg = git(
+        &env.repo,
+        &[
+            "log",
+            "-1",
+            "--format=%an%n%B",
+            "lexi/add-notes/claude-code",
+        ],
+    );
+    assert!(msg.starts_with("Lexi\nturn 1: Add notes\n"), "{msg}");
+    for t in [
+        "Lexi-Effort: add-notes",
+        "Lexi-Agent: claude-code",
+        "Lexi-Round: 1",
+    ] {
+        assert!(msg.contains(t), "{msg}");
+    }
+    let list = ok(&env, &["effort", "list"]).await;
+    assert_eq!(list[0]["name"], "add-notes");
+
+    // More: the agent commits this one itself; the turn's diff has it.
+    let e = ok(
+        &env,
+        &[
+            "effort",
+            "continue",
+            "More\nWRITE more.txt again\nCOMMIT add more.txt",
+        ],
+    )
+    .await;
+    let a = &e["attempts"][0];
+    assert_eq!(
+        (&a["commits"], &a["files"], &a["turns"]),
+        (&json!(2), &json!(2), &json!(2)),
+        "{a}"
+    );
+    let task = ok(
+        &env,
+        &["agents", "tasks", "show", a["task"].as_str().unwrap()],
+    )
+    .await;
+    let t2 = &task["turns"][1];
+    assert_eq!(t2["diff"]["paths"], json!(["more.txt"]), "{t2}");
+    assert_eq!(
+        git(
+            &env.repo,
+            &["log", "-1", "--format=%an %s", "lexi/add-notes/claude-code"]
+        ),
+        "Agent add more.txt"
+    );
+
+    // Ship: say what it'd do; ask first; then push and open the PR.
+    let plan = ok(&env, &["effort", "ship", "--dry-run"]).await;
+    assert_eq!(
+        (
+            &plan["branch"],
+            &plan["base"],
+            &plan["pr"],
+            &plan["files"],
+            &plan["commits"]
+        ),
+        (
+            &json!("add-notes"),
+            &json!("main"),
+            &json!("new"),
+            &json!(2),
+            &json!(2)
+        ),
+        "{plan}"
+    );
+    assert!(!remote_has(&env, "add-notes"));
+    let e = fails(&env, &["effort", "ship"]).await;
+    assert!(e.contains("pass --yes"), "{e}");
+    assert!(!remote_has(&env, "add-notes"));
+
+    let r = ok(&env, &["effort", "ship", "--yes"]).await;
+    assert_eq!(
+        r["pr"],
+        json!({ "url": "https://github.com/o/r/pull/7", "number": 7 })
+    );
+    assert!(remote_has(&env, "add-notes"));
+    // One commit, by you, on the base, with the agent as co-author.
+    let shipped = git(
+        &env.remote,
+        &["log", "-1", "--format=%an <%ae>%n%P%n%B", "add-notes"],
+    );
+    assert!(
+        shipped.starts_with(&format!("You <you@example.com>\n{base}\nAdd notes\n")),
+        "{shipped}"
+    );
+    for t in [
+        "Co-authored-by: Claude <noreply@anthropic.com>",
+        "Lexi-Effort: add-notes",
+    ] {
+        assert!(shipped.contains(t), "{shipped}");
+    }
+    assert_eq!(
+        git(&env.remote, &["rev-parse", "add-notes^{tree}"]),
+        git(
+            &env.repo,
+            &["rev-parse", "lexi/add-notes/claude-code^{tree}"]
+        )
+    );
+    let gh = lines(&env.gh_log);
+    assert_eq!(gh.len(), 1);
+    let argv = gh[0]["argv"].to_string();
+    for w in [
+        r#""--base","main""#,
+        r#""--head","add-notes""#,
+        r#""--title","Add notes""#,
+    ] {
+        assert!(argv.contains(w), "{argv}");
+    }
+    let body = gh[0]["body"].as_str().unwrap();
+    assert!(
+        body.contains("WRITE notes.txt hello") && body.contains("Made with Lexi"),
+        "{body}"
+    );
+    assert!(same_dir(gh[0]["cwd"].as_str().unwrap(), &env.repo));
+    assert_eq!(ok(&env, &["effort", "show"]).await["status"], "shipped");
+    let e = fails(&env, &["effort", "ship", "--yes"]).await;
+    assert!(e.contains("nothing new to ship"), "{e}");
+
+    // A review round: another turn, shipped as a commit on top.
+    ok(
+        &env,
+        &["effort", "continue", "Fix the typo\nWRITE fix.txt x"],
+    )
+    .await;
+    let r = ok(&env, &["effort", "ship", "--yes"]).await;
+    assert_eq!(
+        (&r["files"], &r["pr"]["number"]),
+        (&json!(1), &json!(7)),
+        "{r}"
+    );
+    let log = git(
+        &env.remote,
+        &["log", "--format=%s", &format!("{base}..add-notes")],
+    );
+    assert_eq!(log, "Fix the typo\nAdd notes");
+    assert_eq!(lines(&env.gh_log).len(), 1, "the PR is updated by the push");
+    assert_eq!(git(&env.repo, &["status", "--porcelain"]), "");
+
+    // An attempt's task goes with its effort, not on its own.
+    let task_id = ok(&env, &["effort", "show"]).await["attempts"][0]["task"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let e = fails(&env, &["agents", "tasks", "rm", &task_id]).await;
+    assert!(e.contains("attempt of the effort add-notes"), "{e}");
+
+    // Close: worktree and lexi/ branches go; the PR's branch stays.
+    let e = ok(&env, &["effort", "close"]).await;
+    assert_eq!(e["status"], "closed");
+    assert!(!wt.exists());
+    assert_eq!(git(&env.repo, &["branch", "--list", "lexi/*"]), "");
+    assert!(!git(&env.repo, &["branch", "--list", "add-notes"]).is_empty());
+    let err = fails(&env, &["effort", "continue", "-e", "add-notes", "More"]).await;
+    assert!(err.contains("is closed"), "{err}");
+
+    // Delete: the record and its task.
+    ok(&env, &["effort", "rm", "add-notes"]).await;
+    assert!(!env.repo.join(".git/lexi/efforts/add-notes").exists());
+    assert!(fails(&env, &["agents", "tasks", "show", &task_id])
+        .await
+        .contains("no task"));
+    assert_eq!(ok(&env, &["effort", "list"]).await, json!([]));
+}
+
+#[tokio::test]
+async fn shipping_keeps_commits_retries_the_pull_request_and_stops_safely() {
+    let env = setup();
+    let goal = "Add a\nWRITE a.txt one";
+
+    // Nothing to ship until the agent has changed something.
+    ok(&env, &["effort", "start", "Just look", "--yes"]).await;
+    let e = fails(&env, &["effort", "ship", "--yes"]).await;
+    assert!(e.contains("hasn't changed anything"), "{e}");
+    let e = fails(&env, &["effort", "start", "x", "--base", "nope"]).await;
+    assert!(e.contains("no branch nope"), "{e}");
+    // Closing what was never shipped asks first.
+    let e = fails(&env, &["effort", "close"]).await;
+    assert!(e.contains("pass --yes"), "{e}");
+    ok(
+        &env,
+        &[
+            "effort",
+            "close",
+            "--yes",
+            "--keep",
+            "lexi/just-look/claude-code",
+        ],
+    )
+    .await;
+    assert!(!git(
+        &env.repo,
+        &["branch", "--list", "lexi/just-look/claude-code"]
+    )
+    .is_empty());
+
+    // Its commits as they are, pushed without a PR.
+    let e = ok(&env, &["effort", "start", goal, "--yes"]).await;
+    assert_eq!(e["name"], "add-a");
+    let head = e["attempts"][0]["head"].as_str().unwrap().to_string();
+    let r = ok(
+        &env,
+        &["effort", "ship", "--keep-commits", "--no-pr", "--yes"],
+    )
+    .await;
+    assert_eq!(r["pr"], Value::Null);
+    assert_eq!(git(&env.remote, &["rev-parse", "add-a"]), head);
+    assert!(lines(&env.gh_log).is_empty());
+    // A later squashed ship still adds to it.
+    ok(&env, &["effort", "continue", "Two\nWRITE b.txt two"]).await;
+    ok(&env, &["effort", "ship", "--no-pr", "--yes"]).await;
+    assert_eq!(
+        git(&env.remote, &["rev-parse", "add-a~1"]),
+        head,
+        "added on top"
+    );
+
+    // The pull request can fail to open (gh not signed in): the push stands,
+    // and shipping again opens it.
+    ok(
+        &env,
+        &["effort", "start", "Add c\nWRITE c.txt three", "--yes"],
+    )
+    .await;
+    let (good, r) = any_with(&env, &["effort", "ship", "--yes"], &[("FAKE_GH_FAIL", "1")]).await;
+    assert!(good, "{r}");
+    assert_eq!(r["pr"], Value::Null);
+    assert!(
+        r["warnings"][0].as_str().unwrap().contains("gh auth login"),
+        "{r}"
+    );
+    assert!(remote_has(&env, "add-c"));
+    let pushed = git(&env.remote, &["rev-parse", "add-c"]);
+    let r = ok(&env, &["effort", "ship", "--yes"]).await;
+    assert_eq!(r["pr"]["number"], 7, "{r}");
+    assert_eq!(git(&env.remote, &["rev-parse", "add-c"]), pushed);
+    assert_eq!(ok(&env, &["effort", "list"]).await[0]["pr"]["number"], 7);
+
+    // A branch of yours with the effort's name is never touched.
+    git(&env.repo, &["branch", "add-d"]);
+    ok(
+        &env,
+        &["effort", "start", "Add d\nWRITE d.txt four", "--yes"],
+    )
+    .await;
+    let e = ok(&env, &["effort", "show"]).await;
+    assert_eq!(e["name"], "add-d-2", "the name avoids your branch");
+    git(&env.repo, &["branch", "add-d-2"]);
+    let e = fails(&env, &["effort", "ship", "--yes"]).await;
+    assert!(e.contains("already a branch add-d-2"), "{e}");
+    let r = ok(
+        &env,
+        &["effort", "ship", "--yes", "--no-pr", "--branch", "d-work"],
+    )
+    .await;
+    assert_eq!(r["branch"], "d-work");
+    assert!(remote_has(&env, "d-work"));
+    assert_eq!(
+        git(&env.repo, &["rev-parse", "add-d-2"]),
+        git(&env.repo, &["rev-parse", "main"])
+    );
+}

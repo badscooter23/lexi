@@ -5,6 +5,9 @@
 name: claude-code
 title: Claude Code
 description: "Claude Code, headless (claude -p): a coding agent"
+# Named in a shipped pull request's squashed commit as a co-author
+# (Co-authored-by; docs/efforts-design.md §4.3), as Claude Code signs its own.
+co_author: "Claude <noreply@anthropic.com>"
 kind: exec
 command:
   - claude

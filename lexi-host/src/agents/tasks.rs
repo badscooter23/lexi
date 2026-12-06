@@ -18,6 +18,10 @@ use crate::{config, HostError};
 /// them all): starting one removes the least recently used past it.
 pub const DEFAULT_AGENT_TASKS_KEEP: u64 = 50;
 
+/// What an agent is told the first time it works on an effort's attempt
+/// (`docs/efforts-design.md` §4.4): `{branch}` is its branch.
+const EFFORT_NOTE: &str = "[You're working in a git worktree of this repository, on the branch {branch}, for a change that will become one pull request. Commit as you like. Don't push, open or update pull requests, or switch branches: Lexi publishes the result, once it's been chosen.]";
+
 /// What an agent is told the first time it runs in a task's own folder.
 const OWN_FOLDER_NOTE: &str = "[Your current folder is empty and yours to work in. Any files you make for your answer (pictures as PNG, JPEG, GIF, WebP or SVG) go there: they're returned with your answer.]";
 
@@ -64,6 +68,27 @@ fn slots() -> &'static tokio::sync::Semaphore {
 /// thread, billing, model, cost_usd?, cost_total?, usage, stats, request:
 /// {argv, workdir}, warnings?}`. A turn that fails is kept, with `error`.
 pub async fn run_task<F: FnMut(AgentEvent)>(spec: &Value, on_event: F) -> Result<Value, HostError> {
+    start_task(spec, None, on_event).await
+}
+
+/// Where an effort's attempt works (`lexi_host::efforts`): its worktree and
+/// branch, made from `base` in `repo`.
+pub(crate) struct EffortCopy {
+    pub effort: String,
+    pub round: u64,
+    pub repo: PathBuf,
+    pub base: String,
+    pub worktree: PathBuf,
+    pub branch: String,
+}
+
+/// [`run_task`], or an effort's attempt: a copy at the effort's worktree
+/// and branch (the repository's trust was checked by the effort).
+pub(crate) async fn start_task<F: FnMut(AgentEvent)>(
+    spec: &Value,
+    effort: Option<EffortCopy>,
+    on_event: F,
+) -> Result<Value, HostError> {
     let name = spec["agent"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -74,8 +99,20 @@ pub async fn run_task<F: FnMut(AgentEvent)>(spec: &Value, on_event: F) -> Result
     }
     let (entry, d) = agent(name)?;
     let id = new_id();
-    let folder = match spec["folder"].as_str().filter(|s| !s.trim().is_empty()) {
-        Some(p) => {
+    let folder = match (
+        &effort,
+        spec["folder"].as_str().filter(|s| !s.trim().is_empty()),
+    ) {
+        (Some(e), _) => json!({
+            "kind": "copy",
+            "path": e.repo.to_string_lossy(),
+            "repo": e.repo.to_string_lossy(),
+            "prefix": "",
+            "base": e.base,
+            "worktree": e.worktree.to_string_lossy(),
+            "branch": e.branch,
+        }),
+        (None, Some(p)) => {
             let p = expand_home(p.trim());
             let real = real_path(&p)
                 .map_err(|_| HostError::Invalid(format!("{} isn't a folder", p.display())))?;
@@ -118,7 +155,7 @@ pub async fn run_task<F: FnMut(AgentEvent)>(spec: &Value, on_event: F) -> Result
                 }
             }
         }
-        None => json!({
+        (None, None) => json!({
             "kind": "own",
             "path": task_dir(&id)?.join("own").to_string_lossy(),
         }),
@@ -158,6 +195,9 @@ pub async fn run_task<F: FnMut(AgentEvent)>(spec: &Value, on_event: F) -> Result
         if let Some(v) = spec[k].as_str().filter(|s| !s.is_empty()) {
             task[k] = Value::from(v);
         }
+    }
+    if let Some(e) = &effort {
+        task["effort"] = json!({ "name": e.effort, "round": e.round });
     }
     apply_retention(&id);
     run_turn(&mut task, prompt, on_event).await?;
@@ -302,8 +342,24 @@ async fn run_turn<F: FnMut(AgentEvent)>(
         .map(String::from);
     let message = if own && thread.is_none() {
         format!("{OWN_FOLDER_NOTE}\n\n{prompt}")
+    } else if task["effort"].is_object() && thread.is_none() {
+        let note = EFFORT_NOTE.replace(
+            "{branch}",
+            task["folder"]["branch"].as_str().unwrap_or_default(),
+        );
+        format!("{note}\n\n{prompt}")
     } else {
         prompt.to_string()
+    };
+    // Where its copy was before the turn: what the turn's diff starts from
+    // (the agent may commit on its own).
+    let head_before = if copy {
+        let wt = PathBuf::from(task["folder"]["worktree"].as_str().unwrap_or_default());
+        crate::git::run(&wt, &["rev-parse", "HEAD"])
+            .map(|h| h.trim().to_string())
+            .ok()
+    } else {
+        None
     };
     let mut settings = entry["settings"].as_object().cloned().unwrap_or_default();
     for (k, v) in task["settings"].as_object().cloned().unwrap_or_default() {
@@ -450,7 +506,8 @@ async fn run_turn<F: FnMut(AgentEvent)>(
         // What it changed in its copy (a failed run's too), committed there
         // and saved as a diff.
         let wt = PathBuf::from(task["folder"]["worktree"].as_str().unwrap_or_default());
-        match save_changes(&wt, &files_dir, n, &name) {
+        let message = commit_message(task, n, prompt, model.as_deref());
+        match save_changes(&wt, &files_dir, n, &message, head_before.as_deref()) {
             Ok(Some(diff)) => turn["diff"] = diff,
             Ok(None) => {}
             Err(e) => warnings.push(format!("couldn't save its changes: {e}")),
@@ -516,6 +573,7 @@ pub fn list_tasks() -> Result<Vec<Value>, HostError> {
                 "updated": t["updated"],
                 "turns": turns.len(),
                 "folder": t["folder"],
+                "effort": t["effort"]["name"],
                 "status": turns.last().map(|x| x["status"].clone()).unwrap_or(Value::Null),
                 "size": dir_size(&e.path()),
             }))
@@ -543,8 +601,13 @@ pub fn remove_tasks(
     let all = list_tasks()?;
     for id in ids {
         task_dir(id)?;
-        if !all.iter().any(|t| t["id"] == id.as_str()) {
+        let Some(t) = all.iter().find(|t| t["id"] == id.as_str()) else {
             return Err(HostError::Invalid(format!("no task {id:?}")));
+        };
+        if let Some(e) = t["effort"].as_str() {
+            return Err(HostError::Invalid(format!(
+                "task {id} is an attempt of the effort {e}: it goes when the effort does (lexi effort rm {e})"
+            )));
         }
     }
     let before = older_than.map(cutoff).transpose()?;
@@ -552,9 +615,10 @@ pub fn remove_tasks(
         .iter()
         .filter(|t| {
             ids.iter().any(|x| t["id"] == x.as_str())
-                || before
-                    .as_deref()
-                    .is_some_and(|b| t["updated"].as_str().is_some_and(|u| u < b))
+                || t["effort"].is_null()
+                    && before
+                        .as_deref()
+                        .is_some_and(|b| t["updated"].as_str().is_some_and(|u| u < b))
         })
         .collect();
     if !dry_run {
@@ -588,20 +652,72 @@ pub(crate) fn delete_task(id: &str) -> Result<(), HostError> {
     Ok(())
 }
 
-/// After a turn in a copy: commit what the agent changed in its worktree
-/// (`lexi: turn N (agent)`) and save the diff as `files/t<N>.diff` —
-/// `{path, files, insertions, deletions, paths, commit, parent}`, or None
-/// when nothing changed.
+/// The commit Lexi makes at the end of turn `n` in a copy: `lexi: turn N
+/// (agent)`; in an effort's attempt, `turn N: <the prompt's first line>`
+/// with trailers saying where it came from (`docs/efforts-design.md` §4.3).
+fn commit_message(task: &Value, n: usize, prompt: &str, model: Option<&str>) -> String {
+    let agent = task["agent"].as_str().unwrap_or_default();
+    let Some(effort) = task["effort"]["name"].as_str() else {
+        return format!("lexi: turn {n} ({agent})");
+    };
+    let first: String = prompt
+        .trim()
+        .lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take(64)
+        .collect();
+    let mut m = format!("turn {n}: {first}\n\nLexi-Effort: {effort}\nLexi-Agent: {agent}\n");
+    if let Some(model) = model {
+        m.push_str(&format!("Lexi-Model: {model}\n"));
+    }
+    m.push_str(&format!(
+        "Lexi-Round: {}\n",
+        task["effort"]["round"].as_u64().unwrap_or(1)
+    ));
+    m
+}
+
+/// Delete a task's record only (an effort's attempt, whose worktree and
+/// branch the effort looks after).
+pub(crate) fn forget_task(id: &str) -> Result<(), HostError> {
+    let dir = task_dir(id)?;
+    if dir.exists() {
+        std::fs::remove_dir_all(dir)?;
+    }
+    Ok(())
+}
+
+/// After a turn in a copy: commit what the agent left uncommitted in its
+/// worktree (as `message`) and save what the turn changed — from `before`,
+/// where the worktree was when it started (the agent may have committed
+/// too), else the commit's parent — as `files/t<N>.diff`: `{path, files,
+/// insertions, deletions, paths, commit, parent, commits}`, or None when
+/// nothing changed.
 fn save_changes(
     wt: &Path,
     files_dir: &Path,
     n: usize,
-    agent: &str,
+    message: &str,
+    before: Option<&str>,
 ) -> Result<Option<Value>, String> {
-    let Some((commit, parent)) = crate::git::commit_all(wt, &format!("lexi: turn {n} ({agent})"))?
-    else {
-        return Ok(None);
+    let made = crate::git::commit_all(wt, message)?;
+    let commit = crate::git::run(wt, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_string();
+    let parent = match (before, made) {
+        (Some(b), _) => b.to_string(),
+        (None, Some((_, p))) => p,
+        (None, None) => return Ok(None),
     };
+    if commit == parent {
+        return Ok(None);
+    }
+    let commits = crate::git::run(wt, &["rev-list", "--count", &format!("{parent}..{commit}")])?
+        .trim()
+        .parse::<u64>()
+        .unwrap_or(1);
     let diff = crate::git::run(wt, &["diff", "--binary", "--no-renames", &parent, &commit])?;
     let stat = crate::git::run(wt, &["diff", "--numstat", "--no-renames", &parent, &commit])?;
     let (paths, ins, del) = crate::git::numstat(&stat);
@@ -616,6 +732,7 @@ fn save_changes(
         "paths": paths,
         "commit": commit,
         "parent": parent,
+        "commits": commits,
     })))
 }
 
@@ -726,7 +843,12 @@ fn apply_retention(except: &str) {
     if keep == 0 {
         return;
     }
-    let all = list_tasks().unwrap_or_default();
+    // An effort's attempts stay as long as the effort does.
+    let all: Vec<Value> = list_tasks()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| t["effort"].is_null())
+        .collect();
     // The new task isn't saved yet: it takes one of the places.
     for t in all.iter().skip(keep.saturating_sub(1)) {
         if let Some(id) = t["id"].as_str().filter(|i| *i != except) {

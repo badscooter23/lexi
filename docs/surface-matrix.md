@@ -82,6 +82,11 @@ not enforced). The wheel's engine functions (`lexi.compose_request_body`, …) w
 | Give the same task to several agents, and have a model judge them | `compare_agents`, `judge_comparison` | `agents compare`, `agents judge` | `lexi.agents.compare`, `lexi.agents.judge` | — |
 | List / show / delete comparisons | `list_comparisons`, `get_comparison`, `latest_comparison_id`, `remove_comparisons` | `agents comparisons list`, `agents comparisons show`, `agents comparisons rm` | `lexi.agents.comparisons`, `lexi.agents.comparison`, `lexi.agents.remove_comparisons` | — |
 | The folders of yours agents may work in | `trusted_folders`, `is_trusted`, `trust_folder`, `untrust_folder` | `agents trusted`, `agents trust`, `agents untrust` | `lexi.agents.trusted`, `lexi.agents.is_trusted`, `lexi.agents.trust`, `lexi.agents.untrust` | — |
+| Start an effort: one change in a git repository of yours, made by an agent in its own worktree and branch (`docs/efforts-design.md`), and run its attempt | `start_effort`, `implement` | `effort start`, `effort implement` | `lexi.efforts.start`, `lexi.efforts.implement` | — |
+| Give an effort's agent more to do (its own conversation, in its worktree) | `continue_attempt` | `effort continue` | `lexi.efforts.continue_attempt` | — |
+| List / show a repository's efforts | `list_efforts`, `get_effort` | `effort list`, `effort show` | `lexi.efforts.list`, `lexi.efforts.show` | — |
+| Ship an effort: push its result as a pull request's branch and open the pull request | `ship` | `effort ship` | `lexi.efforts.ship` | — |
+| Close an effort (its worktrees and branches go), or delete its record | `close_effort`, `remove_efforts` | `effort close`, `effort rm` | `lexi.efforts.close`, `lexi.efforts.remove` | — |
 | List prompts | `load_prompts`, `prompt_summaries` | `prompts list` | `lexi.prompts.list`, `lexi.prompts.get` | Prompts |
 | Save / remove / activate prompts | `save_prompt`, `delete_prompt`, `set_active_prompt`, `update_prompt` | `prompts set`, `prompts rm`, `prompts activate` | `lexi.prompts.save`, `lexi.prompts.remove`, `lexi.prompts.activate` | Prompts |
 | List / show API definitions | `list_api_defs`, `load_api_raw`, `embedded_api_names`, `api_summaries` | `api list`, `api show` | `lexi.apis.list`, `lexi.apis.show` | API definitions |

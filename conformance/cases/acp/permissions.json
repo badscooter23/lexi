@@ -1,6 +1,6 @@
 {
   "name": "permissions",
-  "description": "How Lexi answers session/request_permission by the task's access: reading is allowed; changes only with write access and only inside the task's folder; commands only in a copy (a git worktree); other tools are refused. The first allow_* or reject_* option is chosen; none fitting is 'cancelled'.",
+  "description": "How Lexi answers session/request_permission by the task's access: reading is allowed; changes only with write access and only inside the task's folder; commands only in a copy (a git worktree), and never ones that publish (git push, gh pr create…: only Lexi pushes); other tools are refused. The first allow_* or reject_* option is chosen; none fitting is 'cancelled'.",
   "permissions": [
     {
       "request": {
@@ -412,6 +412,128 @@
           "outcome": {
             "outcome": "selected",
             "optionId": "allow"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "access": "copy",
+        "folder": "/w/own",
+        "tool_call": {
+          "kind": "execute",
+          "title": "Run git push",
+          "rawInput": {
+            "command": "git push -u origin HEAD"
+          }
+        },
+        "options": [
+          {
+            "optionId": "allow",
+            "name": "Allow",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "always",
+            "name": "Always",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "reject",
+            "name": "Reject",
+            "kind": "reject_once"
+          }
+        ]
+      },
+      "expect": {
+        "allowed": false,
+        "reason": "it would publish (git push, gh): only Lexi pushes",
+        "response": {
+          "outcome": {
+            "outcome": "selected",
+            "optionId": "reject"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "access": "copy",
+        "folder": "/w/own",
+        "tool_call": {
+          "kind": "execute",
+          "title": "gh pr view 3"
+        },
+        "options": [
+          {
+            "optionId": "allow",
+            "name": "Allow",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "always",
+            "name": "Always",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "reject",
+            "name": "Reject",
+            "kind": "reject_once"
+          }
+        ]
+      },
+      "expect": {
+        "allowed": true,
+        "reason": "it runs in the task's copy",
+        "response": {
+          "outcome": {
+            "outcome": "selected",
+            "optionId": "allow"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "access": "copy",
+        "folder": "/w/own",
+        "tool_call": {
+          "kind": "execute",
+          "title": "Run a command",
+          "rawInput": {
+            "command": [
+              "gh",
+              "pr",
+              "create",
+              "--fill"
+            ]
+          }
+        },
+        "options": [
+          {
+            "optionId": "allow",
+            "name": "Allow",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "always",
+            "name": "Always",
+            "kind": "allow_always"
+          },
+          {
+            "optionId": "reject",
+            "name": "Reject",
+            "kind": "reject_once"
+          }
+        ]
+      },
+      "expect": {
+        "allowed": false,
+        "reason": "it would publish (git push, gh): only Lexi pushes",
+        "response": {
+          "outcome": {
+            "outcome": "selected",
+            "optionId": "reject"
           }
         }
       }

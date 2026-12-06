@@ -1,6 +1,6 @@
 # Efforts: Several Agents on One Change, with Git — Design
 
-**Status:** proposed · 2026-12-05 · the answers in §11 are proposals
+**Status:** accepted · 2026-12-05 · E1 built (§10): `lexi_host::efforts`, `lexi effort …`, `lexi.efforts`
 **Builds on:**
 - [agent-abstraction.md](agent-abstraction.md): agents, drivers, tasks, git worktree copies, Apply, comparisons with a judge, trust;
 - [coding-app-design.md](coding-app-design.md): Lexi Code;
@@ -131,16 +131,16 @@ Every branch Lexi makes starts with a prefix (`lexi/` by default):
   - Trailers record the source: `Lexi-Effort`, `Lexi-Agent`, `Lexi-Model`, `Lexi-Round`.
 - **On the PR branch,** at ship time, you choose how it looks (§11.3, proposed: squash):
   - the result's commits as they are;
-  - or squashed into one commit authored by you, with `Co-authored-by:` trailers naming the agents whose work is in it.
+  - or squashed into one commit authored by you, with `Co-authored-by:` trailers naming the agents whose work is in it (a driver's `co_author`, e.g. Claude Code's `Claude <noreply@anthropic.com>`), and `Lexi-Effort` / `Lexi-Agent` trailers.
 
-  Your hooks run on that commit, because it's your branch.
+  The squashed commit is made with `git commit-tree` (the result's tree on the PR branch's last commit), as you: your name and address, with no checkout. Your commit hooks don't run on it; your pre-push hook does, when Lexi pushes. Shipping again adds one commit per ship, for what changed since the last one.
 
 ### 4.4 What agents may do
 
 - **Agents work only in their own worktree,** on their own branch. Commits there are fine.
 - **They must not push or open PRs.** N agents would race to update the same PR, and only the converged result should be published.
   - Lexi tells them so in the task's instructions.
-  - On ACP agents, Lexi refuses `execute` requests whose command pushes (`git push`, `gh pr …`).
+  - On ACP agents, Lexi refuses `execute` requests whose command publishes (`git push`, and `gh pr|release|repo|issue` commands other than `view`, `list`, `diff`, `status`, `checks` and `download`; `gh api` with a method or fields), in any copy.
   - On exec drivers, it relies on their sandbox: Codex's `workspace-write` has no network by default, and Claude Code's `acceptEdits` refuses commands.
 - **Reading the rest of the repository** (other branches, history) is fine.
 
@@ -150,7 +150,9 @@ Lexi **does**:
 - make branches under its prefix, and worktrees under `.git/lexi/`;
 - commit on its own branches;
 - fetch, so it can start from or update a PR;
-- push the result branch and open or update the PR, when you confirm it.
+- push the result branch and open or update the PR, when you confirm it (`gh pr create`; `gh_command` in config.json names another command).
+
+Before it moves the PR branch, Lexi checks that the branch is where it left it, and that no worktree (your working copy included) has it checked out. A branch of yours with the effort's name is never used: the effort gets another name, or the ship another branch (`--branch`).
 
 Lexi **never**:
 - commits to, rebases, resets or deletes a branch of yours (the base, `main`, or a branch you made), except the PR branch it shipped, and then only by adding commits;
@@ -268,6 +270,8 @@ This replaces the coding-app design's projects (its C2).
 | **C2–C4** | Lexi Code, alongside E1–E5: repositories, the effort view and its steps, as each step lands |
 
 E1 alone is already a usable "one agent → PR" flow. Each later step adds to it.
+
+**E1 as built:** `effort start` (goal, `--base`, `--agent`, `--model`, `--key`, `--set`, `--system`; it runs the attempt unless `--no-run`), `implement`, `continue`, `show`, `list`, `ship` (`--dry-run`, `--keep-commits`, `--title`, `--body`, `--branch`, `--remote`, `--no-pr`, `--draft`; asks unless `--yes`), `close` (`--keep BRANCH`; asks when nothing was shipped), `rm`. Starting from an existing PR (§4.8), `.lexi.yaml`'s `check` and `judge`, and fetching before starting come with E2. An attempt is an agent task (`agents tasks show`), kept as long as its effort: `agent_tasks_keep` doesn't count it, and `agents tasks rm` refuses it.
 
 ## 11. Decisions (proposed answers)
 

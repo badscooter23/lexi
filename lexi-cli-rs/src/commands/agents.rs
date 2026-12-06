@@ -8,6 +8,7 @@ use crate::cli::{AgentFlags, AgentsCmd, ComparisonsCmd, TasksCmd};
 use crate::output::{dim, scalar, table, Io, EXIT_FAILURE, EXIT_OK};
 
 use lexi_host::agents::{self, AgentEvent};
+use lexi_host::efforts;
 
 pub(crate) async fn run(io: &mut Io<'_>, cmd: AgentsCmd) -> u8 {
     match cmd {
@@ -291,7 +292,12 @@ pub(crate) async fn run(io: &mut Io<'_>, cmd: AgentsCmd) -> u8 {
 
 /// Before a task in a folder of yours: whether to trust it now (asking,
 /// once per folder). `Ok(true)`: trust it with this task.
-fn ensure_trust(io: &mut Io<'_>, folder: Option<&str>, yes: bool, copy: bool) -> Result<bool, u8> {
+pub(crate) fn ensure_trust(
+    io: &mut Io<'_>,
+    folder: Option<&str>,
+    yes: bool,
+    copy: bool,
+) -> Result<bool, u8> {
     let Some(folder) = folder else {
         return Ok(false);
     };
@@ -311,9 +317,21 @@ fn ensure_trust(io: &mut Io<'_>, folder: Option<&str>, yes: bool, copy: bool) ->
             "read it and run read-only commands there"
         }
     );
+    match ask(io, &question) {
+        Some(true) => Ok(true),
+        Some(false) => Err(io.fail(format!("Not allowed: agents won't work in {folder}."))),
+        None => Err(io.fail(format!(
+            "agents haven't been allowed to work in {folder} yet: pass --yes, or run lexi agents trust {folder}"
+        ))),
+    }
+}
+
+/// Ask a yes/no question (in the app's console, or on a terminal): None
+/// when there's no one to ask.
+pub(crate) fn ask(io: &mut Io<'_>, question: &str) -> Option<bool> {
     use std::io::IsTerminal;
     let answer = if io.input.is_some() {
-        io.read_text(&question).ok()
+        io.read_text(question).ok()
     } else if std::io::stdin().is_terminal() {
         let _ = write!(io.err, "{question}");
         let _ = io.err.flush();
@@ -322,17 +340,11 @@ fn ensure_trust(io: &mut Io<'_>, folder: Option<&str>, yes: bool, copy: bool) ->
     } else {
         None
     };
-    match answer.as_deref().map(|a| a.trim().to_ascii_lowercase()) {
-        Some(a) if a == "y" || a == "yes" => Ok(true),
-        Some(_) => Err(io.fail(format!("Not allowed: agents won't work in {folder}."))),
-        None => Err(io.fail(format!(
-            "agents haven't been allowed to work in {folder} yet: pass --yes, or run lexi agents trust {folder}"
-        ))),
-    }
+    answer.map(|a| matches!(a.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
 }
 
 /// `2 files, +41 −7`.
-fn diffstat(d: &Value) -> String {
+pub(crate) fn diffstat(d: &Value) -> String {
     let n = d["files"].as_u64().unwrap_or(0);
     format!(
         "{n} file{}, +{} −{}",
@@ -452,7 +464,7 @@ fn judgement_text(j: &Value) -> String {
     lines.join("\n")
 }
 
-async fn timed<F: std::future::Future<Output = u8>>(timeout: Option<u64>, fut: F) -> u8 {
+pub(crate) async fn timed<F: std::future::Future<Output = u8>>(timeout: Option<u64>, fut: F) -> u8 {
     match timeout {
         Some(secs) => lexi_host::with_request_timeout(secs, fut).await,
         None => fut.await,
@@ -460,7 +472,7 @@ async fn timed<F: std::future::Future<Output = u8>>(timeout: Option<u64>, fut: F
 }
 
 /// The prompt: the words, or stdin for `-`.
-fn prompt_of(io: &mut Io<'_>, text: &[String]) -> Result<String, u8> {
+pub(crate) fn prompt_of(io: &mut Io<'_>, text: &[String]) -> Result<String, u8> {
     let p = if text.len() == 1 && text[0] == "-" {
         io.read_text("Prompt: ")
             .map(|t| t.trim_end().to_string())
@@ -687,14 +699,22 @@ fn step_line(ev: &AgentEvent) -> Option<String> {
     }
 }
 
-enum Turn {
+pub(crate) enum Turn {
     New(Value),
     Continue(Option<String>, String),
+    /// An effort's attempt: its first turn (`prompt` None) or another.
+    Effort {
+        repo: String,
+        name: Option<String>,
+        agent: Option<String>,
+        prompt: Option<String>,
+    },
 }
 
 /// Run a turn, its steps on stderr and its answer on stdout as they come;
-/// then where its files are, and a line of stats.
-async fn run_turn(io: &mut Io<'_>, turn: Turn) -> u8 {
+/// then where its files are, and a line of stats. An effort's turn prints
+/// the effort's line too, and `--json` gives the effort.
+pub(crate) async fn run_turn(io: &mut Io<'_>, turn: Turn) -> u8 {
     let json_mode = io.json;
     let color = io.color;
     let result = {
@@ -735,13 +755,46 @@ async fn run_turn(io: &mut Io<'_>, turn: Turn) -> u8 {
             }
         };
         match turn {
-            Turn::New(spec) => agents::run_task(&spec, on_event).await,
-            Turn::Continue(id, prompt) => {
-                agents::continue_task(id.as_deref(), &prompt, on_event).await
+            Turn::New(spec) => agents::run_task(&spec, on_event).await.map(|t| (t, None)),
+            Turn::Continue(id, prompt) => agents::continue_task(id.as_deref(), &prompt, on_event)
+                .await
+                .map(|t| (t, None)),
+            Turn::Effort {
+                repo,
+                name,
+                agent,
+                prompt,
+            } => {
+                let e = match prompt {
+                    None => efforts::implement(&repo, name.as_deref(), on_event).await,
+                    Some(p) => {
+                        efforts::continue_attempt(
+                            &repo,
+                            name.as_deref(),
+                            agent.as_deref(),
+                            &p,
+                            on_event,
+                        )
+                        .await
+                    }
+                };
+                e.and_then(|e| {
+                    let a = e["attempts"]
+                        .as_array()
+                        .and_then(|list| {
+                            list.iter()
+                                .find(|a| agent.as_deref().is_some_and(|n| a["agent"] == n))
+                                .or(list.first())
+                        })
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    let t = agents::get_task(a["task"].as_str().unwrap_or_default())?;
+                    Ok((t, Some((e, a))))
+                })
             }
         }
     };
-    let task = match result {
+    let (task, effort) = match result {
         Ok(t) => t,
         Err(e) => return io.fail(e),
     };
@@ -751,7 +804,7 @@ async fn run_turn(io: &mut Io<'_>, turn: Turn) -> u8 {
         .cloned()
         .unwrap_or(Value::Null);
     if json_mode {
-        io.json_line(&task);
+        io.json_line(effort.as_ref().map_or(&task, |(e, _)| e));
     } else {
         let _ = writeln!(io.out);
         if let Some(e) = last["error"].as_str() {
@@ -765,7 +818,16 @@ async fn run_turn(io: &mut Io<'_>, turn: Turn) -> u8 {
                 scalar(f.get("path"))
             );
         }
-        if last["diff"].is_object() {
+        if let Some((_, a)) = &effort {
+            if last["diff"].is_object() {
+                let _ = writeln!(
+                    io.out,
+                    "[committed {} on {}]",
+                    diffstat(&last["diff"]),
+                    scalar(a.get("branch"))
+                );
+            }
+        } else if last["diff"].is_object() {
             let _ = writeln!(
                 io.out,
                 "[changed {} in its copy (the diff: {}); lexi agents tasks apply puts them in your folder]",
@@ -777,6 +839,22 @@ async fn run_turn(io: &mut Io<'_>, turn: Turn) -> u8 {
             let _ = writeln!(io.err, "warning: {}", scalar(Some(w)));
         }
         let _ = writeln!(io.err, "{}", dim(&turn_footer(&task, &last), color));
+        if let Some((e, a)) = &effort {
+            let _ = writeln!(
+                io.err,
+                "{}",
+                dim(
+                    &format!(
+                        "effort {} · {} · {} commit(s), {} in all · next: lexi effort ship (or effort continue \"…\")",
+                        scalar(e.get("name")),
+                        scalar(a.get("branch")),
+                        a["commits"].as_u64().unwrap_or(0),
+                        diffstat(a)
+                    ),
+                    color
+                )
+            );
+        }
     }
     if last["status"] == "done" {
         EXIT_OK

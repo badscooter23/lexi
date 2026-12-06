@@ -722,6 +722,113 @@ The folders agents may work in
 lexi agents trusted
 ```
 
+## `effort`
+
+Efforts: one change in a git repository of yours, made by a coding agent in its own worktree and shipped as one pull request (docs/efforts-design.md)
+
+#### `effort start`
+
+Start an effort, and run its agent on the goal in a worktree of its own, on its own branch (lexi/NAME/AGENT). Your working copy isn't touched
+
+```
+lexi effort start [OPTIONS] <GOAL>...
+```
+
+- `<TEXT>` — The change you want (`-` reads it from stdin)
+- `--base` — The branch it starts from, and the pull request goes into (default: the remote's default branch, else main or master)
+- `--agent` — The agent (default: the first in .lexi.yaml's agents, else claude-code)
+- `--model` — The model, instead of the agent's
+- `--key` — A provider key to bill instead of the agent's billing (`anthropic#work`)
+- `--set` — A setting for the agent (`--set effort=high`)
+- `--system` — Instructions added to the agent's own
+- `-y, --yes` — Let agents work in the repository without asking (once; it's remembered: lexi agents trusted)
+- `--no-run` — Only make the effort: run it later with `effort implement`
+- `--timeout` — The longest the agent may go without printing anything, in seconds (0 = no limit)
+
+#### `effort implement`
+
+Run an effort's attempt that hasn't started (after `start --no-run`)
+
+```
+lexi effort implement [OPTIONS]
+```
+
+- `-e, --effort` — The effort (default: the most recently used open one)
+- `--timeout` — The longest the agent may go without printing anything, in seconds (0 = no limit)
+
+#### `effort continue`
+
+Give an effort's agent more to do: it picks up its own conversation, in its worktree
+
+```
+lexi effort continue [OPTIONS] <PROMPT>...
+```
+
+- `<TEXT>` — What to do next (`-` reads it from stdin)
+- `-e, --effort` — The effort (default: the most recently used open one)
+- `--agent` — The attempt's agent (default: the only one)
+- `--timeout` — The longest the agent may go without printing anything, in seconds (0 = no limit)
+
+#### `effort list`
+
+The repository's efforts, most recently used first
+
+```
+lexi effort list
+```
+
+#### `effort show`
+
+An effort: its goal, base, attempt (branch, commits, changes) and what's been shipped
+
+```
+lexi effort show [NAME]
+```
+
+- `<NAME>` — The effort (default: the most recently used open one)
+
+#### `effort ship`
+
+Push the effort's result as a pull request's branch and open the pull request (asks first; shipping again adds commits, never forced)
+
+```
+lexi effort ship [OPTIONS]
+```
+
+- `-e, --effort` — The effort (default: the most recently used open one)
+- `--agent` — The attempt's agent (default: the only one)
+- `--keep-commits` — Keep the attempt's commits as they are, instead of one commit by you with the agent as co-author
+- `--title` — The pull request's title (default: the goal's first line)
+- `--body` — The pull request's description (default: the goal, and how it was made)
+- `--branch` — The pull request's branch, the first time (default: the effort's name)
+- `--remote` — Where to push (default: origin)
+- `--no-pr` — Push only: don't open a pull request
+- `--draft` — Open the pull request as a draft
+- `--dry-run` — Only say what it would do
+- `-y, --yes` — Don't ask first
+
+#### `effort close`
+
+Close an effort: remove its worktrees and its lexi/… branches (the pull request's branch stays, and so does the record)
+
+```
+lexi effort close [OPTIONS] [NAME]
+```
+
+- `<NAME>` — The effort (default: the most recently used open one)
+- `--keep` — Keep this branch of the effort's
+- `-y, --yes` — Don't ask first (when nothing of it has been shipped)
+
+#### `effort rm`
+
+Delete efforts' records and their agents' tasks (closing them first)
+
+```
+lexi effort rm <NAMES>...
+```
+
+- `<NAMES>` — The efforts
+
 ## `prompts`
 
 Manage saved prompts

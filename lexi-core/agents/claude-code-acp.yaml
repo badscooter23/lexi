@@ -5,6 +5,9 @@
 name: claude-code-acp
 title: Claude Code (ACP)
 description: "Claude Code over ACP (the claude-agent-acp adapter)"
+# Named in a shipped pull request's squashed commit as a co-author
+# (Co-authored-by; docs/efforts-design.md §4.3), as Claude Code signs its own.
+co_author: "Claude <noreply@anthropic.com>"
 kind: acp
 command: [claude-agent-acp]
 # The session mode for the task's access, when the agent offers it.

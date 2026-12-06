@@ -31,6 +31,7 @@ pub use tasks::{
     apply_task, continue_task, get_task, latest_task_id, list_tasks, remove_tasks, run_task,
     DEFAULT_AGENT_TASKS_KEEP,
 };
+pub(crate) use tasks::{expand_home, forget_task, real_path, start_task, EffortCopy};
 
 /// The shipped drivers (always win over a driver file of the same name).
 const SHIPPED: &[(&str, &str)] = &[
@@ -312,7 +313,7 @@ pub async fn show_agent(name: &str) -> Result<Value, HostError> {
 
 /// A billing value: `signin`, or a provider key (`anthropic#work`, or
 /// `anthropic` for its default key) the driver can take, as `{key: …}`.
-fn parse_billing(v: &Value, d: &Value) -> Result<Value, HostError> {
+pub(crate) fn parse_billing(v: &Value, d: &Value) -> Result<Value, HostError> {
     let text = match v {
         Value::Null => return Ok(Value::from("signin")),
         Value::String(s) => s.trim().to_string(),
