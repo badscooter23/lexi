@@ -570,15 +570,77 @@ $('repos').addEventListener('click', async (e) => {
   }
 });
 
+// The Open dialog: a path, a folder browser (git repositories marked) and
+// the repositories found in the usual places. Click a repository to choose
+// it, double-click (or Open) to open it; click a folder to go into it.
 $('openRepoBtn').addEventListener('click', async () => {
-  const body = `<label for="repoPath">A folder in a git repository</label><input type="text" id="repoPath" placeholder="~/src/my-app" spellcheck="false" style="width:100%;">
+  const body = document.createElement('div');
+  body.innerHTML = `<label for="repoPath">A folder in a git repository</label><input type="text" id="repoPath" placeholder="~/src/my-app" spellcheck="false" style="width:100%;">
+    <div class="browser">
+      <div class="b-head">
+        <button type="button" class="btn b-nav" data-nav="home" data-cmd="none" data-tip="Your home folder">⌂</button>
+        <button type="button" class="btn b-nav" data-nav="up" data-cmd="none" data-tip="The folder above">↑</button>
+        <span class="b-path"></span>
+        <label class="b-hidden"><input type="checkbox" id="bHidden"> hidden folders</label>
+      </div>
+      <div class="b-list"><div class="muted">Loading…</div></div>
+    </div>
+    <label>Repositories found on this computer</label>
+    <div class="found-list"><div class="muted">Looking…</div></div>
     <p class="hint">Agents work in worktrees of it (inside its .git folder), on their own branches. Your working copy and your branches aren't touched.</p>`;
+  const input = body.querySelector('#repoPath');
+  let here = null;
+  const choose = (path) => {
+    input.value = path;
+    body.querySelectorAll('.b-row, .f-row').forEach((r) => r.classList.toggle('chosen', r.dataset.path === path));
+  };
+  const rowHtml = (e, cls) => `<button type="button" class="${cls}${e.repo || cls === 'f-row' ? ' is-repo' : ''}" data-path="${esc(e.path)}" data-repo="${e.repo || cls === 'f-row' ? '1' : ''}">
+      <span class="b-icon">${e.repo || cls === 'f-row' ? '⎇' : '📁'}</span><span class="b-name">${esc(e.name)}</span>
+      ${cls === 'f-row' ? `<span class="b-where muted">${esc(e.path)}</span>` : ''}
+      ${e.repo && cls === 'b-row' ? '<span class="pill">git</span>' : ''}${e.opened ? '<span class="pill">opened</span>' : ''}</button>`;
+  const browse = async (path) => {
+    const list = body.querySelector('.b-list');
+    try {
+      const d = await api('POST', '/api/folders', { path: path ?? null, hidden: body.querySelector('#bHidden').checked });
+      here = d;
+      body.querySelector('.b-path').textContent = d.home && d.path.startsWith(d.home) ? `~${d.path.slice(d.home.length)}` : d.path;
+      body.querySelector('[data-nav="up"]').disabled = !d.parent;
+      list.innerHTML = (d.repo ? `<div class="b-here">This folder is a git repository. <button type="button" class="link-btn" data-choose="${esc(d.path)}" data-cmd="none" data-tip="Open this repository">Open it</button></div>` : '')
+        + (d.entries.length ? d.entries.map((e) => rowHtml(e, 'b-row')).join('') : '<div class="muted">No folders here.</div>')
+        + (d.truncated ? '<div class="muted">Only the first 1000 folders are shown.</div>' : '');
+      if (d.repo) choose(d.path);
+    } catch (err) {
+      list.innerHTML = `<div class="error">${esc(err)}</div>`;
+    }
+  };
+  body.addEventListener('click', (e) => {
+    const nav = e.target.closest('[data-nav]');
+    if (nav) { browse(nav.dataset.nav === 'up' ? here?.parent : null); return; }
+    const pick = e.target.closest('[data-choose]');
+    if (pick) { choose(pick.dataset.choose); body.closest('form').requestSubmit(); return; }
+    const row = e.target.closest('.b-row, .f-row');
+    if (!row) return;
+    if (row.dataset.repo) choose(row.dataset.path); else browse(row.dataset.path);
+  });
+  body.addEventListener('dblclick', (e) => {
+    const row = e.target.closest('.b-row[data-repo="1"], .f-row');
+    if (row) { choose(row.dataset.path); body.closest('form').requestSubmit(); }
+  });
+  body.querySelector('#bHidden').addEventListener('change', () => browse(here?.path));
   const repo = await openDialog({
-    title: 'Open a repository', body, okLabel: 'Open',
-    onOpen: (dlg) => dlg.querySelector('#repoPath').focus(),
-    onOk: async (dlg) => {
-      const path = dlg.querySelector('#repoPath').value.trim();
-      if (!path) throw new Error('Give the folder.');
+    title: 'Open a repository', body, okLabel: 'Open', className: 'medium',
+    onOpen: () => {
+      input.focus();
+      browse(null);
+      api('GET', '/api/repos/found').then((list) => {
+        body.querySelector('.found-list').innerHTML = list.length
+          ? list.map((r) => rowHtml(r, 'f-row')).join('')
+          : '<div class="muted">None in the usual places (~/src, ~/code, ~/projects, ~/Developer…): browse to one above.</div>';
+      }).catch((err) => { body.querySelector('.found-list').innerHTML = `<div class="error">${esc(err)}</div>`; });
+    },
+    onOk: async () => {
+      const path = input.value.trim();
+      if (!path) throw new Error('Choose a repository, or give its folder.');
       return api('POST', '/api/repos/open', { path });
     },
   });
