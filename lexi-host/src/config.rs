@@ -2380,6 +2380,12 @@ fn set_config_in(home: &Path, updates: &Map) -> Result<Value, HostError> {
                     "agent_tasks_keep is how many agent tasks to keep, a whole number (0 = all), not {v}"
                 ))
             })?)
+        } else if k == "effort_check_timeout" {
+            Value::from(whole_number(v).ok_or_else(|| {
+                HostError::Invalid(format!(
+                    "effort_check_timeout is how long an effort's check may run, a whole number of seconds (0 = no limit), not {v}"
+                ))
+            })?)
         } else if k == "sessions_max_size" {
             crate::sessions::parse_size(v).ok_or_else(|| {
                 HostError::Invalid(format!(

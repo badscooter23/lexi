@@ -48,6 +48,10 @@ pub fn settings() -> Result<Map<String, Value>, HostError> {
         "agent_tasks_keep".into(),
         Value::from(crate::agents::DEFAULT_AGENT_TASKS_KEEP),
     );
+    merged.insert(
+        "effort_check_timeout".into(),
+        Value::from(crate::efforts::DEFAULT_CHECK_TIMEOUT),
+    );
     for k in ["sessions_keep_threshold", "sessions_size_threshold"] {
         merged.insert(
             k.into(),

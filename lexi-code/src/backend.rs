@@ -42,6 +42,15 @@
 //!   folder or a repository in your file manager or editor (`code_editor` in
 //!   config.json: a command, default VS Code).
 //!
+//! C4 (settings):
+//! - `GET /api/settings` — `{settings: {agents_parallel, agent_tasks_keep,
+//!   agent_diff_chars, effort_check_timeout, code_editor, theme}, defaults,
+//!   trusted}`; `POST /api/settings` `{patch}` — change them (`null` puts one
+//!   back to its default), checked as `lexi config set` checks them;
+//! - `POST /api/untrust` `{path}` — agents may no longer work in a folder;
+//! - `GET /api/themes` — the themes (`themes.json` in the Lexi home, shared
+//!   with the Studio) and the one chosen.
+//!
 //! Tasks run through [`task_run`] / [`task_continue`], and an effort's
 //! agents through [`effort_run`] (streamed).
 
@@ -159,6 +168,23 @@ pub async fn handle(method: &str, path: &str, body: Option<Value>) -> Result<Val
             b["dry_run"] == true,
         )
         .map_err(e),
+        ("GET", "/api/settings") => settings(),
+        ("POST", "/api/settings") => {
+            change_settings(&b["patch"])?;
+            settings()
+        }
+        ("POST", "/api/untrust") => agents::untrust_folder(text(&b, "path")?)
+            .map(|v| json!(v))
+            .map_err(e),
+        ("GET", "/api/themes") => {
+            let chosen = lexi_host::config::load_config()
+                .ok()
+                .and_then(|c| c.get("theme").and_then(Value::as_str).map(String::from));
+            Ok(crate::themes::themes_in(
+                &lexi_host::config::lexi_home(),
+                chosen.as_deref(),
+            ))
+        }
         ("POST", "/api/open") => open_path(text(&b, "path")?, b["with"].as_str() == Some("editor")),
         _ => Err(format!("no such call: {method} {path}")),
     }
@@ -309,6 +335,62 @@ pub async fn effort_run(req: Value, emit: impl Fn(Value)) -> Result<Value, Strin
         other => return Err(format!("no such step: {other:?}")),
     };
     r.map_err(|e| e.to_string())
+}
+
+/// The settings Lexi Code shows (config.json, shared with the CLI and the
+/// Studio).
+const SETTINGS: &[&str] = &[
+    "agents_parallel",
+    "agent_tasks_keep",
+    "agent_diff_chars",
+    "effort_check_timeout",
+    "code_editor",
+    "theme",
+];
+
+/// `{settings, defaults, trusted}`: each setting's value (its default when
+/// it isn't set), the defaults, and the folders agents may work in.
+fn settings() -> Result<Value, String> {
+    let all = lexi_host::admin::settings().map_err(|e| e.to_string())?;
+    let values: serde_json::Map<String, Value> = SETTINGS
+        .iter()
+        .map(|k| (k.to_string(), all.get(*k).cloned().unwrap_or(Value::Null)))
+        .collect();
+    let defaults = json!({
+        "agents_parallel": agents::DEFAULT_AGENTS_PARALLEL,
+        "agent_tasks_keep": agents::DEFAULT_AGENT_TASKS_KEEP,
+        "agent_diff_chars": agents::DEFAULT_AGENT_DIFF_CHARS,
+        "effort_check_timeout": efforts::DEFAULT_CHECK_TIMEOUT,
+    });
+    Ok(json!({
+        "settings": values,
+        "defaults": defaults,
+        "trusted": agents::trusted_folders().map_err(|e| e.to_string())?,
+    }))
+}
+
+/// Change settings: `patch` is `{name: value | null}` (null: back to the
+/// default). Only [`SETTINGS`]; the numbers are checked by `set_config`.
+fn change_settings(patch: &Value) -> Result<(), String> {
+    let Some(patch) = patch.as_object() else {
+        return Err("patch is an object of settings".into());
+    };
+    let mut set = serde_json::Map::new();
+    for (k, v) in patch {
+        if !SETTINGS.contains(&k.as_str()) {
+            return Err(format!("{k} isn't a setting Lexi Code changes"));
+        }
+        let empty = v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty());
+        if empty {
+            lexi_host::config::delete_config(k).map_err(|e| e.to_string())?;
+        } else {
+            set.insert(k.clone(), v.clone());
+        }
+    }
+    if !set.is_empty() {
+        lexi_host::config::set_config(&set).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// Whether `path` is one Lexi Code may open: in a repository you've opened
@@ -999,6 +1081,73 @@ pub(crate) mod tests {
         assert!(super::may_open(Path::new(
             task["folder"]["worktree"].as_str().unwrap()
         )));
+    }
+
+    /// Settings: shown with their defaults, changed (checked), put back;
+    /// a folder untrusted; the themes, shared with the Studio.
+    #[tokio::test]
+    async fn settings_are_changed_and_put_back_and_themes_load() {
+        let _env = ENV_LOCK.lock().await;
+        let home = home();
+        let s = super::handle("GET", "/api/settings", None).await.unwrap();
+        assert_eq!(s["settings"]["agents_parallel"], 2, "{s}");
+        assert_eq!(s["defaults"]["effort_check_timeout"], 1800);
+        let s = call(
+            "/api/settings",
+            json!({ "patch": { "agents_parallel": 3, "code_editor": "cursor", "effort_check_timeout": 60 } }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (
+                &s["settings"]["agents_parallel"],
+                &s["settings"]["code_editor"]
+            ),
+            (&json!(3), &json!("cursor"))
+        );
+        let err = call(
+            "/api/settings",
+            json!({ "patch": { "agents_parallel": 0 } }),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("from 1"), "{err}");
+        let err = call("/api/settings", json!({ "patch": { "key_store": "file" } }))
+            .await
+            .unwrap_err();
+        assert!(err.contains("isn't a setting"), "{err}");
+        let s = call(
+            "/api/settings",
+            json!({ "patch": { "agents_parallel": null, "code_editor": "" } }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(s["settings"]["agents_parallel"], 2);
+        assert_eq!(s["settings"]["code_editor"], Value::Null);
+        assert_eq!(s["settings"]["effort_check_timeout"], 60);
+
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().to_string_lossy().to_string();
+        super::handle("POST", "/api/trust", Some(json!({ "path": p })))
+            .await
+            .unwrap();
+        let s = super::handle("GET", "/api/settings", None).await.unwrap();
+        assert_eq!(s["trusted"].as_array().unwrap().len(), 1);
+        let left = call("/api/untrust", json!({ "path": p })).await.unwrap();
+        assert_eq!(left, json!([]));
+
+        // The themes: seeded into the Lexi home; the choice is config.json's.
+        let t = super::handle("GET", "/api/themes", None).await.unwrap();
+        assert!(home.path().join("themes.json").exists());
+        assert_eq!(t["selected"], t["default"]);
+        call(
+            "/api/settings",
+            json!({ "patch": { "theme": "nvidia-light" } }),
+        )
+        .await
+        .unwrap();
+        let t = super::handle("GET", "/api/themes", None).await.unwrap();
+        assert_eq!(t["selected"], "nvidia-light");
     }
 
     /// Every button with hover help names its command (`data-cmd`, a key of
